@@ -1,6 +1,7 @@
-//! The journal: the player's quests. The first one, on arrival, is to reach their ship on the
-//! spaceport; it is done when they stand at the foot of its ramp. Done quests are told to the
-//! server, which remembers them.
+//! The journal: the player's quests. The first one, on arrival, is to reach their ship, waiting
+//! on its pad in the hangar; it is done when they stand beside it. The second is to mine the
+//! great asteroid and bring the ore back: done at the first hold unloaded in the hangar. Done
+//! quests are told to the server, which remembers them.
 
 use crate::lang::t;
 use bevy::prelude::*;
@@ -8,11 +9,15 @@ use mmo_protocol::ClientMessage;
 
 use crate::net::Connection;
 use crate::player::Player;
-use crate::station::{BOARDING, BOARDING_REACH};
 use crate::{Screen, Session};
+use mmo_protocol::rules;
 
-/// The first quest's id, as the server keeps it.
+/// The quests' ids, as the server keeps them.
 pub const REACH_SHIP: &str = "reach-ship";
+pub const FIRST_ORE: &str = "first-ore";
+
+/// Within this many metres of a quest's place, it is reached.
+const REACH: f32 = 3.0;
 
 pub struct JournalPlugin;
 
@@ -29,6 +34,8 @@ pub struct Quest {
     pub description: &'static str,
     /// Where to go, in the station's frame.
     pub target: Option<Vec3>,
+    /// Done when that place is reached (else when ore is first brought back).
+    pub reached_there: bool,
     pub done: bool,
 }
 
@@ -48,30 +55,67 @@ impl Journal {
     }
 }
 
+/// Where the player's own ship waits: beside it, on its pad's lane.
+pub fn own_boarding_spot(session: &Session) -> Vec3 {
+    session
+        .welcome
+        .ships
+        .iter()
+        .find(|s| s.starter && s.owner == session.name)
+        .and_then(|s| s.home)
+        .map_or(Vec3::from_array(rules::GALLERY_END), |pad| {
+            Vec3::from_array(rules::boarding_spot(pad))
+        })
+}
+
 fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) {
-    let done = session.welcome.quests_done.iter().any(|q| q == REACH_SHIP);
+    let done = |id: &str| session.welcome.quests_done.iter().any(|q| q == id);
+    let reached = done(REACH_SHIP);
+    let mined = done(FIRST_ORE) || session.welcome.ore > 0;
     commands.insert_resource(Journal {
-        quests: vec![Quest {
-            id: REACH_SHIP,
-            title: t("Reach your ship", "Rejoindre votre vaisseau"),
-            description: t(
-                "Your ship is waiting for you on the spaceport of the Eternal Encounter. Follow the \
-                 glowing chevrons on the ground, or the marker on the screen.",
-                "Votre vaisseau vous attend sur le spatioport de l'Éternelle Rencontre. Suivez les \
-                 chevrons lumineux au sol, ou le repère à l'écran.",
-            ),
-            target: Some(BOARDING),
-            done,
-        }],
-        added_at: (!done).then(|| time.elapsed_secs_f64()),
+        quests: vec![
+            Quest {
+                id: REACH_SHIP,
+                title: t("Reach your ship", "Rejoindre votre vaisseau"),
+                description: t(
+                    "Your shuttle is waiting for you on its pad, in the hangar of the Eternal \
+                     Encounter. Follow the glowing chevrons on the ground, then the marker on the \
+                     screen.",
+                    "Votre navette vous attend sur son pad, dans le hangar de l'Éternelle \
+                     Rencontre. Suivez les chevrons lumineux au sol, puis le repère à l'écran.",
+                ),
+                target: Some(own_boarding_spot(&session)),
+                reached_there: true,
+                done: reached,
+            },
+            Quest {
+                id: FIRST_ORE,
+                title: t("Mine the great asteroid", "Miner le gros astéroïde"),
+                description: t(
+                    "F at your ship takes the controls: it leaves the hangar by itself. Fly to the \
+                     great asteroid above the causeway, hold the left button within the laser's \
+                     range to fill your hold, then fly back into the hangar: the ore is unloaded \
+                     there.",
+                    "F près de votre navette pour prendre les commandes : elle sort seule du \
+                     hangar. Volez jusqu'au gros astéroïde au-dessus de la chaussée, maintenez le \
+                     clic gauche à portée du laser pour remplir la soute, puis revenez dans le \
+                     hangar : le minerai y est déchargé.",
+                ),
+                target: Some(Vec3::from_array(rules::ASTEROID_CENTER)),
+                reached_there: false,
+                done: mined,
+            },
+        ],
+        added_at: (!reached).then(|| time.elapsed_secs_f64()),
         done_at: None,
         open: false,
     });
 }
 
-/// A quest is done when its place is reached.
+/// A quest is done when its place is reached, or its ore brought back.
 fn check_quests(
     time: Res<Time>,
+    ore: Option<Res<crate::ship::Ore>>,
     journal: Option<ResMut<Journal>>,
     connection: Option<Res<Connection>>,
     players: Query<&Transform, With<Player>>,
@@ -81,10 +125,14 @@ fn check_quests(
     };
     let now = time.elapsed_secs_f64();
     let mut finished = None;
-    for quest in journal.quests.iter_mut().filter(|q| !q.done) {
-        if let Some(target) = quest.target
-            && player.translation.with_y(0.0).distance(target) < BOARDING_REACH
-        {
+    let brought = ore.is_some_and(|o| o.0 > 0);
+    // In order: the second only once the first is done.
+    if let Some(quest) = journal.quests.iter_mut().find(|q| !q.done) {
+        let reached = quest.reached_there
+            && quest
+                .target
+                .is_some_and(|target| player.translation.with_y(0.0).distance(target) < REACH);
+        if reached || (!quest.reached_there && brought) {
             quest.done = true;
             finished = Some(quest.title);
             if let Some(connection) = &connection {
@@ -96,5 +144,9 @@ fn check_quests(
     }
     if let Some(title) = finished {
         journal.done_at = Some((now, title));
+        // The next one, if any, is new in the journal.
+        if journal.active().is_some() {
+            journal.added_at = Some(now);
+        }
     }
 }

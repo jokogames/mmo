@@ -33,11 +33,7 @@ pub fn starter_ship() -> Vec<([i32; 3], u8)> {
                     continue;
                 }
                 // The voxel's middle, in metres.
-                let (px, py, pz) = (
-                    x as f32 / PER_M,
-                    y as f32 / PER_M,
-                    z as f32 / PER_M,
-                );
+                let (px, py, pz) = (x as f32 / PER_M, y as f32 / PER_M, z as f32 / PER_M);
                 if let Some(v) = voxel_at(px, py, pz) {
                     voxels.push(([x, y, z], v));
                 }
@@ -109,7 +105,11 @@ fn voxel_at(x: f32, y: f32, z: f32) -> Option<u8> {
         if z > 5.25 {
             return Some(NEON_CYAN);
         }
-        return Some(if ex * ex + ey * ey > 0.2 { CHROME } else { GUNMETAL });
+        return Some(if ex * ex + ey * ey > 0.2 {
+            CHROME
+        } else {
+            GUNMETAL
+        });
     }
 
     // Four skids down to the deck, and navigation lights under the wings.
@@ -130,7 +130,11 @@ mod tests {
     #[test]
     fn a_ship_that_fits_its_pad() {
         let voxels = starter_ship();
-        assert!(voxels.len() > 2_000 && voxels.len() < 12_000, "{}", voxels.len());
+        assert!(
+            voxels.len() > 2_000 && voxels.len() < 12_000,
+            "{}",
+            voxels.len()
+        );
         let lowest = voxels.iter().map(|(p, _)| p[1]).min().unwrap();
         let longest = voxels.iter().map(|(p, _)| p[2].abs()).max().unwrap();
         let widest = voxels.iter().map(|(p, _)| p[0].abs()).max().unwrap();

@@ -11,9 +11,9 @@ use crate::sky::MainCamera;
 use crate::station::Station;
 use crate::{InGame, Screen, Session};
 
-const ACCENT: Color = Color::srgb(0.96, 0.76, 0.36);
-const TEXT: Color = Color::srgb(0.97, 0.93, 0.83);
-const FAINT: Color = Color::srgb(0.74, 0.66, 0.52);
+const ACCENT: Color = Color::srgb(0.3, 0.85, 1.0);
+const TEXT: Color = Color::srgb(0.9, 0.95, 1.0);
+const FAINT: Color = Color::srgb(0.55, 0.66, 0.78);
 const DONE: Color = Color::srgb(0.45, 0.95, 0.6);
 const SHADOW: Color = Color::srgba(0.0, 0.0, 0.0, 0.9);
 
@@ -314,12 +314,11 @@ fn objective_message(
     };
     let t = time.elapsed_secs_f64() - added;
     let alpha = fading(t, OBJECTIVE_HOLD, OBJECTIVE_FADE);
-    if text.0.is_empty() && alpha > 0.0 {
-        text.0 = crate::lang::t(
-            "Reach your ship on the spaceport",
-            "Rejoignez votre vaisseau sur le spatioport",
-        )
-        .to_string();
+    if alpha > 0.0
+        && let Some(quest) = journal.active()
+        && text.0 != quest.title
+    {
+        text.0 = quest.title.to_string();
     }
     color.0 = TEXT.with_alpha(alpha);
     shadow.color = SHADOW.with_alpha(0.9 * alpha);
@@ -482,8 +481,17 @@ fn waypoint(
     node.left = Val::Px(at.x - 120.0);
     node.top = Val::Px(at.y - 14.0);
     node.width = Val::Px(240.0);
-    let distance = player.translation.distance(target);
-    let wanted = format!("{}  {distance:.0} m", t("Your ship", "Votre vaisseau"));
+    let _ = player;
+    let distance = eye.translation().distance(world);
+    let what = match journal.as_ref().and_then(|j| j.active()) {
+        Some(q) if q.id == crate::journal::FIRST_ORE => t("Great asteroid", "Gros astéroïde"),
+        _ => t("Your ship", "Votre vaisseau"),
+    };
+    let wanted = if distance >= 10_000.0 {
+        format!("{what}  {:.1} km", distance / 1000.0)
+    } else {
+        format!("{what}  {distance:.0} m")
+    };
     if label.0 != wanted {
         label.0 = wanted;
     }

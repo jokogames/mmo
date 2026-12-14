@@ -27,6 +27,7 @@ fn hello(name: &str) -> String {
     mmo_protocol::encode(&ClientMessage::Hello {
         protocol: PROTOCOL_VERSION,
         name: name.to_string(),
+        bot: false,
     })
 }
 

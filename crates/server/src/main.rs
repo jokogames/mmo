@@ -210,7 +210,8 @@ async fn serve(
         // Their ship out on its pad, for the others (it is in their own welcome).
         if let Some(ship) = out {
             let ship = Box::new(ship);
-            news.send((presence, ServerMessage::ShipAdded { ship })).ok();
+            news.send((presence, ServerMessage::ShipAdded { ship }))
+                .ok();
         }
         (heard, presence, welcome, others)
     };
@@ -589,9 +590,7 @@ mod tests {
             }
         );
         assert!(matches!(next(&mut beta).await, ServerMessage::Left { .. }));
-        assert!(
-            matches!(next(&mut beta).await, ServerMessage::ShipRemoved { ship } if ship != id)
-        );
+        assert!(matches!(next(&mut beta).await, ServerMessage::ShipRemoved { ship } if ship != id));
         std::fs::remove_dir_all(&dir).ok();
     }
 }

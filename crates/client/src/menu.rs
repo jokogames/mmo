@@ -373,7 +373,9 @@ fn receive(
                 message @ (ServerMessage::ShipAdded { .. }
                 | ServerMessage::ShipRemoved { .. }
                 | ServerMessage::ShipMoved { .. }
-                | ServerMessage::Piloted { .. }),
+                | ServerMessage::Piloted { .. }
+                | ServerMessage::Hold { .. }
+                | ServerMessage::Account { .. }),
             ) => {
                 commands.queue(move |world: &mut World| {
                     world

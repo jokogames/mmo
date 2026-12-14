@@ -402,7 +402,11 @@ fn grand() -> Grid {
             grid.shape(lo, hi, |c| {
                 let edge = (c.x - lo.x).min(hi.x - c.x).min(c.z - lo.z).min(hi.z - c.z);
                 let line = (c.x - x).rem_euclid(80.0) < 16.0 || (c.z - z0).rem_euclid(100.0) < 16.0;
-                Some(if edge < 24.0 || line { p.chrome } else { p.deep_blue })
+                Some(if edge < 24.0 || line {
+                    p.chrome
+                } else {
+                    p.deep_blue
+                })
             });
         }
     }

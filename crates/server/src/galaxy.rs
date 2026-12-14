@@ -767,7 +767,7 @@ mod tests {
     fn everyone_aboard_is_known_to_who_comes() {
         let dir = temp("presence-test");
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 9).unwrap();
-        galaxy.arrive("Alpha", false).0;
+        galaxy.arrive("Alpha", false);
         let (a, others) = galaxy.come_aboard("Alpha", false);
         assert!(others.is_empty());
         let place = Place {
@@ -775,7 +775,7 @@ mod tests {
             heading: 0.5,
         };
         assert!(galaxy.moved(a, "Alpha", place));
-        galaxy.arrive("Beta", false).0;
+        galaxy.arrive("Beta", false);
         let (b, others) = galaxy.come_aboard("Beta", false);
         assert_ne!(a, b);
         assert_eq!(
@@ -788,7 +788,7 @@ mod tests {
             }]
         );
         galaxy.leave(a);
-        galaxy.arrive("Gamma", false).0;
+        galaxy.arrive("Gamma", false);
         let (_, others) = galaxy.come_aboard("Gamma", false);
         assert!(
             matches!(&others[..], [ServerMessage::Joined { presence, place: None, .. }] if *presence == b)
@@ -962,10 +962,7 @@ mod tests {
             ShipEdit::Refused
         );
         // Out of reach of the second ship (40 m off), Alpha still holds the first.
-        assert_eq!(
-            galaxy.pilot(alpha, "Alpha", Some(b)),
-            vec![(b, None)]
-        );
+        assert_eq!(galaxy.pilot(alpha, "Alpha", Some(b)), vec![(b, None)]);
         assert_eq!(galaxy.pilot(alpha, "Alpha", None), vec![(a, None)]);
         // Stepped off, Alpha may walk off the ship where it is.
         assert!(galaxy.moved(
@@ -1021,7 +1018,14 @@ mod tests {
         // Gone, its owner's ship is stowed, and comes out again on their return.
         galaxy.pilot(alpha, "Alpha", None);
         assert_eq!(galaxy.leave(alpha), Some(ship.id));
-        assert!(galaxy.arrive("Gamma", false).0.ships.iter().all(|s| s.id != ship.id));
+        assert!(
+            galaxy
+                .arrive("Gamma", false)
+                .0
+                .ships
+                .iter()
+                .all(|s| s.id != ship.id)
+        );
         let (back, again) = galaxy.arrive("Alpha", false);
         assert_eq!(again.unwrap().id, ship.id);
         assert!(back.ships.iter().any(|s| s.id == ship.id));

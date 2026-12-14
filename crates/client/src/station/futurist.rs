@@ -150,7 +150,9 @@ pub fn urn(grid: &mut Grid, p: &Paints, at: Vec2, radius: f32) {
             let d = Vec2::new(c.x - at.x, c.z - at.y).length();
             match c.y {
                 y if y < 0.25 => (d < r - 0.15).then_some(p.gunmetal),
-                y if y < 0.5 => (d < r).then_some(if d > r - 0.3 { p.neon_cyan } else { p.gunmetal }),
+                y if y < 0.5 => {
+                    (d < r).then_some(if d > r - 0.3 { p.neon_cyan } else { p.gunmetal })
+                }
                 y if y < 0.85 => {
                     (d < r - 0.1).then_some(if d < r - 0.4 { p.soil } else { p.panel })
                 }
@@ -406,7 +408,11 @@ pub fn statue(grid: &mut Grid, p: &Paints, at: Vec2, scale: f32, plinth: f32, fa
                 return None;
             }
             Some(if top < 0.25 {
-                if m > half - 0.3 { p.neon_cyan } else { p.chrome }
+                if m > half - 0.3 {
+                    p.neon_cyan
+                } else {
+                    p.chrome
+                }
             } else if m > half - 0.25 && ((c.y / 0.5).fract() < 0.25) {
                 p.neon_cyan
             } else {
@@ -469,4 +475,26 @@ pub fn statue(grid: &mut Grid, p: &Paints, at: Vec2, scale: f32, plinth: f32, fa
             None
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mmo_protocol::starter::paint;
+
+    #[test]
+    fn the_starter_ship_names_the_paints_by_their_place() {
+        let mut grid = Grid::new(0.25);
+        let p = Paints::new(&mut grid);
+        assert_eq!(grid.paint_count(), 37, "36 paints, each its own, after air");
+        assert_eq!(p.panel, paint::PANEL);
+        assert_eq!(p.seam, paint::SEAM);
+        assert_eq!(p.gunmetal, paint::GUNMETAL);
+        assert_eq!(p.chrome, paint::CHROME);
+        assert_eq!(p.deep_blue, paint::DEEP_BLUE);
+        assert_eq!(p.neon_cyan, paint::NEON_CYAN);
+        assert_eq!(p.neon_magenta, paint::NEON_MAGENTA);
+        assert_eq!(p.red_light, paint::RED_LIGHT);
+        assert_eq!(p.glass_cyan, paint::GLASS_CYAN);
+    }
 }

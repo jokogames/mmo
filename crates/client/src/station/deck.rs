@@ -411,18 +411,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_ship_can_be_reached_from_the_arrival_point_quickly() {
+    fn every_pad_can_be_reached_from_the_arrival_point_quickly() {
         let deck = Deck::layout();
         assert!(deck.walkable(ARRIVAL.x, ARRIVAL.z, 0.35));
-        assert!(deck.walkable(BOARDING.x, BOARDING.z, 0.35));
-        let path = deck.path(ARRIVAL, BOARDING);
-        assert!(!path.is_empty());
-        let length: f32 = path.windows(2).map(|w| w[0].distance(w[1])).sum();
-        // Under two minutes at a walk (a little over 1.4 m/s).
-        assert!(length / 1.4 < 120.0, "{length} m");
-        // The way never runs through anything standing on the deck.
-        for p in &path[1..path.len() - 1] {
-            assert!(deck.walkable(p.x, p.z, 0.3), "{p}");
+        for (i, pad) in mmo_protocol::rules::pads().into_iter().enumerate() {
+            let spot = Vec3::from_array(mmo_protocol::rules::boarding_spot(pad));
+            assert!(deck.walkable(spot.x, spot.z, 0.35), "{spot}");
+            let path = deck.path(ARRIVAL, spot);
+            assert!(!path.is_empty());
+            let length: f32 = path.windows(2).map(|w| w[0].distance(w[1])).sum();
+            // The nearest under two minutes at a walk (a little over 1.4 m/s), every one running.
+            let pace = if i == 0 { 1.4 } else { 8.0 };
+            assert!(length / pace < 120.0, "{length} m");
+            // The way never runs through anything standing on the deck.
+            for p in &path[1..path.len() - 1] {
+                assert!(deck.walkable(p.x, p.z, 0.3), "{p}");
+            }
+        }
+        // The bots' lanes are open deck too.
+        for pad in mmo_protocol::rules::pads() {
+            for p in mmo_protocol::rules::walk_to_pad(pad) {
+                assert!(deck.walkable(p[0], p[2], 0.35), "{p:?}");
+            }
         }
     }
 
@@ -448,9 +458,6 @@ mod tests {
             Style::Cabin
         );
         assert_eq!(deck.room_at(6.0, -50.0).unwrap().style, Style::Promenade);
-        assert_eq!(
-            deck.room_at(BOARDING.x, BOARDING.z).unwrap().style,
-            Style::Hangar
-        );
+        assert_eq!(deck.room_at(0.0, -150.0).unwrap().style, Style::Hangar);
     }
 }

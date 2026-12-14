@@ -10,15 +10,15 @@
 //! The station is on rails ([`Rails::Station`]): its place comes from the universe clock, the same
 //! for everyone. Everything aboard lives in its frame: metres from its origin, the deck at y = 0.
 
-mod futurist;
 mod build;
 pub mod deck;
+mod futurist;
 mod outside;
 
 use bevy::math::DVec3;
 use bevy::prelude::*;
 
-pub use deck::{ARRIVAL, ARRIVAL_HEADING, BOARDING, BOARDING_REACH, Deck};
+pub use deck::{ARRIVAL, ARRIVAL_HEADING, Deck};
 
 use crate::space::{Focus, Rails, Step, WorldPos, WorldVel, dvec};
 use crate::voxel::{MeshQueue, VoxelBody};
@@ -138,10 +138,10 @@ fn lights() -> Vec<Light> {
     for room in &ROOMS {
         let (min, max) = room.bounds();
         let (spacing, color, strength) = match room.style {
-            Style::Cabin => (12.0, Color::srgb(1.0, 0.85, 0.65), 0.6),
-            Style::Corridor => (10.0, Color::srgb(1.0, 0.86, 0.66), 0.8),
-            Style::Promenade => (20.0, Color::srgb(1.0, 0.9, 0.75), 2.5),
-            Style::Hangar => (40.0, Color::srgb(1.0, 0.88, 0.7), 8.0),
+            Style::Cabin => (12.0, Color::srgb(0.8, 0.9, 1.0), 0.6),
+            Style::Corridor => (10.0, Color::srgb(0.7, 0.88, 1.0), 0.8),
+            Style::Promenade => (20.0, Color::srgb(0.85, 0.85, 1.0), 2.5),
+            Style::Hangar => (40.0, Color::srgb(0.85, 0.93, 1.0), 8.0),
         };
         let count = ((max - min) / spacing).ceil().max(Vec2::ONE);
         for i in 0..count.x as i32 {

@@ -12,10 +12,10 @@ use std::f32::consts::TAU;
 
 use bevy::prelude::*;
 
-use super::futurist::{self, Paints};
 use super::deck::{ARRIVAL, CELL, Cell, Deck, Prop, ROOMS, Roof, Style, TOWER, props};
-use mmo_protocol::rules;
+use super::futurist::{self, Paints};
 use crate::voxel::{AIR, Grid, Voxel, hash};
+use mmo_protocol::rules;
 
 /// Voxels per metre.
 const PER_M: f32 = 4.0;
@@ -84,7 +84,7 @@ fn floors(grid: &mut Grid, p: &Paints, deck: &Deck) {
             for i in 0..PER_CELL {
                 let (gx, gz) = (x * PER_CELL + i, z * PER_CELL + k);
                 let c = Vec2::new(gx as f32 + 0.5, gz as f32 + 0.5) / PER_M;
-                let top = floor_top(p, style, x, gx, gz, c);
+                let top = floor_top(p, style, gx, gz, c);
                 grid.set(IVec3::new(gx, -1, gz), top);
                 grid.set(IVec3::new(gx, -2, gz), p.grout);
             }
@@ -92,7 +92,7 @@ fn floors(grid: &mut Grid, p: &Paints, deck: &Deck) {
     }
 }
 
-fn floor_top(p: &Paints, style: Style, cell_x: i32, gx: i32, gz: i32, c: Vec2) -> Voxel {
+fn floor_top(p: &Paints, style: Style, gx: i32, gz: i32, c: Vec2) -> Voxel {
     match style {
         Style::Cabin => {
             // A crimson rug with a gilded border, on a parquet of dark planks.

@@ -23,11 +23,46 @@ use tokio_tungstenite::tungstenite::Message;
 
 /// Bots' names: the stars of the sky.
 const NAMES: [&str; 40] = [
-    "Vega", "Altair", "Deneb", "Rigel", "Sirius", "Antares", "Arcturus", "Capella", "Procyon",
-    "Pollux", "Castor", "Spica", "Regulus", "Mizar", "Alcor", "Bellatrix", "Mintaka", "Alnitak",
-    "Saiph", "Aldebaran", "Fomalhaut", "Achernar", "Canopus", "Hadar", "Mimosa", "Shaula", "Atria",
-    "Alioth", "Dubhe", "Merak", "Polaris", "Elnath", "Wezen", "Adhara", "Naos", "Sabik", "Kochab",
-    "Algol", "Mirach", "Hamal",
+    "Vega",
+    "Altair",
+    "Deneb",
+    "Rigel",
+    "Sirius",
+    "Antares",
+    "Arcturus",
+    "Capella",
+    "Procyon",
+    "Pollux",
+    "Castor",
+    "Spica",
+    "Regulus",
+    "Mizar",
+    "Alcor",
+    "Bellatrix",
+    "Mintaka",
+    "Alnitak",
+    "Saiph",
+    "Aldebaran",
+    "Fomalhaut",
+    "Achernar",
+    "Canopus",
+    "Hadar",
+    "Mimosa",
+    "Shaula",
+    "Atria",
+    "Alioth",
+    "Dubhe",
+    "Merak",
+    "Polaris",
+    "Elnath",
+    "Wezen",
+    "Adhara",
+    "Naos",
+    "Sabik",
+    "Kochab",
+    "Algol",
+    "Mirach",
+    "Hamal",
 ];
 
 /// A bot's name: `Bot-<star>`.
@@ -74,7 +109,10 @@ pub async fn fleet(url: String, count: usize) {
 /// What a bot is doing.
 enum Doing {
     /// Walking along a path, then (if `then_board`) taking its ship's controls, else going.
-    Walking { path: Vec<[f32; 3]>, then_board: bool },
+    Walking {
+        path: Vec<[f32; 3]>,
+        then_board: bool,
+    },
     /// Waiting for the server to give it the controls.
     Boarding { since: f32 },
     /// Flying along waypoints; at the end, `then`.
@@ -124,11 +162,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
             }
         }
     };
-    let Some(ship) = welcome
-        .ships
-        .iter()
-        .find(|s| s.starter && s.owner == name)
-    else {
+    let Some(ship) = welcome.ships.iter().find(|s| s.starter && s.owner == name) else {
         bail!("no ship of its own");
     };
     let (ship_id, mut hold) = (ship.id, ship.hold);
@@ -464,11 +498,13 @@ mod tests {
             assert!(distance(nose, want) < 1e-4, "{to:?}: {nose:?}");
             // Wings level: its right side stays in the horizontal plane.
             assert!(rotate(q, [1.0, 0.0, 0.0])[1].abs() < 1e-4);
-            assert!(mmo_protocol::ShipPlace {
-                position: [0.0; 3],
-                rotation: q
-            }
-            .is_sane());
+            assert!(
+                mmo_protocol::ShipPlace {
+                    position: [0.0; 3],
+                    rotation: q
+                }
+                .is_sane()
+            );
         }
     }
 
@@ -494,6 +530,9 @@ mod tests {
     fn steps_never_overshoot() {
         let (p, done) = step_toward([0.0; 3], [10.0, 0.0, 0.0], 4.0);
         assert!(!done && (p[0] - 4.0).abs() < 1e-5);
-        assert_eq!(step_toward(p, [10.0, 0.0, 0.0], 7.0), ([10.0, 0.0, 0.0], true));
+        assert_eq!(
+            step_toward(p, [10.0, 0.0, 0.0], 7.0),
+            ([10.0, 0.0, 0.0], true)
+        );
     }
 }

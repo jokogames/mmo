@@ -19,7 +19,7 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 
 use crate::journal::Journal;
 use crate::player::{Autopilot, CameraRig, Player};
-use crate::station::{ARRIVAL, BOARDING, Deck};
+use crate::station::{ARRIVAL, Deck};
 use crate::{Screen, Session};
 
 #[derive(Resource)]
@@ -306,8 +306,9 @@ fn scenario(
             wanted.step = 1;
         }
         (Some("board"), 0) if elapsed > 1.0 => {
-            *route = deck.path(ARRIVAL, BOARDING);
-            route.push(BOARDING);
+            let boarding = crate::journal::own_boarding_spot(&session);
+            *route = deck.path(ARRIVAL, boarding);
+            route.push(boarding);
             *started = elapsed;
             wanted.step = 1;
         }
@@ -327,7 +328,9 @@ fn scenario(
                 println!(
                     "board: quest done after {:.1} s of running, at {:.1} m from the ramp's foot",
                     elapsed - *started,
-                    transform.translation.distance(BOARDING)
+                    transform
+                        .translation
+                        .distance(crate::journal::own_boarding_spot(&session))
                 );
                 autopilot.0 = None;
                 wanted.step = 2;

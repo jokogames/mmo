@@ -86,10 +86,7 @@ pub fn launch_path(pad: [f32; 3]) -> Vec<[f32; 3]> {
 /// From outside the mouth to the asteroid's neighbourhood: climbing over the arch of the habitat
 /// ring that stands ahead (its rim rises to about 700 m at z = -900).
 pub fn route_out(from_x: f32) -> Vec<[f32; 3]> {
-    vec![
-        [from_x * 0.5 + 3.0, 140.0, -330.0],
-        [6.0, 1050.0, -700.0],
-    ]
+    vec![[from_x * 0.5 + 3.0, 140.0, -330.0], [6.0, 1050.0, -700.0]]
 }
 
 /// The great asteroid, the first thing mined: its middle, and its mean radius. It floats above the

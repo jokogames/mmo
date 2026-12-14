@@ -1,6 +1,9 @@
 //! The others aboard: everyone else connected to the galaxy, drawn as the player is (the same
 //! figure, its limbs swung as it walks and runs), their name floating over their head.
 //!
+//! Bots (players that play by themselves) carry a small cyan « bot » after their name. Whoever is
+//! at a ship's controls is in its seat: their body is not drawn.
+//!
 //! The server tells who is there on arrival, then who comes, where each walks (ten times a second
 //! while they move) and who goes ([`ServerMessage::Joined`], `Walked`, `Left`). Between two of
 //! those a body glides toward where it was last said to stand, so it moves smoothly.
@@ -57,6 +60,7 @@ pub struct OthersNews(pub Vec<ServerMessage>);
 #[derive(Component)]
 struct Other {
     presence: u64,
+    name: String,
     /// Where they were last said to stand, and to face.
     target: Vec3,
     heading: f32,
@@ -99,6 +103,7 @@ fn hear(
                 presence,
                 name,
                 place,
+                bot,
             } => {
                 if known.contains_key(&presence) {
                     continue;
@@ -113,6 +118,7 @@ fn hear(
                         InGame,
                         Other {
                             presence,
+                            name: name.clone(),
                             target: at,
                             heading: place.heading,
                             speed: 0.0,
@@ -134,22 +140,32 @@ fn hear(
                     })
                     .id();
                 commands.entity(station).add_child(body);
-                commands.spawn((
-                    InGame,
-                    NameTag(body),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        ..default()
-                    },
-                    Text::new(name),
-                    TextFont::from_font_size(14.0),
-                    TextColor(Color::srgba(0.92, 0.88, 0.75, 0.95)),
-                    TextShadow {
-                        offset: Vec2::splat(1.5),
-                        color: Color::srgba(0.0, 0.0, 0.0, 0.8),
-                    },
-                    Visibility::Hidden,
-                ));
+                commands
+                    .spawn((
+                        InGame,
+                        NameTag(body),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            ..default()
+                        },
+                        Text::new(name),
+                        TextFont::from_font_size(14.0),
+                        TextColor(Color::srgba(0.88, 0.93, 1.0, 0.95)),
+                        TextShadow {
+                            offset: Vec2::splat(1.5),
+                            color: Color::srgba(0.0, 0.0, 0.0, 0.8),
+                        },
+                        Visibility::Hidden,
+                    ))
+                    .with_children(|tag| {
+                        if bot {
+                            tag.spawn((
+                                TextSpan::new("  bot"),
+                                TextFont::from_font_size(11.0),
+                                TextColor(Color::srgb(0.3, 0.9, 1.0)),
+                            ));
+                        }
+                    });
                 known.insert(presence, body);
             }
             ServerMessage::Walked { presence, place } => {
@@ -183,7 +199,8 @@ fn hear(
 /// runs as fast as it seems to go.
 fn glide(
     time: Res<Time>,
-    mut others: Query<(&mut Other, &mut Transform, &Children)>,
+    ships: Query<&crate::ship::Ship>,
+    mut others: Query<(&mut Other, &mut Transform, &mut Visibility, &Children)>,
     mut models: Query<(&mut Transform, &mut Gait), (With<OtherModel>, Without<Other>)>,
 ) {
     let dt = time.delta_secs().min(0.1);
@@ -191,7 +208,15 @@ fn glide(
         return;
     }
     let share = 1.0 - (-FOLLOW * dt).exp();
-    for (mut other, mut transform, children) in &mut others {
+    for (mut other, mut transform, mut seen, children) in &mut others {
+        let seated = ships
+            .iter()
+            .any(|s| s.pilot.as_deref() == Some(other.name.as_str()));
+        seen.set_if_neq(if seated {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
         let before = transform.translation;
         transform.translation = before.lerp(other.target, share);
         let moved = (transform.translation - before).with_y(0.0).length() / dt;
@@ -223,17 +248,21 @@ fn turn_toward(current: f32, wanted: f32, share: f32) -> f32 {
 /// The names over the heads, near enough and in front of the view.
 fn place_names(
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
-    bodies: Query<&GlobalTransform, With<Other>>,
+    bodies: Query<(&GlobalTransform, &Visibility), With<Other>>,
     mut tags: Query<(&NameTag, &mut Node, &mut Visibility, &ComputedNode)>,
 ) {
     let Ok((camera, eye)) = camera.single() else {
         return;
     };
     for (tag, mut node, mut visibility, computed) in &mut tags {
-        let Ok(body) = bodies.get(tag.0) else {
+        let Ok((body, seen)) = bodies.get(tag.0) else {
             *visibility = Visibility::Hidden;
             continue;
         };
+        if *seen == Visibility::Hidden {
+            *visibility = Visibility::Hidden;
+            continue;
+        }
         let head = body.transform_point(Vec3::Y * NAME_HEIGHT);
         let ahead = eye.forward().dot(head - eye.translation()) > 0.0;
         let near = head.distance(eye.translation()) < NAME_RANGE;
