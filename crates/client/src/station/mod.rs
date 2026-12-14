@@ -166,15 +166,21 @@ fn lights() -> Vec<Light> {
 /// always on the night side; its -z (toward the spaceport) points as near the ecliptic's north as
 /// that allows.
 pub fn facing_away_from(position: DVec3) -> Quat {
-    let up = position.normalize_or(DVec3::X).as_vec3();
-    let north = Vec3::Y;
-    let forward = (north - up * north.dot(up)).normalize_or(up.any_orthonormal_vector());
-    Transform::default().looking_to(forward, up).rotation
+    crate::space::dquat(mmo_protocol::nav::station_rotation(position.to_array()))
 }
 
-fn turn_from_sun(mut stations: Query<(&WorldPos, &mut Transform), With<Station>>) {
-    for (position, mut transform) in &mut stations {
+/// The station turns from the Sun; out of sight while the player is in another star system.
+fn turn_from_sun(
+    cosmos: Res<crate::space::Cosmos>,
+    mut stations: Query<(&WorldPos, &mut Transform, &mut Visibility), With<Station>>,
+) {
+    for (position, mut transform, mut seen) in &mut stations {
         transform.rotation = facing_away_from(position.0);
+        seen.set_if_neq(if cosmos.shown == mmo_protocol::nav::SOL {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
     }
 }
 

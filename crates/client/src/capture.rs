@@ -48,6 +48,17 @@ type ShipsInScene<'w, 's> = Query<
 struct Pilot<'w> {
     connection: Option<Res<'w, crate::net::Connection>>,
     helm: Option<ResMut<'w, crate::ship::Helm>>,
+    travel: Option<ResMut<'w, crate::travel::Autopilot>>,
+    cosmos: Res<'w, crate::space::Cosmos>,
+}
+
+/// Where a travel scenario goes: the beacon, by its English name.
+fn destination(scenario: &str) -> &'static str {
+    match scenario {
+        "warp" | "portal" => "Jupiter's portal",
+        "saturn" => "Saturn",
+        _ => "Proxima Centauri",
+    }
 }
 
 pub struct CapturePlugin;
@@ -66,6 +77,7 @@ fn after(scenario: &CaptureScenario) -> f64 {
     match scenario.name.as_deref() {
         Some("board") => 30.0,
         Some("launch" | "mine") => 120.0,
+        Some("warp" | "portal" | "saturn" | "proxima" | "proxima-end") => 300.0,
         Some("arrival") => 1.6,
         _ => 14.0,
     }
@@ -272,7 +284,9 @@ fn scenario(
             *started = elapsed;
             wanted.step = 2;
         }
-        (Some("launch" | "mine"), 0) if elapsed > 1.0 => {
+        (Some("launch" | "mine" | "warp" | "portal" | "saturn" | "proxima" | "proxima-end"), 0)
+            if elapsed > 1.0 =>
+        {
             // The guided way to the hangar, then its lanes to the pad, clear of the ships.
             let pad = session
                 .welcome
@@ -292,7 +306,7 @@ fn scenario(
             *started = elapsed;
             wanted.step = 1;
         }
-        (Some("launch" | "mine"), 1) => {
+        (Some("launch" | "mine" | "warp" | "portal" | "saturn" | "proxima" | "proxima-end"), 1) => {
             // Running the guided way to the shuttle, then F.
             while let Some(next) = route.first().copied() {
                 if transform.translation.with_y(0.0).distance(next) < 0.6 {
@@ -321,6 +335,69 @@ fn scenario(
                 println!("launch: the shuttle was not reached in 60 s");
                 wanted.step = 9;
             }
+        }
+        (Some(name @ ("warp" | "portal" | "saturn" | "proxima" | "proxima-end")), 2) => {
+            let (Some(helm), Some(travel)) = (pilot.helm.as_mut(), pilot.travel.as_mut()) else {
+                return;
+            };
+            let t = elapsed - *started;
+            if helm.ship.is_none() || helm.launching() > 0 {
+                if t > 40.0 {
+                    println!("travel: not out of the hangar");
+                    wanted.step = 9;
+                }
+                return;
+            }
+            let to = destination(name);
+            let id = pilot.cosmos.nav.beacons.iter().position(|b| b.en == to);
+            let flown = ships
+                .iter()
+                .find(|(s, _, _)| s.starter && s.owner == session.name);
+            if let (Some(id), Some((ship, _, at))) = (id, flown) {
+                println!("travel: autopilot to {to} after {t:.1} s");
+                travel.engage(
+                    &pilot.cosmos,
+                    id as u16,
+                    ship.frame,
+                    at.translation,
+                    elapsed,
+                );
+                *started = elapsed;
+                wanted.step = 3;
+            }
+        }
+        (Some(name @ ("warp" | "portal" | "saturn" | "proxima" | "proxima-end")), 3) => {
+            let Some(travel) = pilot.travel.as_ref() else {
+                return;
+            };
+            let t = elapsed - *started;
+            let flown = ships
+                .iter()
+                .find(|(s, _, _)| s.starter && s.owner == session.name);
+            let warping = flown.is_some_and(|(s, _, _)| s.warp.is_some());
+            let phase = travel.phase.clone();
+            let shown = pilot.cosmos.shown;
+            let done = match name {
+                // Well into the warp.
+                "warp" => warping && t > 25.0,
+                // Out of the warp, the ring ahead.
+                "portal" => phase == crate::travel::Phase::Approach,
+                // Out of the portal, at Proxima.
+                "proxima" => shown == mmo_protocol::nav::PROXIMA && !warping,
+                _ => !travel.engaged() && t > 5.0,
+            };
+            if done {
+                println!("travel: {name} after {t:.1} s ({phase:?})");
+                *started = elapsed;
+                wanted.step = 4;
+            } else if t > 240.0 {
+                println!("travel: {name} not reached ({phase:?})");
+                wanted.step = 9;
+            }
+        }
+        (Some("warp"), 4) => wanted.step = 9,
+        (Some("portal" | "saturn" | "proxima" | "proxima-end"), 4) if elapsed - *started > 3.0 => {
+            wanted.step = 9;
         }
         (Some(name @ ("launch" | "mine")), 2) => {
             let launch_only = name == "launch";

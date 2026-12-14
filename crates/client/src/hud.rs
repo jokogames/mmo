@@ -436,6 +436,7 @@ fn waypoint(
     players: Query<&Transform, With<Player>>,
     mut markers: Query<(&mut Node, &mut Visibility), With<Waypoint>>,
     mut labels: Query<&mut Text, With<WaypointLabel>>,
+    flown: Query<&crate::ship::Ship, With<crate::ship::Helmed>>,
 ) {
     let (Ok((mut node, mut visibility)), Ok(mut label)) =
         (markers.single_mut(), labels.single_mut())
@@ -446,12 +447,17 @@ fn waypoint(
         .as_ref()
         .and_then(|j| j.active())
         .and_then(|q| q.target);
-    let (Some(target), Ok((camera, eye)), Ok(station), Ok(player), Ok(window)) = (
+    // Only in the station's own frame: the quests' places are aboard or near it.
+    let away = flown
+        .single()
+        .is_ok_and(|s| s.warp.is_some() || s.frame != mmo_protocol::nav::Frame::Station);
+    let (Some(target), Ok((camera, eye)), Ok(station), Ok(player), Ok(window), false) = (
         target,
         camera.single(),
         stations.single(),
         players.single(),
         windows.single(),
+        away,
     ) else {
         *visibility = Visibility::Hidden;
         return;

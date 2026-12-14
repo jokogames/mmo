@@ -42,9 +42,9 @@ const NAVE_FRONT: f32 = 560.0;
 
 pub fn spawn_outside(aboard: &mut ChildSpawnerCommands, queue: &mut MeshQueue) {
     // The hull hides the Sun from the deck: it alone casts shadows.
-    spawn_grid(aboard, &hull(), queue, true);
+    spawn_grid(aboard, hull(), queue, true);
     for grid in [near(), middle(), grand(), far()] {
-        spawn_grid(aboard, &grid, queue, false);
+        spawn_grid(aboard, grid, queue, false);
     }
 
     // The rings, turning as fast as gives their rim the pull of the Earth: ω² r = g.
@@ -73,7 +73,7 @@ pub fn spawn_outside(aboard: &mut ChildSpawnerCommands, queue: &mut MeshQueue) {
                 Transform::from_translation(center).with_rotation(stand),
                 Visibility::default(),
             ))
-            .with_children(|turning| spawn_grid(turning, &ring, queue, false));
+            .with_children(|turning| spawn_grid(turning, ring, queue, false));
     }
 }
 

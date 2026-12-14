@@ -452,7 +452,19 @@ pub fn follow_camera(
     deck: Res<Deck>,
     stations: Query<&Transform, (With<Station>, Without<MainCamera>, Without<Player>)>,
     players: Query<&Transform, (With<Player>, Without<MainCamera>)>,
-    ships: Query<(&Transform, &Ship), (Without<MainCamera>, Without<Player>, Without<Station>)>,
+    ships: Query<
+        (&Transform, &Ship, Option<&ChildOf>),
+        (Without<MainCamera>, Without<Player>, Without<Station>),
+    >,
+    frames: Query<
+        &Transform,
+        (
+            Without<MainCamera>,
+            Without<Player>,
+            Without<Ship>,
+            Without<Station>,
+        ),
+    >,
     mut cameras: Query<&mut Transform, With<MainCamera>>,
 ) {
     let (Some(rig), Ok(station), Ok(player), Ok(mut camera)) = (
@@ -464,10 +476,19 @@ pub fn follow_camera(
         return;
     };
     // At a ship's controls, the view follows the ship.
-    if let Some((at, ship)) = helm.and_then(|h| h.ship).and_then(|e| ships.get(e).ok()) {
+    // In its frame: the station's, a beacon's, or none in ultra-boost.
+    if let Some((at, ship, parent)) = helm.and_then(|h| h.ship).and_then(|e| ships.get(e).ok()) {
         let view = pilot_view(at, ship.extent);
-        camera.translation = station.translation + station.rotation * view.translation;
-        camera.rotation = station.rotation * view.rotation;
+        let frame = match parent.map(|p| p.parent()) {
+            Some(p) => stations
+                .get(p)
+                .or_else(|_| frames.get(p))
+                .copied()
+                .unwrap_or_default(),
+            None => Transform::IDENTITY,
+        };
+        camera.translation = frame.translation + frame.rotation * view.translation;
+        camera.rotation = frame.rotation * view.rotation;
         return;
     }
     let look = Quat::from_rotation_y(rig.yaw) * Quat::from_rotation_x(rig.pitch);

@@ -485,6 +485,7 @@ fn stream_ground(
             let entity = commands
                 .spawn((
                     InGame,
+                    crate::system::SystemThing,
                     Chunk {
                         planet,
                         center: chunk.center,

@@ -116,6 +116,18 @@ impl Grid {
         })
     }
 
+    /// The box its chunks fill, in metres in its frame; none when it is empty.
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        let mut keys = self.chunks.keys();
+        let first = *keys.next()?;
+        let (lo, hi) = keys.fold((first, first), |(lo, hi), k| (lo.min(*k), hi.max(*k)));
+        let size = self.scale * CHUNK as f32;
+        Some((
+            self.origin + lo.as_vec3() * size,
+            self.origin + (hi + IVec3::ONE).as_vec3() * size,
+        ))
+    }
+
     /// The voxel a point (metres, in the grid's frame) is in.
     pub fn at_point(&self, p: Vec3) -> Voxel {
         self.get(((p - self.origin) / self.scale).floor().as_ivec3())
@@ -731,7 +743,7 @@ pub fn redraw_bodies(
 /// them).
 pub fn spawn_grid(
     parent: &mut ChildSpawnerCommands,
-    grid: &Grid,
+    grid: Grid,
     queue: &mut MeshQueue,
     shadows: bool,
 ) {
@@ -741,6 +753,21 @@ pub fn spawn_grid(
     for (finish, mesh) in grid.meshes() {
         queue.0.push_back((holder, finish, mesh, shadows));
     }
+    // Kept, for what flies into it.
+    if let Some((min, max)) = grid.bounds() {
+        parent
+            .commands()
+            .entity(holder)
+            .insert(Solid { grid, min, max });
+    }
+}
+
+/// Voxels only drawn, but solid to ships: the grid, and its bounds in its frame (metres).
+#[derive(Component)]
+pub struct Solid {
+    pub grid: Grid,
+    pub min: Vec3,
+    pub max: Vec3,
 }
 
 /// A small hash of a voxel's place, for scattering colours.

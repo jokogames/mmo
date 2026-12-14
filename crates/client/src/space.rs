@@ -26,6 +26,7 @@ impl Plugin for SpacePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Origin>()
             .init_resource::<Focus>()
+            .init_resource::<Cosmos>()
             .configure_sets(Update, (Step::Rails, Step::Physics, Step::Late).chain())
             .add_systems(
                 Update,
@@ -66,12 +67,37 @@ pub struct Gravity {
     pub radius: f64,
 }
 
-/// What puts a body where it is: a planet's orbit (by index in the system), or a station's.
+/// What puts a body where it is: a planet's orbit (by index in the system shown), a station's,
+/// a moon's (by index in [`mmo_protocol::nav::MOONS`]), or a beacon's frame (placed and turned).
 #[derive(Component, Clone, Copy, Debug)]
 pub enum Rails {
     Planet(usize),
     /// Everlasting Encounter, near the Sun–Earth L2 point.
     Station,
+    Moon(usize),
+    Beacon(u16),
+}
+
+/// The cosmos as navigation knows it, and the star system drawn now (the one the player is in).
+#[derive(Resource)]
+pub struct Cosmos {
+    pub nav: mmo_protocol::nav::Nav,
+    pub shown: usize,
+}
+
+impl Default for Cosmos {
+    fn default() -> Self {
+        Cosmos {
+            nav: mmo_protocol::nav::Nav::new(),
+            shown: mmo_protocol::nav::SOL,
+        }
+    }
+}
+
+impl Cosmos {
+    pub fn system(&self) -> &mmo_protocol::StarSystem {
+        &self.nav.systems[self.shown]
+    }
 }
 
 /// The world position rendered at the scene's (0, 0, 0): where the camera looks.
@@ -107,18 +133,47 @@ impl Session {
 fn ride_rails(
     time: Res<Time>,
     session: Res<Session>,
-    mut bodies: Query<(&Rails, &mut WorldPos, &mut WorldVel)>,
+    cosmos: Res<Cosmos>,
+    mut bodies: Query<(
+        &Rails,
+        &mut WorldPos,
+        Option<&mut WorldVel>,
+        Option<&mut Transform>,
+    )>,
 ) {
     let now = session.universe_time(&time);
-    let system = &session.welcome.system;
-    for (rails, mut position, mut velocity) in &mut bodies {
-        let state = match rails {
-            Rails::Planet(index) => system.planet_state(*index, now),
-            Rails::Station => mmo_protocol::sol::station_state(system, now),
+    let system = cosmos.system();
+    for (rails, mut position, velocity, transform) in &mut bodies {
+        let (at, v) = match *rails {
+            Rails::Planet(index) => {
+                let state = system.planet_state(index, now);
+                (state.position, state.velocity)
+            }
+            Rails::Station => {
+                let state = mmo_protocol::sol::station_state(&cosmos.nav.systems[0], now);
+                (state.position, state.velocity)
+            }
+            Rails::Moon(index) => (cosmos.nav.moon_position(index, now), [0.0; 3]),
+            Rails::Beacon(id) => {
+                let (at, turn) = cosmos
+                    .nav
+                    .frame_at(mmo_protocol::nav::Frame::Beacon(id), now);
+                if let Some(mut transform) = transform {
+                    transform.rotation = dquat(turn);
+                }
+                (at, [0.0; 3])
+            }
         };
-        position.0 = dvec(state.position);
-        velocity.0 = dvec(state.velocity);
+        position.0 = dvec(at);
+        if let Some(mut velocity) = velocity {
+            velocity.0 = dvec(v);
+        }
     }
+}
+
+/// A double-precision turn from the protocol, for a transform.
+pub fn dquat(q: mmo_protocol::nav::DQuat) -> Quat {
+    Quat::from_xyzw(q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32).normalize()
 }
 
 /// The floating origin: the focus is rendered at zero, everything else around it.

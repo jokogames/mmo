@@ -21,6 +21,7 @@ mod space;
 mod station;
 mod system;
 mod terrain;
+mod travel;
 #[cfg(not(target_arch = "wasm32"))]
 mod update;
 mod voxel;
@@ -195,6 +196,7 @@ fn main() {
             ship::ShipPlugin,
         ))
         .add_plugins(asteroid::AsteroidPlugin)
+        .add_plugins(travel::TravelPlugin)
         .add_systems(OnExit(Screen::Playing), end_session);
     #[cfg(not(target_arch = "wasm32"))]
     if look_for_updates {
