@@ -3280,6 +3280,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "mmo-bots"
+version = "0.8.1"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "mmo-protocol",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "mmo-client"
 version = "0.8.1"
 dependencies = [
@@ -3308,6 +3320,7 @@ version = "0.8.1"
 dependencies = [
  "anyhow",
  "futures-util",
+ "mmo-bots",
  "mmo-protocol",
  "serde",
  "serde_json",

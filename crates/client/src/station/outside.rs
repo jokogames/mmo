@@ -21,7 +21,7 @@ use std::f32::consts::{FRAC_PI_2, SQRT_2, TAU};
 use bevy::prelude::*;
 use mmo_protocol::procgen::Rng;
 
-use super::baroque::Paints;
+use super::futurist::Paints;
 use crate::voxel::{Grid, MeshQueue, hash, spawn_grid};
 
 /// A habitat ring: it turns about its axis, this many radians a second.
@@ -98,13 +98,13 @@ fn hull() -> Grid {
         let edge = (c.x - x0).min(x1 - c.x).min(c.z - z0).min(z1 - c.z);
         let top = -0.5 - c.y;
         Some(if edge < 2.0 && top < 2.0 {
-            p.gold
+            p.chrome
         } else if edge < 2.0 && ((c.y / 6.0).floor() as i32).rem_euclid(2) == 0 {
             p.window
         } else if c.z < -216.0 && (c.x - HUB.x).rem_euclid(36.0) < 2.0 {
-            p.old_gold
+            p.steel
         } else {
-            p.stone
+            p.plate
         })
     });
     grid
@@ -126,14 +126,14 @@ fn near() -> Grid {
             let y = c.y;
             if y < 96.0 {
                 (m < 7.0).then_some(if y.rem_euclid(24.0) < 2.0 {
-                    p.gold
+                    p.chrome
                 } else {
-                    p.marble
+                    p.panel
                 })
             } else if y < 108.0 {
-                (m < 5.0).then_some(if m < 3.0 { p.candle } else { p.gold })
+                (m < 5.0).then_some(if m < 3.0 { p.neon_cyan } else { p.chrome })
             } else if y < 126.0 {
-                (d.length() < 4.0 * (1.0 - (y - 108.0) / 18.0) + 1.0).then_some(p.gold)
+                (d.length() < 4.0 * (1.0 - (y - 108.0) / 18.0) + 1.0).then_some(p.chrome)
             } else {
                 (d.length() < 1.5).then_some(p.red_light)
             }
@@ -309,26 +309,26 @@ fn causeway(grid: &mut Grid, p: &Paints) {
                 // Balustrades, and a lamp at every pier.
                 let lamp = u < s / span;
                 return edge.then_some(if lamp {
-                    p.candle
+                    p.neon_cyan
                 } else if c.y > top + s {
                     return None;
                 } else {
-                    p.gold
+                    p.chrome
                 });
             }
             if c.y > top - s {
                 return Some(if edge {
-                    p.gold
+                    p.chrome
                 } else if across < s {
-                    p.old_gold
+                    p.steel
                 } else {
-                    p.marble
+                    p.panel
                 });
             }
             // Piers between arches, deep at the piers, shallow at mid span.
             let depth = 12.0 + 140.0 * (2.0 * u - 1.0).powi(2);
             let pier = !(0.12..=0.88).contains(&u);
-            (pier || c.y > top - depth).then_some(if pier { p.ivory } else { p.marble })
+            (pier || c.y > top - depth).then_some(if pier { p.pale } else { p.panel })
         },
     );
 }
@@ -385,12 +385,12 @@ fn grand() -> Grid {
     for side in [-1.0f32, 1.0] {
         let x = HUB.x + side * 1700.0;
         let (za, zb, y) = (-2600.0, 1800.0, 1500.0);
-        grid.fill(v(x - 16.0, y - 32.0, za), v(x + 16.0, y, zb), p.bronze);
+        grid.fill(v(x - 16.0, y - 32.0, za), v(x + 16.0, y, zb), p.dark_steel);
         for z in [za + 200.0, zb - 200.0] {
             grid.fill(
                 v(x - 24.0, -900.0, z - 24.0),
                 v(x + 24.0, y, z + 24.0),
-                p.bronze,
+                p.dark_steel,
             );
         }
         for k in 0..10 {
@@ -402,7 +402,7 @@ fn grand() -> Grid {
             grid.shape(lo, hi, |c| {
                 let edge = (c.x - lo.x).min(hi.x - c.x).min(c.z - lo.z).min(hi.z - c.z);
                 let line = (c.x - x).rem_euclid(80.0) < 16.0 || (c.z - z0).rem_euclid(100.0) < 16.0;
-                Some(if edge < 24.0 || line { p.gold } else { p.lapis })
+                Some(if edge < 24.0 || line { p.chrome } else { p.deep_blue })
             });
         }
     }
@@ -435,9 +435,9 @@ fn far() -> Grid {
                 |c| {
                     let d = (c - center).with_y(0.0).length();
                     (d > inner && d < outer).then_some(if d < inner + 60.0 || d > outer - 60.0 {
-                        p.gold
+                        p.chrome
                     } else {
-                        p.ivory
+                        p.pale
                     })
                 },
             );
@@ -490,12 +490,12 @@ fn tower(grid: &mut Grid, p: &Paints, foot: Vec3, half: f32, height: f32, seed: 
                 }
                 let in_tier = y - tier * tier_height;
                 if in_tier > tier_height - s * 2.0 || in_tier < s {
-                    return Some(p.gold);
+                    return Some(p.chrome);
                 }
                 // Pilasters at the corners, windows between.
                 let along = d.x.abs().min(d.y.abs());
                 if along > r * 0.75 {
-                    return Some(p.ivory);
+                    return Some(p.pale);
                 }
                 let (row_h, col_w) = (10.0 * k, 6.0 * k);
                 let row = (y / row_h).floor() as i32;
@@ -503,7 +503,7 @@ fn tower(grid: &mut Grid, p: &Paints, foot: Vec3, half: f32, height: f32, seed: 
                 let col = (along / (3.0 * col_w)).floor() as i32;
                 let lit = hash(IVec3::new(row, col, seed as i32), 3) % 5 < 2;
                 let opening = y.rem_euclid(row_h) < 0.45 * row_h;
-                return Some(if opening && lit { p.window } else { p.marble });
+                return Some(if opening && lit { p.window } else { p.panel });
             }
             let dy = y - height;
             let flat = d.length();
@@ -514,9 +514,9 @@ fn tower(grid: &mut Grid, p: &Paints, foot: Vec3, half: f32, height: f32, seed: 
                 }
                 let rib = (d.y.atan2(d.x) / TAU * 12.0).rem_euclid(1.0);
                 return Some(if !(0.12..=0.88).contains(&rib) {
-                    p.gold
+                    p.chrome
                 } else {
-                    p.lapis
+                    p.deep_blue
                 });
             }
             let dy = dy - dome_h;
@@ -525,13 +525,13 @@ fn tower(grid: &mut Grid, p: &Paints, foot: Vec3, half: f32, height: f32, seed: 
                 return (flat < lantern_r).then_some(if flat < lantern_r - s * 0.9 {
                     p.window
                 } else {
-                    p.gold
+                    p.chrome
                 });
             }
             let dy = dy - lantern_h;
             if dy < needle_h {
                 return (flat < lantern_r * 0.6 * (1.0 - dy / needle_h) + s * 0.5)
-                    .then_some(p.gold);
+                    .then_some(p.chrome);
             }
             (flat < s).then_some(p.red_light)
         },
@@ -562,22 +562,22 @@ fn skyway(grid: &mut Grid, p: &Paints, a: Vec2, b: Vec2, y: f32, half_w: f32, ga
             // The arch's underside: down at the towers, up to the gallery in the middle.
             let arch = -sag * (1.0 - 4.0 * u * (1.0 - u));
             if h < 0.0 {
-                return (h > arch && h < arch + 2.0 * s).then_some(p.ivory);
+                return (h > arch && h < arch + 2.0 * s).then_some(p.pale);
             }
             if h < s {
-                return Some(p.marble);
+                return Some(p.panel);
             }
             if h > gallery_h - s {
                 return Some(if across > half_w - s {
-                    p.gold
+                    p.chrome
                 } else {
-                    p.old_gold
+                    p.steel
                 });
             }
             (across > half_w - s).then_some(if (t / 6.0).floor() as i32 % 2 == 0 {
                 p.window
             } else {
-                p.ivory
+                p.pale
             })
         },
     );
@@ -594,13 +594,13 @@ fn palace(grid: &mut Grid, p: &Paints, min: Vec3, max: Vec3, seed: u32) {
         let below_top = max.y - c.y;
         if below_top < 2.0 * s {
             if wall < 2.0 * s {
-                return Some(p.gold);
+                return Some(p.chrome);
             }
             let rib = (c.x / s).floor() as i32 % 10 == 0 || (c.z / s).floor() as i32 % 10 == 0;
-            return Some(if rib { p.old_gold } else { p.lapis });
+            return Some(if rib { p.steel } else { p.deep_blue });
         }
         if c.y - min.y < s {
-            return Some(p.bronze);
+            return Some(p.dark_steel);
         }
         let along = if dx < dz { c.z } else { c.x };
         let (a, j) = (
@@ -608,15 +608,15 @@ fn palace(grid: &mut Grid, p: &Paints, min: Vec3, max: Vec3, seed: u32) {
             ((c.y - min.y) / s).floor() as i32,
         );
         if a.rem_euclid(16) == 0 {
-            return Some(p.ivory);
+            return Some(p.pale);
         }
         if j.rem_euclid(12) == 11 {
-            return Some(p.gold);
+            return Some(p.chrome);
         }
         let (wa, wj) = (a.rem_euclid(4), j.rem_euclid(6));
         let opening = (1..=2).contains(&wa) && (1..=4).contains(&wj);
         let lit = hash(IVec3::new(a.div_euclid(4), j.div_euclid(6), seed as i32), 7) % 5 < 3;
-        Some(if opening && lit { p.window } else { p.marble })
+        Some(if opening && lit { p.window } else { p.panel })
     });
 }
 
@@ -633,11 +633,11 @@ fn drum(grid: &mut Grid, p: &Paints, base: Vec3, r: f32, h: f32) {
             }
             let up = c.y - base.y;
             if up < s || up > h - s {
-                return Some(p.gold);
+                return Some(p.chrome);
             }
             let k = ((c.z - base.z).atan2(c.x - base.x) / TAU * (TAU * r / (3.0 * s)).max(8.0))
                 .rem_euclid(1.0);
-            Some(if k < 0.5 { p.window } else { p.ivory })
+            Some(if k < 0.5 { p.window } else { p.pale })
         },
     );
 }
@@ -656,9 +656,9 @@ fn dome(grid: &mut Grid, p: &Paints, base: Vec3, r: f32, h: f32) {
             }
             let rib = (d.z.atan2(d.x) / TAU * 16.0).rem_euclid(1.0);
             Some(if !(0.1..=0.9).contains(&rib) {
-                p.gold
+                p.chrome
             } else {
-                p.lapis
+                p.deep_blue
             })
         },
     );
@@ -676,7 +676,7 @@ fn needle(grid: &mut Grid, p: &Paints, base: Vec3, r: f32, h: f32) {
             if up > h {
                 return (d < s).then_some(p.red_light);
             }
-            (d < r * (1.0 - up / h) + s * 0.5).then_some(p.gold)
+            (d < r * (1.0 - up / h) + s * 0.5).then_some(p.chrome)
         },
     );
 }
@@ -693,10 +693,10 @@ fn globe(grid: &mut Grid, p: &Paints, center: Vec3, r: f32, seed: u32) {
         let lat = (d.y / l).asin();
         let lon = d.z.atan2(d.x);
         if lat > 0.95 {
-            return Some(p.lapis);
+            return Some(p.deep_blue);
         }
         if (lon / TAU * 16.0).rem_euclid(1.0) < 0.08 || lat.abs() < 0.03 {
-            return Some(p.gold);
+            return Some(p.chrome);
         }
         let belt = (lat / 0.16).floor() as i32;
         let lit = !hash(
@@ -707,7 +707,7 @@ fn globe(grid: &mut Grid, p: &Paints, center: Vec3, r: f32, seed: u32) {
         Some(if (lat / 0.16).rem_euclid(1.0) < 0.4 && lit {
             p.window
         } else {
-            p.ivory
+            p.pale
         })
     });
     needle(grid, p, center + Vec3::Y * (r - s), r * 0.06, r * 0.5);
@@ -735,16 +735,16 @@ fn ring(radius: f32, spokes: bool, s: f32) -> Grid {
             }
             let a = c.z.atan2(c.x) / TAU;
             if (a * 64.0).rem_euclid(1.0) < 0.05 {
-                return Some(p.gold);
+                return Some(p.chrome);
             }
             if r < radius - tube * 0.6 && c.y.abs() < tube * 0.5 {
                 return Some(if (a * bays).rem_euclid(1.0) < 0.5 {
                     p.window
                 } else {
-                    p.ivory
+                    p.pale
                 });
             }
-            Some(p.ivory)
+            Some(p.pale)
         },
     );
     if !spokes {
@@ -763,16 +763,16 @@ fn ring(radius: f32, spokes: bool, s: f32) -> Grid {
             let q = Vec2::new(c.x, c.z);
             let along = q.dot(dir);
             let across = q.perp_dot(dir).abs();
-            (along > 0.0 && along < radius - tube && across < w).then_some(p.bronze)
+            (along > 0.0 && along < radius - tube && across < w).then_some(p.dark_steel)
         });
     }
     let hub = tube * 2.5;
     grid.shape(Vec3::splat(-hub), Vec3::splat(hub), |c| {
         let r = Vec2::new(c.x, c.z).length();
         (r < hub && c.y.abs() < tube * 1.5).then_some(if c.y.abs() > tube * 1.2 {
-            p.gold
+            p.chrome
         } else {
-            p.ivory
+            p.pale
         })
     });
     grid

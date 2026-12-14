@@ -10,7 +10,7 @@
 //! The station is on rails ([`Rails::Station`]): its place comes from the universe clock, the same
 //! for everyone. Everything aboard lives in its frame: metres from its origin, the deck at y = 0.
 
-mod baroque;
+mod futurist;
 mod build;
 pub mod deck;
 mod outside;

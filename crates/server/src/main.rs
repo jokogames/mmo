@@ -5,6 +5,10 @@
 //! Everlasting Encounter and which quests they have done.
 //!
 //!     mmo-server [--host 0.0.0.0] [--port 7777] [--galaxy-id milky-0] [--seed 1234] [--data data]
+//!                [--bots 24]
+//!
+//! It runs its own bots (24 by default, `--bots 0` for none): players that play by themselves,
+//! connecting to it over its WebSocket like anyone else and held to the same rules (`mmo-bots`).
 //!
 //! Deployed, it listens on the loopback only (`--host 127.0.0.1`), behind Apache, which carries
 //! `wss://<host>/project-mmo/ws` to it (docs/deploy.md).
@@ -37,6 +41,7 @@ struct Options {
     galaxy_id: String,
     seed: u64,
     data: PathBuf,
+    bots: usize,
 }
 
 fn options() -> Result<Options> {
@@ -46,6 +51,7 @@ fn options() -> Result<Options> {
         galaxy_id: "galaxy-0".into(),
         seed: 0x5EED_0001,
         data: PathBuf::from("data"),
+        bots: 24,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -56,6 +62,7 @@ fn options() -> Result<Options> {
             "--galaxy-id" => options.galaxy_id = value()?,
             "--seed" => options.seed = value()?.parse()?,
             "--data" => options.data = value()?.into(),
+            "--bots" => options.bots = value()?.parse()?,
             other => anyhow::bail!("unknown option {other}"),
         }
     }
@@ -93,6 +100,11 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("listening on {}:{}", options.host, options.port))?;
     println!("listening on {}:{} (WebSocket)", options.host, options.port);
+    if options.bots > 0 {
+        println!("{} bot(s) coming aboard", options.bots);
+        let url = format!("ws://127.0.0.1:{}/ws", options.port);
+        tokio::spawn(mmo_bots::fleet(url, options.bots));
+    }
 
     loop {
         tokio::select! {
@@ -152,8 +164,12 @@ async fn serve(
             break text;
         }
     };
-    let name = match decode::<ClientMessage>(&hello)? {
-        ClientMessage::Hello { protocol, name } => {
+    let (name, bot) = match decode::<ClientMessage>(&hello)? {
+        ClientMessage::Hello {
+            protocol,
+            name,
+            bot,
+        } => {
             let refusal = if protocol != PROTOCOL_VERSION {
                 Some(format!(
                     "this galaxy speaks protocol {PROTOCOL_VERSION}, the game speaks {protocol}: update the game"
@@ -169,7 +185,7 @@ async fn serve(
                     .await?;
                 return Ok(());
             }
-            name
+            (name, bot)
         }
         other => anyhow::bail!("expected hello, got {other:?}"),
     };
@@ -179,17 +195,23 @@ async fn serve(
     let (mut heard, presence, welcome, others) = {
         let mut galaxy = galaxy.lock().await;
         let heard = news.subscribe();
-        let welcome = galaxy.arrive(&name);
-        let (presence, others) = galaxy.come_aboard(&name);
+        let (welcome, out) = galaxy.arrive(&name, bot);
+        let (presence, others) = galaxy.come_aboard(&name, bot);
         news.send((
             presence,
             ServerMessage::Joined {
                 presence,
                 name: name.clone(),
                 place: welcome.place,
+                bot,
             },
         ))
         .ok();
+        // Their ship out on its pad, for the others (it is in their own welcome).
+        if let Some(ship) = out {
+            let ship = Box::new(ship);
+            news.send((presence, ServerMessage::ShipAdded { ship })).ok();
+        }
         (heard, presence, welcome, others)
     };
     println!(
@@ -209,11 +231,15 @@ async fn serve(
     // However the connection ended, the others see them go.
     {
         let mut galaxy = galaxy.lock().await;
-        galaxy.leave(presence);
-        news.send((presence, ServerMessage::Left { presence })).ok();
         // Whatever ship they piloted, they leave.
-        for (ship, pilot) in galaxy.pilot(&name, None) {
+        for (ship, pilot) in galaxy.pilot(presence, &name, None) {
             news.send((EVERYONE, ServerMessage::Piloted { ship, pilot }))
+                .ok();
+        }
+        let stowed = galaxy.leave(presence);
+        news.send((presence, ServerMessage::Left { presence })).ok();
+        if let Some(ship) = stowed {
+            news.send((EVERYONE, ServerMessage::ShipRemoved { ship }))
                 .ok();
         }
     }
@@ -272,6 +298,8 @@ async fn aboard(
                 if galaxy.moved(presence, name, place) {
                     news.send((presence, ServerMessage::Walked { presence, place }))
                         .ok();
+                } else if std::env::var_os("MMO_TRACE").is_some() {
+                    println!("{address}: {name}: move refused {place:?}");
                 }
             }
             Ok(ClientMessage::QuestDone { quest }) => {
@@ -307,7 +335,7 @@ async fn aboard(
                 }
             }
             Ok(ClientMessage::Pilot { ship }) => {
-                for (ship, pilot) in galaxy.lock().await.pilot(name, ship) {
+                for (ship, pilot) in galaxy.lock().await.pilot(presence, name, ship) {
                     news.send((EVERYONE, ServerMessage::Piloted { ship, pilot }))
                         .ok();
                 }
@@ -316,6 +344,32 @@ async fn aboard(
                 if galaxy.lock().await.ship_moved(name, ship, place) {
                     news.send((presence, ServerMessage::ShipMoved { ship, place }))
                         .ok();
+                } else if std::env::var_os("MMO_TRACE").is_some() {
+                    println!("{address}: {name}: ship move refused {place:?}");
+                }
+            }
+            Ok(ClientMessage::Mine { ship }) => {
+                let mined = galaxy.lock().await.mine(name, ship);
+                if let Some((ore, mining)) = mined {
+                    news.send((EVERYONE, ServerMessage::Hold { ship, ore, mining }))
+                        .ok();
+                }
+            }
+            Ok(ClientMessage::Unload { ship }) => {
+                let account = galaxy.lock().await.unload(name, ship);
+                if let Some(ore) = account {
+                    news.send((
+                        EVERYONE,
+                        ServerMessage::Hold {
+                            ship,
+                            ore: 0,
+                            mining: false,
+                        },
+                    ))
+                    .ok();
+                    write
+                        .send(Message::text(encode(&ServerMessage::Account { ore })))
+                        .await?;
                 }
             }
             Ok(ClientMessage::Hello { .. }) => {}
@@ -339,6 +393,7 @@ mod tests {
         let hello = ClientMessage::Hello {
             protocol: PROTOCOL_VERSION,
             name: name.into(),
+            bot: false,
         };
         socket.send(Message::text(encode(&hello))).await.unwrap();
         socket
@@ -375,7 +430,7 @@ mod tests {
         let mut alpha = connect(port, "Alpha").await;
         assert!(matches!(next(&mut alpha).await, ServerMessage::Welcome(_)));
         let place = Place {
-            position: [2.0, 0.0, -10.0],
+            position: [5.0, 0.0, 4.0],
             heading: 1.0,
         };
         alpha
@@ -392,6 +447,7 @@ mod tests {
                 presence,
                 name,
                 place: Some(p),
+                ..
             } if name == "Alpha" && p == place => presence,
             other => panic!("expected Alpha where they stood, got {other:?}"),
         };
@@ -400,12 +456,17 @@ mod tests {
                 presence,
                 name,
                 place: None,
+                ..
             } if name == "Beta" => presence,
             other => panic!("expected Beta arriving, got {other:?}"),
         };
+        // Then Beta's ship, out on its pad.
+        assert!(
+            matches!(next(&mut alpha).await, ServerMessage::ShipAdded { ship } if ship.owner == "Beta")
+        );
 
         let moved = Place {
-            position: [3.0, 0.0, -11.0],
+            position: [6.0, 0.0, 5.0],
             heading: 2.0,
         };
         beta.send(Message::text(encode(&ClientMessage::Moved {
@@ -459,9 +520,14 @@ mod tests {
             next(&mut alpha).await,
             ServerMessage::Joined { .. }
         ));
+        assert!(matches!(
+            next(&mut alpha).await,
+            ServerMessage::ShipAdded { .. }
+        ));
 
+        // Started by the cabin's door, within Alpha's reach.
         let place = mmo_protocol::ShipPlace {
-            position: [6.125, 0.875, -150.125],
+            position: [6.125, 0.875, 4.125],
             rotation: [0.0, 0.0, 0.0, 1.0],
         };
         alpha
@@ -495,7 +561,7 @@ mod tests {
         assert_eq!(next(&mut alpha).await, piloted);
 
         let moved = mmo_protocol::ShipPlace {
-            position: [6.0, 12.0, -170.0],
+            position: [6.0, 12.0, 0.0],
             ..place
         };
         alpha
@@ -513,15 +579,18 @@ mod tests {
             }
         );
 
-        // Gone, Alpha leaves the controls.
+        // Gone, Alpha leaves the controls, and their starter is stowed.
         alpha.close(None).await.unwrap();
-        assert!(matches!(next(&mut beta).await, ServerMessage::Left { .. }));
         assert_eq!(
             next(&mut beta).await,
             ServerMessage::Piloted {
                 ship: id,
                 pilot: None
             }
+        );
+        assert!(matches!(next(&mut beta).await, ServerMessage::Left { .. }));
+        assert!(
+            matches!(next(&mut beta).await, ServerMessage::ShipRemoved { ship } if ship != id)
         );
         std::fs::remove_dir_all(&dir).ok();
     }

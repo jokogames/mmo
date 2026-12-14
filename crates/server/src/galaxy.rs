@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use mmo_protocol::procgen::galaxy_info;
+use mmo_protocol::rules::{self, distance};
 use mmo_protocol::sol::sol;
 use mmo_protocol::{
     GalaxyInfo, MAX_SHIP_REACH, Place, ServerMessage, Ship, ShipPlace, VoxelEdit, Welcome,
@@ -41,6 +42,30 @@ struct ShipRecord {
     place: ShipPlace,
     /// Its voxels but its core, by where they are.
     voxels: BTreeMap<[i32; 3], u8>,
+    /// The ship its owner was given (its voxels are the starter's, none kept here).
+    starter: bool,
+    /// Ore in its hold.
+    hold: f32,
+}
+
+/// A connection aboard: who, where they were last seen and when, and whether it is a bot.
+struct Presence {
+    name: String,
+    place: Option<Place>,
+    /// Where the next move is measured from, and when (seconds of the universe clock).
+    from: [f32; 3],
+    since: f64,
+    /// Extra room for the next move: just stepped off a ship.
+    leeway: f32,
+    bot: bool,
+}
+
+/// Where a ship's pilot last put it, and when: the next move is measured from there.
+struct Flight {
+    from: [f32; 3],
+    since: f64,
+    /// When its laser last took ore.
+    mined: Option<f64>,
 }
 
 /// What a change to a ship's voxel did.
@@ -59,6 +84,15 @@ pub struct PlayerRecord {
     pub place: Option<Place>,
     #[serde(default)]
     pub quests_done: Vec<String>,
+    /// The ore they have brought back, all told.
+    #[serde(default)]
+    pub ore: u64,
+    /// The ship they were given.
+    #[serde(default)]
+    pub starter: Option<u64>,
+    /// A bot, playing by itself.
+    #[serde(default)]
+    pub bot: bool,
 }
 
 /// What is written to disk. The solar system is not: it is the same for everyone.
@@ -87,6 +121,10 @@ struct SavedShip {
     owner: String,
     place: ShipPlace,
     voxels: Vec<([i32; 3], u8)>,
+    #[serde(default)]
+    starter: bool,
+    #[serde(default)]
+    hold: u32,
 }
 
 pub struct Galaxy {
@@ -96,13 +134,18 @@ pub struct Galaxy {
     players: BTreeMap<String, PlayerRecord>,
     /// The station's changed voxels: what each is now, by where it is.
     station_edits: BTreeMap<[i32; 3], u8>,
-    /// Who is aboard now, by connection: their name and where they stand.
-    present: BTreeMap<u64, (String, Option<Place>)>,
+    /// Who is aboard now, by connection.
+    present: BTreeMap<u64, Presence>,
     next_presence: u64,
     ships: BTreeMap<u64, ShipRecord>,
     next_ship: u64,
     /// Who is at each ship's controls: not kept, everyone leaves them on going.
     pilots: HashMap<u64, String>,
+    /// The ships being flown: where each was last put.
+    flights: HashMap<u64, Flight>,
+    /// The starter ships out on their pads (their owners are aboard): the pad of each. The others
+    /// are stowed: nobody sees them.
+    homes: HashMap<u64, [f32; 3]>,
     dirty: bool,
 }
 
@@ -142,12 +185,16 @@ impl Galaxy {
                                     owner: ship.owner,
                                     place: ship.place,
                                     voxels: ship.voxels.into_iter().collect(),
+                                    starter: ship.starter,
+                                    hold: ship.hold as f32,
                                 };
                                 (id, record)
                             })
                             .collect(),
                         next_ship: saved.next_ship,
                         pilots: HashMap::new(),
+                        flights: HashMap::new(),
+                        homes: HashMap::new(),
                         dirty: false,
                     });
                 }
@@ -173,6 +220,8 @@ impl Galaxy {
             ships: BTreeMap::new(),
             next_ship: 1,
             pilots: HashMap::new(),
+            flights: HashMap::new(),
+            homes: HashMap::new(),
             dirty: true,
         })
     }
@@ -187,19 +236,25 @@ impl Galaxy {
     }
 
     /// A player connects: a known one finds where they stood, a new one is registered and will
-    /// start at the station's arrival point.
-    pub fn arrive(&mut self, name: &str) -> Welcome {
+    /// start at the station's arrival point. Their ship comes out onto a free pad: it is given
+    /// too, when it was stowed (to tell everyone of it).
+    pub fn arrive(&mut self, name: &str, bot: bool) -> (Welcome, Option<Ship>) {
         if !self.players.contains_key(name) {
             let record = PlayerRecord {
                 player_id: self.players.len() as u64 + 1,
                 place: None,
                 quests_done: Vec::new(),
+                ore: 0,
+                starter: None,
+                bot,
             };
             self.players.insert(name.to_string(), record);
             self.dirty = true;
         }
+        let starter = self.starter_of(name);
+        let out = starter.and_then(|id| self.unstow(id));
         let record = &self.players[name];
-        Welcome {
+        let welcome = Welcome {
             player_id: record.player_id,
             galaxy: self.info.clone(),
             system: sol(),
@@ -208,32 +263,122 @@ impl Galaxy {
             quests_done: record.quests_done.clone(),
             players: self.players.len() as u64,
             station_edits: self.edits(),
-            ships: self.ships.keys().filter_map(|&id| self.ship(id)).collect(),
+            ships: self
+                .ships
+                .keys()
+                .filter(|id| self.seen(**id))
+                .filter_map(|&id| self.ship(id))
+                .collect(),
+            ore: record.ore,
+        };
+        (welcome, out)
+    }
+
+    /// The starter ship of a player, given now if they have none yet.
+    fn starter_of(&mut self, name: &str) -> Option<u64> {
+        let theirs = self.players.get(name)?.starter;
+        if let Some(id) = theirs
+            && self.ships.contains_key(&id)
+        {
+            return Some(id);
         }
+        let id = self.next_ship.max(1);
+        self.next_ship = id + 1;
+        let pad = rules::pads()[0];
+        self.ships.insert(
+            id,
+            ShipRecord {
+                name: format!("Navette de {name}"),
+                owner: name.to_string(),
+                place: ShipPlace {
+                    position: pad,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                },
+                voxels: BTreeMap::new(),
+                starter: true,
+                hold: 0.0,
+            },
+        );
+        if let Some(record) = self.players.get_mut(name) {
+            record.starter = Some(id);
+        }
+        self.dirty = true;
+        Some(id)
+    }
+
+    /// Whether a ship is to be seen: any but a stowed starter.
+    fn seen(&self, id: u64) -> bool {
+        self.ships
+            .get(&id)
+            .is_some_and(|s| !s.starter || self.homes.contains_key(&id))
+    }
+
+    /// A stowed starter out onto a free pad, nose to the mouth: the ship as it is now. None when it
+    /// was out already.
+    fn unstow(&mut self, id: u64) -> Option<Ship> {
+        if self.homes.contains_key(&id) {
+            return None;
+        }
+        let taken: Vec<[f32; 3]> = self.homes.values().copied().collect();
+        let pads = rules::pads();
+        let pad = pads
+            .iter()
+            .find(|p| !taken.contains(p))
+            .copied()
+            // Every pad taken: it waits over the first, out of reach for now.
+            .unwrap_or([pads[0][0], rules::HANGAR_HEIGHT - 5.0, pads[0][2]]);
+        let ship = self.ships.get_mut(&id)?;
+        ship.place = ShipPlace {
+            position: pad,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        };
+        self.homes.insert(id, pad);
+        self.dirty = true;
+        self.ship(id)
     }
 
     /// A connection comes aboard as `name` (after [`Self::arrive`]): the number that stands for it
     /// while it lasts, and everyone else already there, as the messages that tell of them.
-    pub fn come_aboard(&mut self, name: &str) -> (u64, Vec<ServerMessage>) {
+    pub fn come_aboard(&mut self, name: &str, bot: bool) -> (u64, Vec<ServerMessage>) {
         let presence = self.next_presence;
         self.next_presence += 1;
         let others = self
             .present
             .iter()
-            .map(|(&presence, (name, place))| ServerMessage::Joined {
+            .map(|(&presence, p)| ServerMessage::Joined {
                 presence,
-                name: name.clone(),
-                place: *place,
+                name: p.name.clone(),
+                place: p.place,
+                bot: p.bot,
             })
             .collect();
         let place = self.players.get(name).and_then(|r| r.place);
-        self.present.insert(presence, (name.to_string(), place));
+        self.present.insert(
+            presence,
+            Presence {
+                name: name.to_string(),
+                place,
+                from: place.map_or(rules::ARRIVAL, |p| p.position),
+                since: self.time(),
+                leeway: 0.0,
+                bot,
+            },
+        );
         (presence, others)
     }
 
-    /// A connection is gone.
-    pub fn leave(&mut self, presence: u64) {
-        self.present.remove(&presence);
+    /// A connection is gone. When it was its owner's last, their starter ship is stowed: its id,
+    /// to tell everyone it is gone from sight.
+    pub fn leave(&mut self, presence: u64) -> Option<u64> {
+        let gone = self.present.remove(&presence)?;
+        if self.present.values().any(|p| p.name == gone.name) {
+            return None;
+        }
+        let id = self.players.get(&gone.name)?.starter?;
+        if self.pilots.contains_key(&id) {
+            return None;
+        }
+        self.homes.remove(&id).map(|_| id)
     }
 
     fn edits(&self) -> Vec<VoxelEdit> {
@@ -273,19 +418,26 @@ impl Galaxy {
             place: record.place,
             voxels: record.voxels.iter().map(|(&at, &v)| (at, v)).collect(),
             pilot: self.pilots.get(&id).cloned(),
+            starter: record.starter,
+            home: self.homes.get(&id).copied(),
+            hold: record.hold as u32,
         })
     }
 
     /// A player starts a ship, its core there. Its id, unless they have too many already or the
     /// place is nonsense.
     pub fn new_ship(&mut self, owner: &str, place: ShipPlace) -> Option<u64> {
-        let theirs = self.ships.values().filter(|s| s.owner == owner).count();
+        let theirs = self
+            .ships
+            .values()
+            .filter(|s| s.owner == owner && !s.starter)
+            .count();
         if !place.is_sane() || theirs >= MAX_SHIPS_EACH || self.ships.len() >= MAX_SHIPS {
             return None;
         }
         let id = self.next_ship.max(1);
         self.next_ship = id + 1;
-        let number = self.ships.values().filter(|s| s.owner == owner).count() + 1;
+        let number = theirs + 1;
         self.ships.insert(
             id,
             ShipRecord {
@@ -293,6 +445,8 @@ impl Galaxy {
                 owner: owner.to_string(),
                 place,
                 voxels: BTreeMap::new(),
+                starter: false,
+                hold: 0.0,
             },
         );
         self.dirty = true;
@@ -309,6 +463,9 @@ impl Galaxy {
         let Some(ship) = self.ships.get_mut(&id) else {
             return ShipEdit::Refused;
         };
+        if ship.starter {
+            return ShipEdit::Refused;
+        }
         if edit.at == [0, 0, 0] {
             if edit.voxel == 0 && ship.voxels.is_empty() && !piloted {
                 self.ships.remove(&id);
@@ -331,13 +488,27 @@ impl Galaxy {
         ShipEdit::Taken
     }
 
-    /// A player asks for a ship's controls (or to leave whichever they hold, with `None`). The
-    /// ships whose pilot changed, and who pilots each now.
-    pub fn pilot(&mut self, name: &str, ship: Option<u64>) -> Vec<(u64, Option<String>)> {
+    /// A player asks for a ship's controls (or to leave whichever they hold, with `None`), on the
+    /// connection `presence`. The ships whose pilot changed, and who pilots each now. Its controls
+    /// are taken only from near its core (where one last stood), a starter only by its owner, a
+    /// ship only when nobody else holds it.
+    pub fn pilot(
+        &mut self,
+        presence: u64,
+        name: &str,
+        ship: Option<u64>,
+    ) -> Vec<(u64, Option<String>)> {
         let mut changed = Vec::new();
         if let Some(id) = ship {
             let free = self.pilots.get(&id).is_none_or(|p| p == name);
-            if !self.ships.contains_key(&id) || !free {
+            let reachable = self.ships.get(&id).is_some_and(|s| {
+                let near = self.present.get(&presence).is_some_and(|p| {
+                    distance(p.from, s.place.position) <= rules::BOARD_REACH
+                        || self.pilots.get(&id).is_some_and(|p| p == name)
+                });
+                near && (!s.starter || s.owner == name) && self.seen(id)
+            });
+            if !free || !reachable {
                 return self
                     .ships
                     .contains_key(&id)
@@ -346,7 +517,8 @@ impl Galaxy {
                     .collect();
             }
         }
-        // One ship at a time: whatever they held, they leave.
+        let now = self.time();
+        // One ship at a time: whatever they held, they leave, standing on it.
         let held: Vec<u64> = self
             .pilots
             .iter()
@@ -355,45 +527,137 @@ impl Galaxy {
             .collect();
         for id in held {
             self.pilots.remove(&id);
+            self.flights.remove(&id);
+            let at = self.ships.get(&id).map(|s| s.place.position);
+            if let (Some(here), Some(at)) = (self.present.get_mut(&presence), at) {
+                here.from = at;
+                here.since = now;
+                here.leeway = MAX_SHIP_REACH as f32 * 0.25 + 4.0;
+            }
             changed.push((id, None));
         }
         if let Some(id) = ship {
-            self.pilots.insert(id, name.to_string());
-            changed.push((id, Some(name.to_string())));
+            if !self.flights.contains_key(&id)
+                && let Some(s) = self.ships.get(&id)
+            {
+                let flight = Flight {
+                    from: s.place.position,
+                    since: now,
+                    mined: None,
+                };
+                self.flights.insert(id, flight);
+            }
+            if self.pilots.insert(id, name.to_string()).is_none() {
+                changed.push((id, Some(name.to_string())));
+            }
         }
         changed
     }
 
-    /// A ship moved: taken only from its pilot, and only to a sane place.
+    /// A ship moved: taken only from its pilot, only to a sane place, and no faster than a ship
+    /// flies.
     pub fn ship_moved(&mut self, name: &str, id: u64, place: ShipPlace) -> bool {
         if self.pilots.get(&id).is_none_or(|p| p != name) || !place.is_sane() {
+            return false;
+        }
+        let now = self.time();
+        let Some(flight) = self.flights.get_mut(&id) else {
+            return false;
+        };
+        let d = distance(flight.from, place.position);
+        if !rules::within_speed(
+            d,
+            (now - flight.since) as f32,
+            rules::MAX_SHIP_SPEED,
+            rules::SHIP_SLACK,
+        ) {
             return false;
         }
         let Some(ship) = self.ships.get_mut(&id) else {
             return false;
         };
+        flight.from = place.position;
+        flight.since = now;
         ship.place = place;
         self.dirty = true;
         true
     }
 
+    /// The laser of a ship on the asteroid, said by its pilot: its hold fills with what the laser
+    /// took since it was last said (a second at most), if the ship is in range. What its hold has
+    /// now, and whether the laser took anything; none when it is not theirs to say.
+    pub fn mine(&mut self, name: &str, id: u64) -> Option<(u32, bool)> {
+        if self.pilots.get(&id).is_none_or(|p| p != name) {
+            return None;
+        }
+        let now = self.time();
+        let flight = self.flights.get_mut(&id)?;
+        let ship = self.ships.get_mut(&id)?;
+        let gap = flight
+            .mined
+            .map_or(rules::MINING_TICK as f64, |t| now - t)
+            .clamp(0.0, rules::MINING_GAP as f64) as f32;
+        flight.mined = Some(now);
+        let full = ship.hold >= rules::HOLD as f32;
+        if full || !rules::within_mining_range(ship.place.position) {
+            return Some((ship.hold as u32, false));
+        }
+        ship.hold = (ship.hold + gap * rules::MINING_RATE).min(rules::HOLD as f32);
+        self.dirty = true;
+        Some((ship.hold as u32, true))
+    }
+
+    /// The hold of a ship emptied into its pilot's account, in the hangar only: what they have
+    /// brought back all told now; none when nothing was unloaded.
+    pub fn unload(&mut self, name: &str, id: u64) -> Option<u64> {
+        if self.pilots.get(&id).is_none_or(|p| p != name) {
+            return None;
+        }
+        let ship = self.ships.get_mut(&id)?;
+        let ore = ship.hold.floor() as u64;
+        if ore == 0 || !rules::in_hangar(ship.place.position) {
+            return None;
+        }
+        ship.hold = 0.0;
+        let record = self.players.get_mut(name)?;
+        record.ore += ore;
+        self.dirty = true;
+        Some(record.ore)
+    }
+
     /// Where a player stands now, on the connection `presence`. Nonsense (not a number, or far off
-    /// the station) is ignored. Whether it was taken.
+    /// the station) is ignored, and so is a step farther than one runs. Whether it was taken.
     pub fn moved(&mut self, presence: u64, name: &str, place: Place) -> bool {
         let sane = place
             .position
             .iter()
             .chain(std::iter::once(&place.heading))
             .all(|v| v.is_finite() && v.abs() < 10_000.0);
-        if let (Some(record), true) = (self.players.get_mut(name), sane) {
-            record.place = Some(place);
-            self.dirty = true;
-            if let Some(here) = self.present.get_mut(&presence) {
-                here.1 = Some(place);
-            }
-            return true;
+        let now = self.time();
+        let Some(here) = self.present.get_mut(&presence) else {
+            return false;
+        };
+        let d = distance(here.from, place.position);
+        let dt = (now - here.since) as f32;
+        let fast = !rules::within_speed(
+            d,
+            dt,
+            rules::MAX_WALK_SPEED,
+            rules::WALK_SLACK + here.leeway,
+        );
+        if !sane || fast || here.name != name {
+            return false;
         }
-        false
+        let Some(record) = self.players.get_mut(name) else {
+            return false;
+        };
+        record.place = Some(place);
+        self.dirty = true;
+        here.place = Some(place);
+        here.from = place.position;
+        here.since = now;
+        here.leeway = 0.0;
+        true
     }
 
     pub fn quest_done(&mut self, name: &str, quest: &str) {
@@ -429,6 +693,8 @@ impl Galaxy {
                         owner: ship.owner.clone(),
                         place: ship.place,
                         voxels: ship.voxels.iter().map(|(&at, &v)| (at, v)).collect(),
+                        starter: ship.starter,
+                        hold: ship.hold as u32,
                     };
                     (id, saved)
                 })
@@ -456,18 +722,28 @@ mod tests {
     fn a_player_keeps_where_they_stood_and_their_quests() {
         let dir = temp("galaxy-test");
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 9).unwrap();
-        let a = galaxy.arrive("Alpha");
-        let b = galaxy.arrive("Beta");
+        let a = galaxy.arrive("Alpha", false).0;
+        let b = galaxy.arrive("Beta", false).0;
         assert_ne!(a.player_id, b.player_id);
         assert!(a.place.is_none());
         assert_eq!(a.system.planets[2].name, "Earth");
+        let (pa, _) = galaxy.come_aboard("Alpha", false);
         let place = Place {
-            position: [3.0, 0.0, -40.0],
+            position: [5.0, 0.0, 5.0],
             heading: 1.5,
         };
-        assert!(galaxy.moved(0, "Alpha", place));
+        assert!(galaxy.moved(pa, "Alpha", place));
+        // Farther than one runs in no time.
         assert!(!galaxy.moved(
-            0,
+            pa,
+            "Alpha",
+            Place {
+                position: [5.0, 0.0, -60.0],
+                heading: 0.0,
+            },
+        ));
+        assert!(!galaxy.moved(
+            pa,
             "Alpha",
             Place {
                 position: [f32::NAN, 0.0, 0.0],
@@ -479,7 +755,7 @@ mod tests {
         galaxy.save().unwrap();
 
         let mut again = Galaxy::load_or_create(&dir, "test", 9).unwrap();
-        let a2 = again.arrive("Alpha");
+        let a2 = again.arrive("Alpha", false).0;
         assert_eq!(a2.player_id, a.player_id);
         assert_eq!(a2.place, Some(place));
         assert_eq!(a2.quests_done, vec!["reach-ship".to_string()]);
@@ -491,16 +767,16 @@ mod tests {
     fn everyone_aboard_is_known_to_who_comes() {
         let dir = temp("presence-test");
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 9).unwrap();
-        galaxy.arrive("Alpha");
-        let (a, others) = galaxy.come_aboard("Alpha");
+        galaxy.arrive("Alpha", false).0;
+        let (a, others) = galaxy.come_aboard("Alpha", false);
         assert!(others.is_empty());
         let place = Place {
-            position: [1.0, 0.0, -2.0],
+            position: [5.5, 0.0, 5.0],
             heading: 0.5,
         };
         assert!(galaxy.moved(a, "Alpha", place));
-        galaxy.arrive("Beta");
-        let (b, others) = galaxy.come_aboard("Beta");
+        galaxy.arrive("Beta", false).0;
+        let (b, others) = galaxy.come_aboard("Beta", false);
         assert_ne!(a, b);
         assert_eq!(
             others,
@@ -508,11 +784,12 @@ mod tests {
                 presence: a,
                 name: "Alpha".into(),
                 place: Some(place),
+                bot: false,
             }]
         );
         galaxy.leave(a);
-        galaxy.arrive("Gamma");
-        let (_, others) = galaxy.come_aboard("Gamma");
+        galaxy.arrive("Gamma", false).0;
+        let (_, others) = galaxy.come_aboard("Gamma", false);
         assert!(
             matches!(&others[..], [ServerMessage::Joined { presence, place: None, .. }] if *presence == b)
         );
@@ -560,7 +837,7 @@ mod tests {
         }));
         galaxy.save().unwrap();
         let mut again = Galaxy::load_or_create(&dir, "test", 1).unwrap();
-        let welcome = again.arrive("someone");
+        let welcome = again.arrive("someone", false).0;
         assert_eq!(
             welcome.station_edits,
             vec![VoxelEdit {
@@ -623,9 +900,10 @@ mod tests {
         galaxy.save().unwrap();
 
         let mut again = Galaxy::load_or_create(&dir, "test", 1).unwrap();
-        let welcome = again.arrive("Beta");
-        assert_eq!(welcome.ships.len(), 1);
-        let ship = &welcome.ships[0];
+        let welcome = again.arrive("Beta", false).0;
+        // Alpha's, and the starter Beta was given.
+        assert_eq!(welcome.ships.len(), 2);
+        let ship = welcome.ships.iter().find(|s| !s.starter).unwrap();
         assert_eq!((ship.id, ship.owner.as_str()), (id, "Alpha"));
         assert_eq!(ship.name, "Vaisseau 1 de Alpha");
         assert_eq!(ship.voxels, vec![([0, 0, 1], 7)]);
@@ -646,40 +924,149 @@ mod tests {
         std::fs::remove_dir_all(dir).ok();
     }
 
+    /// Someone aboard, standing at `at`, as a connection of theirs.
+    fn standing(galaxy: &mut Galaxy, name: &str, at: [f32; 3]) -> u64 {
+        galaxy.arrive(name, false);
+        let (presence, _) = galaxy.come_aboard(name, false);
+        let here = galaxy.present.get_mut(&presence).unwrap();
+        here.from = at;
+        presence
+    }
+
     #[test]
     fn one_pilot_at_a_time_and_only_they_move_it() {
         let dir = temp("pilot-test");
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
         let a = galaxy.new_ship("Alpha", place(6.0)).unwrap();
         let b = galaxy.new_ship("Alpha", place(-34.0)).unwrap();
+        let alpha = standing(&mut galaxy, "Alpha", [6.0, 0.0, -147.0]);
+        let beta = standing(&mut galaxy, "Beta", [7.0, 0.0, -148.0]);
         assert_eq!(
-            galaxy.pilot("Alpha", Some(a)),
+            galaxy.pilot(alpha, "Alpha", Some(a)),
             vec![(a, Some("Alpha".to_string()))]
         );
         // Taken: Beta is told who has it, and gets nothing.
         assert_eq!(
-            galaxy.pilot("Beta", Some(a)),
+            galaxy.pilot(beta, "Beta", Some(a)),
             vec![(a, Some("Alpha".to_string()))]
         );
         assert!(!galaxy.ship_moved("Beta", a, place(10.0)));
         assert!(galaxy.ship_moved("Alpha", a, place(10.0)));
         assert!(!galaxy.ship_moved("Alpha", a, place(1.0e9)));
+        // Farther than a ship flies in no time.
+        assert!(!galaxy.ship_moved("Alpha", a, place(900.0)));
         assert_eq!(galaxy.ship(a).unwrap().place, place(10.0));
         // Piloted, it cannot be taken apart.
         assert_eq!(
             galaxy.edit_ship(ship_edit(a, [0, 0, 0], 0)),
             ShipEdit::Refused
         );
-        // Into another ship: the first is left.
+        // Out of reach of the second ship (40 m off), Alpha still holds the first.
         assert_eq!(
-            galaxy.pilot("Alpha", Some(b)),
-            vec![(a, None), (b, Some("Alpha".to_string()))]
+            galaxy.pilot(alpha, "Alpha", Some(b)),
+            vec![(b, None)]
         );
-        assert_eq!(galaxy.pilot("Alpha", None), vec![(b, None)]);
+        assert_eq!(galaxy.pilot(alpha, "Alpha", None), vec![(a, None)]);
+        // Stepped off, Alpha may walk off the ship where it is.
+        assert!(galaxy.moved(
+            alpha,
+            "Alpha",
+            Place {
+                position: [10.0, 1.0, -150.0],
+                heading: 0.0,
+            }
+        ));
         assert_eq!(
-            galaxy.pilot("Beta", Some(a)),
+            galaxy.pilot(beta, "Beta", Some(a)),
             vec![(a, Some("Beta".to_string()))]
         );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_starter_waits_on_a_pad_for_its_owner_alone() {
+        let dir = temp("starter-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let (welcome, out) = galaxy.arrive("Alpha", false);
+        let ship = out.expect("Alpha's ship comes out");
+        assert!(ship.starter && ship.voxels.is_empty());
+        assert_eq!(ship.home, Some(rules::pads()[0]));
+        assert_eq!(welcome.ships, vec![ship.clone()]);
+        let (alpha, _) = galaxy.come_aboard("Alpha", false);
+        // A second one gets the next pad; their own, not Alpha's.
+        let (_, second) = galaxy.arrive("Beta", false);
+        let second = second.unwrap();
+        assert_eq!(second.home, Some(rules::pads()[1]));
+        let (beta, _) = galaxy.come_aboard("Beta", false);
+        galaxy.present.get_mut(&beta).unwrap().from = rules::boarding_spot(rules::pads()[0]);
+        assert_eq!(
+            galaxy.pilot(beta, "Beta", Some(ship.id)),
+            vec![(ship.id, None)]
+        );
+        // It cannot be built on.
+        assert_eq!(
+            galaxy.edit_ship(ship_edit(ship.id, [0, 3, 0], 7)),
+            ShipEdit::Refused
+        );
+        // From the cabin it is out of reach; from its boarding spot it is taken.
+        assert_eq!(
+            galaxy.pilot(alpha, "Alpha", Some(ship.id)),
+            vec![(ship.id, None)]
+        );
+        galaxy.present.get_mut(&alpha).unwrap().from = rules::boarding_spot(rules::pads()[0]);
+        assert_eq!(
+            galaxy.pilot(alpha, "Alpha", Some(ship.id)),
+            vec![(ship.id, Some("Alpha".to_string()))]
+        );
+        // Gone, its owner's ship is stowed, and comes out again on their return.
+        galaxy.pilot(alpha, "Alpha", None);
+        assert_eq!(galaxy.leave(alpha), Some(ship.id));
+        assert!(galaxy.arrive("Gamma", false).0.ships.iter().all(|s| s.id != ship.id));
+        let (back, again) = galaxy.arrive("Alpha", false);
+        assert_eq!(again.unwrap().id, ship.id);
+        assert!(back.ships.iter().any(|s| s.id == ship.id));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn ore_is_mined_in_range_and_unloaded_in_the_hangar() {
+        let dir = temp("mining-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let ship = galaxy.arrive("Alpha", false).1.unwrap();
+        let (alpha, _) = galaxy.come_aboard("Alpha", false);
+        galaxy.present.get_mut(&alpha).unwrap().from = rules::boarding_spot(ship.home.unwrap());
+        galaxy.pilot(alpha, "Alpha", Some(ship.id));
+        // In the hangar, the laser takes nothing.
+        assert_eq!(galaxy.mine("Alpha", ship.id), Some((0, false)));
+        assert_eq!(galaxy.unload("Alpha", ship.id), None);
+        // Near the asteroid (the flight there skipped).
+        let c = rules::ASTEROID_CENTER;
+        let near = [c[0], c[1], c[2] + rules::ASTEROID_RADIUS * 1.2];
+        galaxy.ships.get_mut(&ship.id).unwrap().place.position = near;
+        galaxy.flights.get_mut(&ship.id).unwrap().from = near;
+        galaxy.flights.get_mut(&ship.id).unwrap().mined = None;
+        let (ore, mining) = galaxy.mine("Alpha", ship.id).unwrap();
+        assert!(mining && ore == (rules::MINING_RATE * rules::MINING_TICK) as u32);
+        // Nobody else mines with it.
+        assert_eq!(galaxy.mine("Beta", ship.id), None);
+        // Much time later, no more than the gap counts; then full.
+        for _ in 0..200 {
+            galaxy.flights.get_mut(&ship.id).unwrap().mined = Some(galaxy.time() - 30.0);
+            galaxy.mine("Alpha", ship.id);
+        }
+        assert_eq!(galaxy.mine("Alpha", ship.id), Some((rules::HOLD, false)));
+        // Not unloaded out there; in the hangar, into Alpha's account.
+        assert_eq!(galaxy.unload("Alpha", ship.id), None);
+        let home = ship.home.unwrap();
+        galaxy.ships.get_mut(&ship.id).unwrap().place.position = home;
+        assert_eq!(galaxy.unload("Alpha", ship.id), Some(rules::HOLD as u64));
+        assert_eq!(galaxy.ship(ship.id).unwrap().hold, 0);
+        galaxy.save().unwrap();
+        let again = Galaxy::load_or_create(&dir, "test", 1)
+            .unwrap()
+            .arrive("Alpha", false)
+            .0;
+        assert_eq!(again.ore, rules::HOLD as u64);
         std::fs::remove_dir_all(dir).ok();
     }
 }

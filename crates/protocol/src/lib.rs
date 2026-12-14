@@ -6,14 +6,16 @@
 
 pub mod orbit;
 pub mod procgen;
+pub mod rules;
 pub mod sol;
+pub mod starter;
 pub mod terrain;
 
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 8;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -38,8 +40,14 @@ pub type Quat = [f32; 4];
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(tag = "type")]
 pub enum ClientMessage {
-    /// The first message of every connection.
-    Hello { protocol: u32, name: String },
+    /// The first message of every connection. A bot says it is one (it is shown as one); it plays
+    /// by the same rules as anyone.
+    Hello {
+        protocol: u32,
+        name: String,
+        #[serde(default)]
+        bot: bool,
+    },
     /// Where the player stands aboard the station, ten times a second while they move (it is how
     /// the others see them walk).
     Moved { place: Place },
@@ -54,6 +62,11 @@ pub enum ClientMessage {
     Pilot { ship: Option<u64> },
     /// Where the ship the player pilots is now, several times a second while it moves.
     ShipMoved { ship: u64, place: ShipPlace },
+    /// The laser of the ship the player pilots is on the asteroid: told every
+    /// [`rules::MINING_TICK`] while it is. The server fills the hold if the ship is in range.
+    Mine { ship: u64 },
+    /// The hold of the ship the player pilots emptied into their account: only in the hangar.
+    Unload { ship: u64 },
 }
 
 /// A voxel of Everlasting Encounter changed: where (in voxels of its insides' grid, a quarter of a
@@ -113,6 +126,16 @@ pub struct Ship {
     /// Who is at its controls now.
     #[serde(default)]
     pub pilot: Option<String>,
+    /// The ship its owner was given: its voxels are [`starter::starter_ship`]'s (and `voxels` is
+    /// empty); it cannot be built on.
+    #[serde(default)]
+    pub starter: bool,
+    /// The pad it waits on, while its owner is aboard.
+    #[serde(default)]
+    pub home: Option<[f32; 3]>,
+    /// Ore in its hold.
+    #[serde(default)]
+    pub hold: u32,
 }
 
 /// Where a player stands aboard Everlasting Encounter: metres in the station's own frame (its deck at y = 0, its
@@ -139,6 +162,8 @@ pub enum ServerMessage {
         presence: u64,
         name: String,
         place: Option<Place>,
+        #[serde(default)]
+        bot: bool,
     },
     /// Someone else moved.
     Walked { presence: u64, place: Place },
@@ -152,6 +177,10 @@ pub enum ServerMessage {
     ShipMoved { ship: u64, place: ShipPlace },
     /// Who is at a ship's controls now (sent to everyone).
     Piloted { ship: u64, pilot: Option<String> },
+    /// What a ship's hold has now, and whether its laser is on the asteroid (sent to everyone).
+    Hold { ship: u64, ore: u32, mining: bool },
+    /// The ore the player has brought back, all told (sent to them alone).
+    Account { ore: u64 },
     /// Reserved for linking galaxies: the player leaves this server for another one, which knows
     /// them by `ticket`. Not sent yet (see docs/galaxies.md).
     Transfer {
@@ -182,6 +211,9 @@ pub struct Welcome {
     /// The ships built so far.
     #[serde(default)]
     pub ships: Vec<Ship>,
+    /// The ore the player has brought back, all told.
+    #[serde(default)]
+    pub ore: u64,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -364,6 +396,7 @@ mod tests {
         let message = ClientMessage::Hello {
             protocol: PROTOCOL_VERSION,
             name: "Probe".into(),
+            bot: false,
         };
         let line = encode(&message);
         assert!(line.ends_with('\n'));
@@ -376,6 +409,7 @@ mod tests {
             presence: 3,
             name: "Vega".into(),
             place: None,
+            bot: true,
         };
         assert_eq!(decode::<ServerMessage>(&encode(&message)).unwrap(), message);
     }

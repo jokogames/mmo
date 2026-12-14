@@ -1,7 +1,8 @@
 //! The station's insides, in voxels of a quarter of a metre, from the deck's layout: floors of
-//! marble, parquet and granite inlaid with gold; walls with pilasters, niches, oculi and cornices
-//! in each room's order; coffered ceilings and roofs of glass in gilded lattices, stained-glass
-//! rose windows among them; and what stands on the deck.
+//! white panels, carbon and steel plates inlaid with lines of light; walls of panels, pilasters,
+//! alcoves and portholes in each room's order; ceilings and roofs of glass in steel lattices,
+//! round panes of coloured glass lit among them; the hangar's pads ringed with light; and what
+//! stands on the deck.
 //!
 //! The deck's top is at y = 0: its voxels are the two layers under it. Walls stand in the hull's
 //! cells, so the rooms are as wide as the deck says; relief stands out of them a voxel at most,
@@ -11,10 +12,9 @@ use std::f32::consts::TAU;
 
 use bevy::prelude::*;
 
-use super::baroque::{self, Paints};
-use super::deck::{
-    ARRIVAL, BOARDING, CELL, Cell, Deck, PADS, Prop, ROOMS, Roof, Style, TOWER, props,
-};
+use super::futurist::{self, Paints};
+use super::deck::{ARRIVAL, CELL, Cell, Deck, Prop, ROOMS, Roof, Style, TOWER, props};
+use mmo_protocol::rules;
 use crate::voxel::{AIR, Grid, Voxel, hash};
 
 /// Voxels per metre.
@@ -49,16 +49,17 @@ pub fn station(deck: &Deck) -> Grid {
         Vec2::new(-10.0, -50.0),
         Vec2::new(18.0, -50.0),
     ] {
-        baroque::chandelier(&mut grid, &p, at, ROOMS[2].ceiling);
+        futurist::chandelier(&mut grid, &p, at, ROOMS[2].ceiling);
     }
     guide(&mut grid, &p, deck);
     grid
 }
 
-/// The way to the ship, inlaid in the deck: a gilded chevron of light in every cell, and a ring
-/// of emerald at the foot of the ramp.
+/// The way to the hangar, inlaid in the deck: a chevron of cyan light in every cell (each
+/// player's own ship waits on a pad of its own there; the journal points to it).
 fn guide(grid: &mut Grid, p: &Paints, deck: &Deck) {
-    let path = deck.path(ARRIVAL, BOARDING);
+    let end = Vec3::from_array(rules::GALLERY_END);
+    let path = deck.path(ARRIVAL, end);
     for pair in path.windows(2) {
         let (a, b) = (pair[0], pair[1]);
         let along = (b - a).normalize_or(Vec3::NEG_Z);
@@ -70,18 +71,10 @@ fn guide(grid: &mut Grid, p: &Paints, deck: &Deck) {
                 let d = (c - a).with_y(0.0);
                 let (t, s) = (d.dot(along), d.dot(side));
                 let v = t + 0.6 * s.abs();
-                (c.y > -0.25 && (-0.1..0.3).contains(&v) && s.abs() < 0.85).then_some(p.gilt_light)
+                (c.y > -0.25 && (-0.1..0.3).contains(&v) && s.abs() < 0.85).then_some(p.neon_cyan)
             },
         );
     }
-    grid.shape(
-        BOARDING - Vec3::new(1.5, 0.25, 1.5),
-        BOARDING + Vec3::new(1.5, 0.0, 1.5),
-        |c| {
-            let r = (c - BOARDING).with_y(0.0).length();
-            (0.9..1.35).contains(&r).then_some(p.emerald)
-        },
-    );
 }
 
 fn floors(grid: &mut Grid, p: &Paints, deck: &Deck) {
@@ -93,7 +86,7 @@ fn floors(grid: &mut Grid, p: &Paints, deck: &Deck) {
                 let c = Vec2::new(gx as f32 + 0.5, gz as f32 + 0.5) / PER_M;
                 let top = floor_top(p, style, x, gx, gz, c);
                 grid.set(IVec3::new(gx, -1, gz), top);
-                grid.set(IVec3::new(gx, -2, gz), p.joint);
+                grid.set(IVec3::new(gx, -2, gz), p.grout);
             }
         }
     }
@@ -107,24 +100,24 @@ fn floor_top(p: &Paints, style: Style, cell_x: i32, gx: i32, gz: i32, c: Vec2) -
                 let edge = (c.x - 3.5).min(8.5 - c.x).min(c.y - 2.5).min(8.0 - c.y);
                 let (q, r) = (gx.rem_euclid(6), gz.rem_euclid(6));
                 return if edge < 0.3 || q == r || q == 5 - r {
-                    p.thread
+                    p.trim
                 } else {
-                    p.velvet
+                    p.plum
                 };
             }
             let row = gz.div_euclid(2);
             let plank = (gx + row * 3).div_euclid(8);
             match hash(IVec3::new(row, plank, 0), 1) % 3 {
-                0 => p.wood,
-                1 => p.wood2,
-                _ => p.ebony,
+                0 => p.carbon,
+                1 => p.carbon2,
+                _ => p.onyx,
             }
         }
         Style::Corridor => {
             if (gx.div_euclid(4) + gz.div_euclid(4)).rem_euclid(2) == 0 {
-                p.marble
+                p.panel
             } else {
-                p.black
+                p.gunmetal
             }
         }
         Style::Promenade => {
@@ -134,68 +127,82 @@ fn floor_top(p: &Paints, style: Style, cell_x: i32, gx: i32, gz: i32, c: Vec2) -
             let r = d.length();
             if r < 8.4 {
                 if r > 8.0 {
-                    return p.gold;
+                    return p.chrome;
                 }
                 if r > 7.6 {
-                    return p.black;
+                    return p.gunmetal;
                 }
                 if r < 0.5 {
-                    return p.black;
+                    return p.gunmetal;
                 }
                 let a = d.y.atan2(d.x);
                 let reach = 7.4 * (0.25 + 0.75 * (4.0 * a).cos().abs().powi(6));
                 if r < reach {
                     let half = (a / TAU * 16.0).floor() as i32;
                     return if half.rem_euclid(2) == 0 {
-                        p.gold
+                        p.chrome
                     } else {
-                        p.old_gold
+                        p.steel
                     };
                 }
-                return p.lapis;
+                return p.deep_blue;
             }
             // Big tiles, a black diamond where four meet, a red one in each.
             let (u, w) = (gx.rem_euclid(8) as f32 + 0.5, gz.rem_euclid(8) as f32 + 0.5);
             let corner = u.min(8.0 - u) + w.min(8.0 - w);
             if corner <= 2.0 {
-                p.black
+                p.gunmetal
             } else if (u - 4.0).abs() + (w - 4.0).abs() <= 1.0 {
-                p.rosso
+                p.graphite
             } else if (gx.div_euclid(8) + gz.div_euclid(8)).rem_euclid(2) == 0 {
-                p.marble
+                p.panel
             } else {
-                p.vein
+                p.seam
             }
         }
         Style::Hangar => {
-            // Gilded lanes from the gallery to the pads.
-            let i = gx.rem_euclid(PER_CELL);
-            if c.y > -152.0 && ((cell_x == 1 && i == 1) || (cell_x == 4 && i == 6)) {
-                return p.gold;
+            // The cross lane and the lanes between the pads' columns, edged in cyan light.
+            let lane_edge = |x: f32| (x.abs() - 1.25).abs() < 0.13;
+            if c.y < rules::CROSS_LANE_Z + 2.0
+                && rules::PAD_COLUMNS
+                    .iter()
+                    .any(|col| lane_edge(c.x - col - rules::LANE_OFFSET))
+            {
+                return p.neon_cyan;
             }
-            // Round each pad, rings of gold and marble, and lamps.
-            for at in PADS {
-                let d = c - Vec2::new(at.x, at.z);
+            if c.x > rules::PAD_COLUMNS[0] && lane_edge(c.y - rules::CROSS_LANE_Z) {
+                return p.neon_cyan;
+            }
+            // Each pad: a ring of light, a white disc with a magenta cross, amber lamps round it.
+            for at in rules::pads() {
+                let d = c - Vec2::new(at[0], at[2]);
                 let r = d.length();
-                if (13.0..13.5).contains(&r) {
-                    return p.gold;
+                if (4.6..4.85).contains(&r) {
+                    return p.neon_cyan;
                 }
-                if (12.5..12.75).contains(&r) || (13.75..14.0).contains(&r) {
-                    return p.marble;
+                if r < 4.6 {
+                    let cross = d.x.abs().min(d.y.abs()) < 0.2 && r < 3.0;
+                    return if cross {
+                        p.neon_magenta
+                    } else if r > 4.2 {
+                        p.panel
+                    } else {
+                        p.plate2
+                    };
                 }
-                if (14.4..15.1).contains(&r) {
+                if (5.3..5.6).contains(&r) {
                     let k = (d.y.atan2(d.x) / TAU * 8.0).rem_euclid(1.0);
                     if !(0.025..=0.975).contains(&k) {
-                        return p.amber;
+                        return p.neon_amber;
                     }
                 }
             }
             if gx.rem_euclid(8) == 0 || gz.rem_euclid(8) == 0 {
-                p.joint
+                p.grout
             } else if hash(IVec3::new(gx.div_euclid(8), gz.div_euclid(8), 0), 2).is_multiple_of(2) {
-                p.stone
+                p.plate
             } else {
-                p.stone2
+                p.plate2
             }
         }
     }
@@ -242,29 +249,29 @@ fn facade(p: &Paints, style: Style, a: i32, j: i32, c: i32) -> Face {
             let sconce = a.rem_euclid(16);
             if (7..=9).contains(&sconce) && (7..=10).contains(&j) {
                 return if sconce == 8 && (8..=9).contains(&j) {
-                    proud(p.candle)
+                    proud(p.neon_cyan)
                 } else {
-                    proud(p.gold)
+                    proud(p.chrome)
                 };
             }
             match j {
-                0..2 => face(p.ebony),
+                0..2 => face(p.onyx),
                 2..5 => {
                     if pane == 0 || j == 2 || j == 4 {
-                        face(p.wood)
+                        face(p.carbon)
                     } else {
-                        recess(p.wood2)
+                        recess(p.carbon2)
                     }
                 }
-                5 => face(p.gold),
-                _ if j >= c - 1 => proud(p.gold),
-                _ if j >= c - 2 => face(p.ivory),
+                5 => face(p.chrome),
+                _ if j >= c - 1 => proud(p.chrome),
+                _ if j >= c - 2 => face(p.pale),
                 _ => {
                     let (q, r) = (a.rem_euclid(6), (j - 6).rem_euclid(6));
                     face(if q == r || q == 5 - r {
-                        p.thread
+                        p.trim
                     } else {
-                        p.damask
+                        p.midnight
                     })
                 }
             }
@@ -275,64 +282,64 @@ fn facade(p: &Paints, style: Style, a: i32, j: i32, c: i32) -> Face {
             let entablature = c - 3;
             if j < 2 {
                 return if pilaster {
-                    proud(p.black)
+                    proud(p.gunmetal)
                 } else {
-                    face(p.black)
+                    face(p.gunmetal)
                 };
             }
             if j >= c - 1 {
-                return proud(p.gold);
+                return proud(p.chrome);
             }
             if j >= entablature {
                 return face(if j == entablature + 1 && a.rem_euclid(2) == 0 {
-                    p.gold
+                    p.chrome
                 } else {
-                    p.ivory
+                    p.pale
                 });
             }
             if pilaster {
                 return proud(if j >= entablature - 2 {
-                    p.gold
+                    p.chrome
                 } else {
-                    p.rosso
+                    p.graphite
                 });
             }
             if j == 2 || j == entablature - 1 || pane == 1 || pane == 6 {
-                return face(p.gold);
+                return face(p.chrome);
             }
             if (3..=4).contains(&pane) && (8..=9).contains(&j) {
-                return recess(p.candle);
+                return recess(p.neon_cyan);
             }
-            recess(p.verde)
+            recess(p.teal)
         }
         Style::Promenade => {
             let bay = a.rem_euclid(16);
             match j {
-                0..4 => return face(p.black),
-                4 => return face(p.gold),
-                _ if j >= c - 1 => return proud(p.gold),
+                0..4 => return face(p.gunmetal),
+                4 => return face(p.chrome),
+                _ if j >= c - 1 => return proud(p.chrome),
                 _ if j >= c - 5 => {
                     return face(if j == c - 3 && a.rem_euclid(2) == 0 {
-                        p.gold
+                        p.chrome
                     } else {
-                        p.ivory
+                        p.pale
                     });
                 }
                 _ => {}
             }
             if bay < 3 {
                 if j >= c - 8 {
-                    return proud(p.gold);
+                    return proud(p.chrome);
                 }
                 // A fluted pilaster.
                 return if bay == 1 && (6..c - 10).contains(&j) {
                     Face {
-                        out: Some(p.marble),
-                        face: p.vein,
-                        back: p.vein,
+                        out: Some(p.panel),
+                        face: p.seam,
+                        back: p.seam,
                     }
                 } else {
-                    proud(p.marble)
+                    proud(p.panel)
                 };
             }
             let dx = (bay - 9) as f32;
@@ -344,10 +351,10 @@ fn facade(p: &Paints, style: Style, a: i32, j: i32, c: i32) -> Face {
                     || (jf > spring && dx * dx + (jf - spring).powi(2) <= radius * radius)
             };
             if arch(3.6) {
-                return recess(p.rosso);
+                return recess(p.graphite);
             }
             if arch(4.8) && j >= 5 {
-                return face(p.gold);
+                return face(p.chrome);
             }
             // An oculus over it, lit from behind.
             let o = dx * dx + (j as f32 - 44.0).powi(2);
@@ -355,28 +362,28 @@ fn facade(p: &Paints, style: Style, a: i32, j: i32, c: i32) -> Face {
                 return recess(p.window);
             }
             if o <= 14.0 {
-                return face(p.gold);
+                return face(p.chrome);
             }
             face(if (a + j).rem_euclid(11) == 0 {
-                p.vein
+                p.seam
             } else {
-                p.marble
+                p.panel
             })
         }
         Style::Hangar => {
             let bay = a.rem_euclid(24);
             match j {
-                0..8 => return face(p.black),
-                8 => return face(p.gold),
-                _ if j >= c - 1 => return proud(p.gold),
-                _ if j >= c - 8 => return face(if j == c - 8 { p.gold } else { p.ivory }),
+                0..8 => return face(p.gunmetal),
+                8 => return face(p.chrome),
+                _ if j >= c - 1 => return proud(p.chrome),
+                _ if j >= c - 8 => return face(if j == c - 8 { p.chrome } else { p.pale }),
                 _ => {}
             }
             if bay < 4 {
                 return proud(if j.rem_euclid(16) == 0 {
-                    p.gold
+                    p.chrome
                 } else {
-                    p.stone2
+                    p.plate2
                 });
             }
             let dx = bay as f32 - 13.5;
@@ -391,13 +398,13 @@ fn facade(p: &Paints, style: Style, a: i32, j: i32, c: i32) -> Face {
                 return recess(if bay % 4 == 1 && (j % 8) < 3 && j > 16 {
                     p.window
                 } else {
-                    p.lapis
+                    p.deep_blue
                 });
             }
             if arch(8.6) {
-                return face(p.gold);
+                return face(p.chrome);
             }
-            face(p.stone)
+            face(p.plate)
         }
     }
 }
@@ -405,15 +412,15 @@ fn facade(p: &Paints, style: Style, a: i32, j: i32, c: i32) -> Face {
 /// The control tower's faces: marble, gilded bands, two rows of lit windows near its top.
 fn tower_facade(p: &Paints, a: i32, j: i32) -> Face {
     match j {
-        0..8 => face(p.black),
-        71 | 80 | 95 | 104 => proud(p.gold),
+        0..8 => face(p.gunmetal),
+        71 | 80 | 95 | 104 => proud(p.chrome),
         72..80 | 96..104 => face(if a.rem_euclid(4) == 0 {
-            p.gold
+            p.chrome
         } else {
             p.screen
         }),
-        _ if j.rem_euclid(24) == 0 => proud(p.gold),
-        _ => face(p.marble),
+        _ if j.rem_euclid(24) == 0 => proud(p.chrome),
+        _ => face(p.panel),
     }
 }
 
@@ -450,7 +457,7 @@ fn walls(grid: &mut Grid, p: &Paints, deck: &Deck) {
             for k in 0..PER_CELL {
                 for i in 0..PER_CELL {
                     for j in -2..top {
-                        let v = if j == top - 1 { p.old_gold } else { p.ivory };
+                        let v = if j == top - 1 { p.steel } else { p.pale };
                         grid.set(IVec3::new(x * PER_CELL + i, j, z * PER_CELL + k), v);
                     }
                 }
@@ -495,7 +502,7 @@ fn walls(grid: &mut Grid, p: &Paints, deck: &Deck) {
                         tower_facade(p, a, j)
                     } else if j == from && from > 0 {
                         // The lintel over a doorway into a lower room.
-                        proud(p.gold)
+                        proud(p.chrome)
                     } else {
                         facade(p, info.style, a, j, c)
                     };
@@ -505,7 +512,7 @@ fn walls(grid: &mut Grid, p: &Paints, deck: &Deck) {
                     grid.set(at(0, j), f.face);
                     grid.set(at(1, j), f.back);
                     if from > 0 {
-                        grid.set(at(2, j), p.ivory);
+                        grid.set(at(2, j), p.pale);
                     }
                 }
             }
@@ -518,7 +525,7 @@ fn walls(grid: &mut Grid, p: &Paints, deck: &Deck) {
     for j in top..top + 4 {
         for k in 0..4 {
             for i in 0..4 {
-                grid.set(IVec3::new(lx + i, j, lz + k), p.emerald);
+                grid.set(IVec3::new(lx + i, j, lz + k), p.neon_green);
             }
         }
     }
@@ -539,16 +546,16 @@ fn balustrade(grid: &mut Grid, p: &Paints, x: i32, z: i32, dx: i32, dz: i32) {
             } else {
                 x * PER_CELL + u
             };
-            grid.set(at(-2), p.joint);
-            grid.set(at(-1), p.stone);
-            grid.set(at(0), p.black);
+            grid.set(at(-2), p.grout);
+            grid.set(at(-1), p.plate);
+            grid.set(at(0), p.gunmetal);
             let post = a.rem_euclid(3) != 2 && (1..=2).contains(&d);
             for j in 1..4 {
-                grid.set(at(j), if post { p.marble } else { AIR });
+                grid.set(at(j), if post { p.panel } else { AIR });
             }
-            grid.set(at(4), p.marble);
+            grid.set(at(4), p.panel);
             if (1..=2).contains(&d) {
-                grid.set(at(5), p.gilt_light);
+                grid.set(at(5), p.neon_magenta);
             }
         }
     }
@@ -569,36 +576,36 @@ fn overhead(grid: &mut Grid, p: &Paints, deck: &Deck) {
                         let rib = i == 0 || i == 7 || k == 0 || k == 7;
                         let edge = i == 1 || i == 6 || k == 1 || k == 6;
                         let heart = (3..=4).contains(&i) && (3..=4).contains(&k);
-                        put(grid, c, if rib { p.gold } else { AIR });
-                        put(grid, c + 1, if rib || edge { p.ivory } else { AIR });
+                        put(grid, c, if rib { p.chrome } else { AIR });
+                        put(grid, c + 1, if rib || edge { p.pale } else { AIR });
                         put(
                             grid,
                             c + 2,
                             if heart {
                                 if info.style == Style::Corridor {
-                                    p.warm
+                                    p.light
                                 } else {
-                                    p.gold
+                                    p.chrome
                                 }
                             } else if rib || edge {
-                                p.ivory
+                                p.pale
                             } else {
-                                p.lapis
+                                p.deep_blue
                             },
                         );
-                        put(grid, c + 3, p.ivory);
+                        put(grid, c + 3, p.pale);
                     }
                     Roof::Glass => {
                         // Gilded beams every three cells, leads of bronze every cell.
                         let beam =
                             (x.rem_euclid(3) == 0 && i < 2) || (z.rem_euclid(3) == 0 && k < 2);
                         if beam {
-                            put(grid, c, p.gold);
-                            put(grid, c + 1, p.gold);
+                            put(grid, c, p.chrome);
+                            put(grid, c + 1, p.chrome);
                             continue;
                         }
                         if i == 0 || k == 0 {
-                            put(grid, c, p.bronze);
+                            put(grid, c, p.dark_steel);
                             continue;
                         }
                         if info.style == Style::Promenade
@@ -621,7 +628,7 @@ fn overhead(grid: &mut Grid, p: &Paints, deck: &Deck) {
                 let bottom = vj(info.ceiling - 1.0 - 11.0 * t.powi(6));
                 for k in 0..2 {
                     for j in bottom..c {
-                        let v = if j < bottom + 2 { p.gold } else { p.ivory };
+                        let v = if j < bottom + 2 { p.chrome } else { p.pale };
                         grid.set(IVec3::new(gx, j, z * PER_CELL + k), v);
                     }
                 }
@@ -643,39 +650,39 @@ fn rose_window(p: &Paints, x: i32, z: i32, gx: i32, gz: i32) -> Option<Voxel> {
         return None;
     }
     if r < 0.55 {
-        return Some(p.glass_gold);
+        return Some(p.glass_violet);
     }
     if (0.55..0.8).contains(&r) || (2.45..2.7).contains(&r) || (1.6..1.8).contains(&r) {
-        return Some(p.bronze);
+        return Some(p.dark_steel);
     }
     let a = d.y.atan2(d.x);
     let petal = (a / TAU * 12.0).rem_euclid(1.0);
     if !(0.06..=0.94).contains(&petal) {
-        return Some(p.bronze);
+        return Some(p.dark_steel);
     }
     let k = (a / TAU * 12.0).floor() as i32;
     Some(if r < 1.6 {
         if k.rem_euclid(2) == 0 {
-            p.glass_red
+            p.glass_magenta
         } else {
-            p.glass_gold
+            p.glass_violet
         }
     } else if k.rem_euclid(2) == 0 {
-        p.glass_blue
+        p.glass_cyan
     } else {
-        p.glass_green
+        p.glass_teal
     })
 }
 
 fn prop_voxels(grid: &mut Grid, p: &Paints, prop: &Prop) {
     let v = Vec3::new;
     match *prop {
-        Prop::Planter { at, radius } => baroque::urn(grid, p, at, radius),
-        Prop::Bench { at, along_x } => baroque::bench(grid, p, at, along_x),
-        Prop::Kiosk { min, max, facing } => baroque::kiosk(grid, p, min, max, facing),
-        Prop::Pillar { at } => baroque::armillary(grid, p, at),
+        Prop::Planter { at, radius } => futurist::urn(grid, p, at, radius),
+        Prop::Bench { at, along_x } => futurist::bench(grid, p, at, along_x),
+        Prop::Kiosk { min, max, facing } => futurist::kiosk(grid, p, min, max, facing),
+        Prop::Pillar { at } => futurist::armillary(grid, p, at),
         Prop::Statue { at, scale, facing } => {
-            baroque::statue(grid, p, at, scale, 1.2 * scale.sqrt(), facing)
+            futurist::statue(grid, p, at, scale, 1.2 * scale.sqrt(), facing)
         }
         Prop::Container {
             min,
@@ -696,9 +703,9 @@ fn prop_voxels(grid: &mut Grid, p: &Paints, prop: &Prop) {
                     + near(c.z, lo.z, hi.z) as u8;
                 let rib = ((c.z - lo.z) / 1.5).fract() < 0.12;
                 Some(if edges >= 2 {
-                    p.gold
+                    p.chrome
                 } else if rib {
-                    p.old_gold
+                    p.steel
                 } else {
                     body
                 })
@@ -711,32 +718,32 @@ fn prop_voxels(grid: &mut Grid, p: &Paints, prop: &Prop) {
                 let edge_z = (c.z - min.y).min(max.y - c.z);
                 let post = edge_x < 0.25 && edge_z < 0.25;
                 if post {
-                    return Some(if c.y > 2.0 { p.gold } else { p.ebony });
+                    return Some(if c.y > 2.0 { p.chrome } else { p.onyx });
                 }
                 Some(match c.y {
                     y if y < 0.25 => return None,
-                    y if y < 0.5 => p.ebony,
+                    y if y < 0.5 => p.onyx,
                     y if y < 0.75 => {
                         if c.z > max.y - 0.75 {
-                            p.linen
+                            p.white
                         } else if edge_x < 0.25 || edge_z < 0.25 {
-                            p.thread
+                            p.trim
                         } else {
-                            p.velvet
+                            p.plum
                         }
                     }
                     y if y < 1.0 => {
                         if c.z > max.y - 0.75 && edge_x > 0.25 && edge_z > 0.25 {
-                            p.linen
+                            p.white
                         } else {
                             return None;
                         }
                     }
                     y if y > 2.25 => {
                         if edge_x < 0.25 || edge_z < 0.25 {
-                            p.gold
+                            p.chrome
                         } else {
-                            p.velvet
+                            p.plum
                         }
                     }
                     _ => return None,
@@ -750,12 +757,12 @@ fn prop_voxels(grid: &mut Grid, p: &Paints, prop: &Prop) {
                 let edge_z = (c.z - min.y).min(max.y - c.z);
                 if c.y > 0.5 && c.y < 0.75 {
                     return Some(if edge_x < 0.25 || edge_z < 0.25 {
-                        p.gold
+                        p.chrome
                     } else {
-                        p.wood
+                        p.carbon
                     });
                 }
-                (c.y < 0.5 && edge_x < 0.25 && edge_z < 0.25).then_some(p.gold)
+                (c.y < 0.5 && edge_x < 0.25 && edge_z < 0.25).then_some(p.chrome)
             });
             let mid = (min.y + max.y) / 2.0;
             let (lo, hi) = (v(max.x - 0.25, 0.75, mid - 0.9), v(max.x, 1.9, mid + 0.9));
@@ -764,7 +771,7 @@ fn prop_voxels(grid: &mut Grid, p: &Paints, prop: &Prop) {
                     && c.y < hi.y - 0.25
                     && c.z > lo.z + 0.25
                     && c.z < hi.z - 0.25;
-                Some(if inner { p.screen } else { p.gold })
+                Some(if inner { p.screen } else { p.chrome })
             });
         }
     }

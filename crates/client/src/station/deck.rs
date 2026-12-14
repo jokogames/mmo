@@ -100,22 +100,9 @@ pub const ROOMS: [Room; 5] = [
 pub const TOWER: ((i32, i32), (i32, i32)) = ((-30, -22), (-63, -55));
 
 /// Where a new arrival appears, and which way they face (radians about the station's up; 0 looks
-/// along -z, toward the spaceport).
-pub const ARRIVAL: Vec3 = Vec3::new(6.0, 0.0, 6.5);
-pub const ARRIVAL_HEADING: f32 = 0.0;
-
-/// The pads of the spaceport, their centres on the deck. The ships are to come.
-pub const PADS: [Vec3; 4] = [
-    Vec3::new(6.0, 0.0, -150.0),
-    Vec3::new(-34.0, 0.0, -150.0),
-    Vec3::new(46.0, 0.0, -150.0),
-    Vec3::new(46.0, 0.0, -188.0),
-];
-
-/// Where the player's ship will wait for them: the middle of the first pad.
-pub const BOARDING: Vec3 = PADS[0];
-/// Within this many metres of it, they are aboard.
-pub const BOARDING_REACH: f32 = 3.0;
+/// along -z, toward the spaceport): the rules' (`mmo_protocol::rules`), as the server's.
+pub const ARRIVAL: Vec3 = Vec3::from_array(mmo_protocol::rules::ARRIVAL);
+pub const ARRIVAL_HEADING: f32 = mmo_protocol::rules::ARRIVAL_HEADING;
 
 /// Something standing on the deck.
 #[derive(Clone, Copy, Debug)]

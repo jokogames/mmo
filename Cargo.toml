@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/server", "crates/client"]
+members = ["crates/protocol", "crates/server", "crates/client", "crates/bots"]
 
 [workspace.package]
 version = "0.8.1"
@@ -9,6 +9,7 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1.0.104"
 mmo-protocol = { path = "crates/protocol" }
+mmo-bots = { path = "crates/bots" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
