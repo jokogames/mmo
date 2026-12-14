@@ -4,6 +4,7 @@
 //! The wire format of v0.1 is one JSON object per line over TCP: easy to read in a log, easy to
 //! change while the game takes shape. It will move to a binary encoding once the messages settle.
 
+pub mod nav;
 pub mod orbit;
 pub mod procgen;
 pub mod rules;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 9;
+pub const PROTOCOL_VERSION: u32 = 10;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -67,6 +68,12 @@ pub enum ClientMessage {
     Mine { ship: u64 },
     /// The hold of the ship the player pilots emptied into their account: only in the hangar.
     Unload { ship: u64 },
+    /// Ultra-boost: the ship the player pilots warps to a beacon of its system. Only out of the
+    /// spaceport, at speed; everyone is told with [`ServerMessage::ShipWarped`].
+    Warp { ship: u64, to: u16 },
+    /// Through the portal the ship the player pilots is in: out of its twin
+    /// ([`ServerMessage::ShipPlaced`]).
+    Jump { ship: u64 },
 }
 
 /// A voxel of Everlasting Encounter changed: where (in voxels of its insides' grid, a quarter of a
@@ -82,12 +89,14 @@ pub struct VoxelEdit {
     pub ship: Option<u64>,
 }
 
-/// Where a ship is: the centre of its core, in metres in the station's frame, and how it is
-/// turned there.
+/// Where a ship is: the centre of its core, in metres in its frame (the station's, or a beacon's:
+/// see [`nav`]), and how it is turned there.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct ShipPlace {
     pub position: [f32; 3],
     pub rotation: Quat,
+    #[serde(default)]
+    pub frame: nav::Frame,
 }
 
 impl ShipPlace {
@@ -181,6 +190,11 @@ pub enum ServerMessage {
     Hold { ship: u64, ore: u32, mining: bool },
     /// The ore the player has brought back, all told (sent to them alone).
     Account { ore: u64 },
+    /// A ship went into ultra-boost (sent to everyone, its pilot too): where it is at any time
+    /// until it arrives follows from the warp.
+    ShipWarped { ship: u64, warp: nav::Warp },
+    /// A ship was put somewhere by the server, out of a portal (sent to everyone, its pilot too).
+    ShipPlaced { ship: u64, place: ShipPlace },
     /// Reserved for linking galaxies: the player leaves this server for another one, which knows
     /// them by `ticket`. Not sent yet (see docs/galaxies.md).
     Transfer {

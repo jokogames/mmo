@@ -335,6 +335,8 @@ async fn aboard(
                         .ok();
                 }
             }
+            Ok(ClientMessage::Pilot { ship: None })
+                if !galaxy.lock().await.may_leave_controls(name) => {}
             Ok(ClientMessage::Pilot { ship }) => {
                 for (ship, pilot) in galaxy.lock().await.pilot(presence, name, ship) {
                     news.send((EVERYONE, ServerMessage::Piloted { ship, pilot }))
@@ -371,6 +373,31 @@ async fn aboard(
                     write
                         .send(Message::text(encode(&ServerMessage::Account { ore })))
                         .await?;
+                }
+            }
+            Ok(ClientMessage::Warp { ship, to }) => {
+                let warp = galaxy.lock().await.warp(name, ship, to);
+                match warp {
+                    Some(warp) => {
+                        println!(
+                            "{address}: {name}: ship {ship} warps to beacon {to} ({:.0} s)",
+                            warp.duration
+                        );
+                        news.send((EVERYONE, ServerMessage::ShipWarped { ship, warp }))
+                            .ok();
+                    }
+                    None if std::env::var_os("MMO_TRACE").is_some() => {
+                        println!("{address}: {name}: warp to {to} refused");
+                    }
+                    None => {}
+                }
+            }
+            Ok(ClientMessage::Jump { ship }) => {
+                let out = galaxy.lock().await.jump(name, ship);
+                if let Some(place) = out {
+                    println!("{address}: {name}: ship {ship} through the portal");
+                    news.send((EVERYONE, ServerMessage::ShipPlaced { ship, place }))
+                        .ok();
                 }
             }
             Ok(ClientMessage::Hello { .. }) => {}
@@ -530,6 +557,7 @@ mod tests {
         let place = mmo_protocol::ShipPlace {
             position: [6.125, 0.875, 4.125],
             rotation: [0.0, 0.0, 0.0, 1.0],
+            frame: mmo_protocol::nav::Frame::Station,
         };
         alpha
             .send(send(ClientMessage::NewShip { place }))

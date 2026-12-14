@@ -194,6 +194,7 @@ pub fn place_of(transform: &Transform) -> ShipPlace {
     ShipPlace {
         position: transform.translation.to_array(),
         rotation: transform.rotation.normalize().to_array(),
+        frame: mmo_protocol::nav::Frame::Station,
     }
 }
 

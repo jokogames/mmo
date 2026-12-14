@@ -123,6 +123,72 @@ pub fn within_speed(d: f32, dt: f32, speed: f32, slack: f32) -> bool {
     d <= speed * SPEED_TOLERANCE * dt.max(0.0) + slack
 }
 
+/// A ship's speeds: cruising, as long as one likes; boosting (Shift), up to [`MAX_SHIP_SPEED`],
+/// only while its boost lasts, which empties in [`BOOST_SECONDS`] and fills again, more slowly,
+/// while it does not boost. Faster than cruising by more than [`BOOSTING_ABOVE`] is boosting.
+pub const CRUISE_SPEED: f32 = 120.0;
+pub const BOOST_SECONDS: f32 = 6.0;
+pub const BOOST_REFILL_SECONDS: f32 = 24.0;
+pub const BOOSTING_ABOVE: f32 = 1.2;
+/// The acceleration of a ship, cruising and boosting, and its braking, metres a second squared.
+pub const CRUISE_ACCELERATION: f32 = 35.0;
+pub const BOOST_ACCELERATION: f32 = 65.0;
+pub const BRAKING: f32 = 140.0;
+/// How long past an empty boost the server still lets a ship go fast: the time it takes to
+/// brake, and the network's.
+pub const BOOST_GRACE: f32 = 2.5;
+
+/// A ship's boost: the seconds of it left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Boost {
+    pub left: f32,
+}
+
+impl Default for Boost {
+    fn default() -> Self {
+        Boost {
+            left: BOOST_SECONDS,
+        }
+    }
+}
+
+impl Boost {
+    /// `dt` seconds of flight, boosting or not.
+    pub fn step(&mut self, boosting: bool, dt: f32) {
+        let dt = dt.max(0.0);
+        if boosting {
+            // Owed no more than a little past the grace.
+            self.left = (self.left - dt).max(-BOOST_GRACE - 1.0);
+        } else {
+            self.left = (self.left + dt * BOOST_SECONDS / BOOST_REFILL_SECONDS).min(BOOST_SECONDS);
+        }
+    }
+
+    /// How full it is, from 0 to 1.
+    pub fn share(&self) -> f32 {
+        (self.left / BOOST_SECONDS).clamp(0.0, 1.0)
+    }
+
+    /// The server's check of a move of `d` metres in `dt` seconds outside a portal's pull: its
+    /// boost spent if it was faster than cruising; whether it was within what the ship may do.
+    pub fn check(&mut self, d: f32, dt: f32) -> bool {
+        let dt = dt.max(1e-3);
+        let boosting = d / dt > CRUISE_SPEED * BOOSTING_ABOVE;
+        self.step(boosting, dt);
+        let top = if self.left > -BOOST_GRACE {
+            MAX_SHIP_SPEED
+        } else {
+            CRUISE_SPEED
+        };
+        within_speed(d, dt, top, SHIP_SLACK)
+    }
+}
+
+/// What a ship must be flying at, at least, to go into ultra-boost (a warp), and how far from the
+/// station's origin (its spaceport) it must be.
+pub const WARP_SPEED: f32 = CRUISE_SPEED * 0.75;
+pub const WARP_CLEARANCE: f32 = 1_200.0;
+
 /// How near (from where one stands) a ship's core is reached to take its controls.
 pub const BOARD_REACH: f32 = 7.5;
 
@@ -161,6 +227,26 @@ mod tests {
             assert!(out.last().unwrap()[1] > 900.0 && out.last().unwrap()[2] > -900.0);
             assert!(!within_mining_range(*out.last().unwrap()));
         }
+    }
+
+    #[test]
+    fn a_boost_lasts_then_fills_again() {
+        let mut boost = Boost::default();
+        // Boosting at full speed for its seconds, and the grace: allowed.
+        let mut t = 0.0;
+        while t < BOOST_SECONDS + BOOST_GRACE - 0.2 {
+            assert!(boost.check(MAX_SHIP_SPEED * 0.1, 0.1), "{t}");
+            t += 0.1;
+        }
+        // Then not, until it fills again while cruising.
+        for _ in 0..5 {
+            boost.check(MAX_SHIP_SPEED * 0.1, 0.1);
+        }
+        assert!(!boost.check(MAX_SHIP_SPEED * 0.1, 0.1));
+        for _ in 0..(BOOST_REFILL_SECONDS * 20.0) as usize {
+            assert!(boost.check(CRUISE_SPEED * 0.1, 0.1));
+        }
+        assert!(boost.share() > 0.99);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use mmo_protocol::nav::{self, Anchor, Frame, Nav, Warp};
 use mmo_protocol::procgen::galaxy_info;
 use mmo_protocol::rules::{self, distance};
 use mmo_protocol::sol::sol;
@@ -66,6 +67,24 @@ struct Flight {
     since: f64,
     /// When its laser last took ore.
     mined: Option<f64>,
+    /// Its boost, as the server counts it, and how fast it went last.
+    boost: rules::Boost,
+    speed: f32,
+    /// Until when it is in ultra-boost: no move is taken before.
+    arrives: f64,
+}
+
+impl Flight {
+    fn from(place: &ShipPlace, now: f64) -> Self {
+        Flight {
+            from: place.position,
+            since: now,
+            mined: None,
+            boost: rules::Boost::default(),
+            speed: 0.0,
+            arrives: now,
+        }
+    }
 }
 
 /// What a change to a ship's voxel did.
@@ -146,6 +165,8 @@ pub struct Galaxy {
     /// The starter ships out on their pads (their owners are aboard): the pad of each. The others
     /// are stowed: nobody sees them.
     homes: HashMap<u64, [f32; 3]>,
+    /// The cosmos as navigation knows it: where every beacon is, at any time.
+    nav: Nav,
     dirty: bool,
 }
 
@@ -195,6 +216,7 @@ impl Galaxy {
                         pilots: HashMap::new(),
                         flights: HashMap::new(),
                         homes: HashMap::new(),
+                        nav: Nav::new(),
                         dirty: false,
                     });
                 }
@@ -222,6 +244,7 @@ impl Galaxy {
             pilots: HashMap::new(),
             flights: HashMap::new(),
             homes: HashMap::new(),
+            nav: Nav::new(),
             dirty: true,
         })
     }
@@ -293,6 +316,7 @@ impl Galaxy {
                 place: ShipPlace {
                     position: pad,
                     rotation: [0.0, 0.0, 0.0, 1.0],
+                    frame: mmo_protocol::nav::Frame::Station,
                 },
                 voxels: BTreeMap::new(),
                 starter: true,
@@ -331,6 +355,7 @@ impl Galaxy {
         ship.place = ShipPlace {
             position: pad,
             rotation: [0.0, 0.0, 0.0, 1.0],
+            frame: mmo_protocol::nav::Frame::Station,
         };
         self.homes.insert(id, pad);
         self.dirty = true;
@@ -432,7 +457,11 @@ impl Galaxy {
             .values()
             .filter(|s| s.owner == owner && !s.starter)
             .count();
-        if !place.is_sane() || theirs >= MAX_SHIPS_EACH || self.ships.len() >= MAX_SHIPS {
+        if !place.is_sane()
+            || place.frame != Frame::Station
+            || theirs >= MAX_SHIPS_EACH
+            || self.ships.len() >= MAX_SHIPS
+        {
             return None;
         }
         let id = self.next_ship.max(1);
@@ -503,7 +532,8 @@ impl Galaxy {
             let free = self.pilots.get(&id).is_none_or(|p| p == name);
             let reachable = self.ships.get(&id).is_some_and(|s| {
                 let near = self.present.get(&presence).is_some_and(|p| {
-                    distance(p.from, s.place.position) <= rules::BOARD_REACH
+                    (s.place.frame == Frame::Station
+                        && distance(p.from, s.place.position) <= rules::BOARD_REACH)
                         || self.pilots.get(&id).is_some_and(|p| p == name)
                 });
                 near && (!s.starter || s.owner == name) && self.seen(id)
@@ -540,12 +570,7 @@ impl Galaxy {
             if !self.flights.contains_key(&id)
                 && let Some(s) = self.ships.get(&id)
             {
-                let flight = Flight {
-                    from: s.place.position,
-                    since: now,
-                    mined: None,
-                };
-                self.flights.insert(id, flight);
+                self.flights.insert(id, Flight::from(&s.place, now));
             }
             if self.pilots.insert(id, name.to_string()).is_none() {
                 changed.push((id, Some(name.to_string())));
@@ -554,33 +579,145 @@ impl Galaxy {
         changed
     }
 
-    /// A ship moved: taken only from its pilot, only to a sane place, and no faster than a ship
-    /// flies.
+    /// Whether a player may leave the controls they hold: only in the station's frame (out in
+    /// space there is nowhere to step off to).
+    pub fn may_leave_controls(&self, name: &str) -> bool {
+        self.pilots
+            .iter()
+            .filter(|(_, p)| *p == name)
+            .all(|(id, _)| {
+                self.ships
+                    .get(id)
+                    .is_none_or(|s| s.place.frame == Frame::Station)
+            })
+    }
+
+    /// Whether a frame is a portal's, and its ring within the portal's pull from there.
+    fn in_portal_pull(&self, frame: Frame, at: [f32; 3]) -> bool {
+        let Frame::Beacon(id) = frame else {
+            return false;
+        };
+        self.nav
+            .beacon(id)
+            .is_some_and(|b| matches!(b.anchor, Anchor::Portal(_)))
+            && distance(at, [0.0; 3]) < nav::PORTAL_ZONE
+    }
+
+    /// A ship moved: taken only from its pilot, only to a sane place in the frame it is in (a
+    /// frame changes only by a warp or a portal), not in ultra-boost, and no faster than a ship
+    /// flies: cruising, or boosting while its boost lasts, or drawn on by a portal.
     pub fn ship_moved(&mut self, name: &str, id: u64, place: ShipPlace) -> bool {
         if self.pilots.get(&id).is_none_or(|p| p != name) || !place.is_sane() {
             return false;
         }
         let now = self.time();
+        let Some(frame) = self.ships.get(&id).map(|s| s.place.frame) else {
+            return false;
+        };
+        let pulled = self.in_portal_pull(frame, place.position);
         let Some(flight) = self.flights.get_mut(&id) else {
             return false;
         };
+        if place.frame != frame || now < flight.arrives {
+            return false;
+        }
         let d = distance(flight.from, place.position);
-        if !rules::within_speed(
-            d,
-            (now - flight.since) as f32,
-            rules::MAX_SHIP_SPEED,
-            rules::SHIP_SLACK,
-        ) {
+        let dt = ((now - flight.since) as f32).max(1e-3);
+        let allowed = if pulled {
+            flight.boost.step(false, dt);
+            rules::within_speed(d, dt, nav::PORTAL_SPEED, rules::SHIP_SLACK)
+        } else {
+            flight.boost.check(d, dt)
+        };
+        if !allowed {
             return false;
         }
         let Some(ship) = self.ships.get_mut(&id) else {
             return false;
         };
+        flight.speed = d / dt;
         flight.from = place.position;
         flight.since = now;
         ship.place = place;
         self.dirty = true;
         true
+    }
+
+    /// Ultra-boost, asked by a ship's pilot: to a beacon of the system it is in, from out of the
+    /// spaceport (far enough off the station), flying at speed, not already warping. The warp,
+    /// for everyone; the ship is put at its arrival at once, but its moves are taken only once it
+    /// is there.
+    pub fn warp(&mut self, name: &str, id: u64, to: u16) -> Option<Warp> {
+        if self.pilots.get(&id).is_none_or(|p| p != name) {
+            return None;
+        }
+        let now = self.time();
+        let place = self.ships.get(&id)?.place;
+        let beacon = self.nav.beacon(to)?.clone();
+        let flight = self.flights.get(&id)?;
+        let clear = place.frame != Frame::Station
+            || distance(place.position, [0.0; 3]) >= rules::WARP_CLEARANCE;
+        if now < flight.arrives
+            || flight.speed < rules::WARP_SPEED
+            || !clear
+            || beacon.system != self.nav.system_of(place.frame)
+            || beacon.frame(to) == place.frame
+        {
+            return None;
+        }
+        let d = self.nav.warp_distance(place.frame, place.position, to, now);
+        let warp = Warp {
+            from: place.frame,
+            from_position: place.position,
+            to,
+            start: now,
+            duration: nav::warp_duration(d),
+        };
+        let arrival = ShipPlace {
+            position: nav::arrival(&beacon, id),
+            rotation: nav::arrival_rotation(&beacon),
+            frame: beacon.frame(to),
+        };
+        let end = now + warp.duration;
+        let flight = self.flights.get_mut(&id)?;
+        flight.from = arrival.position;
+        flight.since = end;
+        flight.arrives = end;
+        flight.speed = 0.0;
+        self.ships.get_mut(&id)?.place = arrival;
+        self.dirty = true;
+        Some(warp)
+    }
+
+    /// Through a portal, asked by a ship's pilot: the ship must be in its ring. Where it comes out,
+    /// past the ring of the portal's twin.
+    pub fn jump(&mut self, name: &str, id: u64) -> Option<ShipPlace> {
+        if self.pilots.get(&id).is_none_or(|p| p != name) {
+            return None;
+        }
+        let now = self.time();
+        let place = self.ships.get(&id)?.place;
+        let Frame::Beacon(gate) = place.frame else {
+            return None;
+        };
+        let Anchor::Portal(portal) = self.nav.beacon(gate)?.anchor else {
+            return None;
+        };
+        if now < self.flights.get(&id)?.arrives || !nav::in_portal(place.position) {
+            return None;
+        }
+        let twin = nav::portal_beacon(&self.nav.beacons, nav::PORTALS[portal].twin);
+        let out = ShipPlace {
+            position: nav::portal_exit(id),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            frame: Frame::Beacon(twin),
+        };
+        let flight = self.flights.get_mut(&id)?;
+        flight.from = out.position;
+        flight.since = now;
+        self.ships.get_mut(&id)?.place = out;
+        self.dirty = true;
+        Some(out)
     }
 
     /// The laser of a ship on the asteroid, said by its pilot: its hold fills with what the laser
@@ -599,7 +736,10 @@ impl Galaxy {
             .clamp(0.0, rules::MINING_GAP as f64) as f32;
         flight.mined = Some(now);
         let full = ship.hold >= rules::HOLD as f32;
-        if full || !rules::within_mining_range(ship.place.position) {
+        if full
+            || ship.place.frame != Frame::Station
+            || !rules::within_mining_range(ship.place.position)
+        {
             return Some((ship.hold as u32, false));
         }
         ship.hold = (ship.hold + gap * rules::MINING_RATE).min(rules::HOLD as f32);
@@ -615,7 +755,8 @@ impl Galaxy {
         }
         let ship = self.ships.get_mut(&id)?;
         let ore = ship.hold.floor() as u64;
-        if ore == 0 || !rules::in_hangar(ship.place.position) {
+        if ore == 0 || ship.place.frame != Frame::Station || !rules::in_hangar(ship.place.position)
+        {
             return None;
         }
         ship.hold = 0.0;
@@ -853,6 +994,7 @@ mod tests {
         ShipPlace {
             position: [x, 0.125, -150.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
+            frame: mmo_protocol::nav::Frame::Station,
         }
     }
 
@@ -1071,6 +1213,85 @@ mod tests {
             .arrive("Alpha", false)
             .0;
         assert_eq!(again.ore, rules::HOLD as u64);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_warp_then_the_portal_to_proxima() {
+        let dir = temp("warp-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let ship = galaxy.arrive("Alpha", false).1.unwrap();
+        let (alpha, _) = galaxy.come_aboard("Alpha", false);
+        galaxy.present.get_mut(&alpha).unwrap().from = rules::boarding_spot(ship.home.unwrap());
+        galaxy.pilot(alpha, "Alpha", Some(ship.id));
+        let gate = nav::portal_beacon(&galaxy.nav.beacons, 0);
+        // At rest in the hangar: no warp.
+        assert!(galaxy.warp("Alpha", ship.id, gate).is_none());
+        // Out, at speed (the flight there skipped).
+        let out = [0.0, 300.0, -2_000.0];
+        galaxy.ships.get_mut(&ship.id).unwrap().place.position = out;
+        let flight = galaxy.flights.get_mut(&ship.id).unwrap();
+        flight.from = out;
+        flight.speed = rules::CRUISE_SPEED;
+        // Not to another system, nor by someone else.
+        let proxima = (galaxy.nav.beacons.len() - 1) as u16;
+        assert!(galaxy.warp("Alpha", ship.id, proxima).is_none());
+        assert!(galaxy.warp("Beta", ship.id, gate).is_none());
+        let warp = galaxy.warp("Alpha", ship.id, gate).unwrap();
+        assert!(warp.duration > 20.0);
+        // No move is taken until it arrives, and it is not yet in the ring.
+        let mut there = galaxy.ships[&ship.id].place;
+        assert_eq!(there.frame, Frame::Beacon(gate));
+        assert!(!galaxy.ship_moved("Alpha", ship.id, there));
+        assert!(galaxy.jump("Alpha", ship.id).is_none());
+        // Arrived (the clock moved on): drawn on by the portal, fast, into the ring.
+        let now = galaxy.time();
+        let flight = galaxy.flights.get_mut(&ship.id).unwrap();
+        flight.arrives = now - 1.0;
+        flight.since = now - 10.0;
+        there.position[2] -= 25_000.0;
+        assert!(galaxy.ship_moved("Alpha", ship.id, there));
+        there.position[2] = 0.0;
+        let now = galaxy.time();
+        galaxy.flights.get_mut(&ship.id).unwrap().since = now - 10.0;
+        assert!(galaxy.ship_moved("Alpha", ship.id, there));
+        // No stepping off out here; then through.
+        assert!(!galaxy.may_leave_controls("Alpha"));
+        let out = galaxy.jump("Alpha", ship.id).unwrap();
+        let twin = nav::portal_beacon(&galaxy.nav.beacons, 1);
+        assert_eq!(out.frame, Frame::Beacon(twin));
+        assert_eq!(galaxy.nav.system_of(out.frame), nav::PROXIMA);
+        // A frame changes only so: a move into another is refused.
+        let mut elsewhere = out;
+        elsewhere.frame = Frame::Station;
+        assert!(!galaxy.ship_moved("Alpha", ship.id, elsewhere));
+        // Neither mining nor unloading out there, whatever the numbers say.
+        assert_eq!(galaxy.mine("Alpha", ship.id), Some((0, false)));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn boosting_is_not_for_ever() {
+        let dir = temp("boost-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let ship = galaxy.arrive("Alpha", false).1.unwrap();
+        let (alpha, _) = galaxy.come_aboard("Alpha", false);
+        galaxy.present.get_mut(&alpha).unwrap().from = rules::boarding_spot(ship.home.unwrap());
+        galaxy.pilot(alpha, "Alpha", Some(ship.id));
+        let mut place = galaxy.ships[&ship.id].place;
+        let mut refused = 0;
+        // A second at a time at top speed, for a while: refused once the boost and its grace run
+        // out.
+        for _ in 0..20 {
+            let now = galaxy.time();
+            galaxy.flights.get_mut(&ship.id).unwrap().since = now - 1.0;
+            place.position[2] -= rules::MAX_SHIP_SPEED * 0.95;
+            if !galaxy.ship_moved("Alpha", ship.id, place) {
+                refused += 1;
+                place.position[2] += rules::MAX_SHIP_SPEED * 0.95;
+            }
+        }
+        assert!(refused > 5, "{refused}");
         std::fs::remove_dir_all(dir).ok();
     }
 }

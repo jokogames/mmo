@@ -79,10 +79,12 @@ const TICK: Duration = Duration::from_millis(100);
 const SHIP_REPORT: f32 = 0.2;
 /// How fast it walks (a jog, under the runner's pace the server allows).
 const WALK: f32 = 6.0;
-/// How fast it flies: across the hangar, and out in space (under a ship's top speed).
+/// How fast it flies: across the hangar, and out in space (a little under a ship's cruising
+/// speed, and under its top speed while its boost lasts, as for anyone).
 const HANGAR_SPEED: f32 = 14.0;
-const CRUISE: f32 = 260.0;
-const ACCELERATION: f32 = 70.0;
+const CRUISE: f32 = rules::CRUISE_SPEED * 0.95;
+const BOOSTING: f32 = rules::MAX_SHIP_SPEED * 0.9;
+const ACCELERATION: f32 = rules::BOOST_ACCELERATION;
 
 /// `count` bots playing on the server at `url` (`ws://host:port/ws`), forever. They come in one by
 /// one over the first minute, so their trips are spread out.
@@ -185,6 +187,9 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
     };
     let mut clock = 0.0f32;
     let mut speed = 0.0f32;
+    // Its boost, counted as the server does; it boosts from full until little is left.
+    let mut boost = rules::Boost::default();
+    let mut boosting = false;
     let mut since_report = 0.0f32;
     let mut since_mine = 0.0f32;
     let mut ticker = tokio::time::interval(TICK);
@@ -267,8 +272,19 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                 let here = ship_place.position;
                 let in_hangar =
                     here[2] > rules::OUTSIDE_Z - 5.0 && target[2] > rules::OUTSIDE_Z - 5.0;
-                let top = if in_hangar { HANGAR_SPEED } else { CRUISE };
                 let left = distance(here, target);
+                if boosting && boost.left < 1.0 {
+                    boosting = false;
+                } else if !boosting && boost.left > rules::BOOST_SECONDS * 0.8 && left > 800.0 {
+                    boosting = true;
+                }
+                let top = if in_hangar {
+                    HANGAR_SPEED
+                } else if boosting {
+                    BOOSTING
+                } else {
+                    CRUISE
+                };
                 // Slowing down for the last waypoint, and on the way into the hangar.
                 let brake = if path.len() == 1 || in_hangar {
                     (2.0 * ACCELERATION * 0.5 * left).sqrt() + 3.0
@@ -276,6 +292,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                     f32::MAX
                 };
                 speed = (speed + ACCELERATION * dt).min(top).min(brake);
+                boost.step(speed > rules::CRUISE_SPEED * 1.05, dt);
                 let (next, arrived) = step_toward(here, target, speed * dt);
                 let rotation = match look(here, next) {
                     Some(turn) if !in_hangar || flat(here, next) => {
@@ -286,6 +303,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                 ship_place = ShipPlace {
                     position: next,
                     rotation,
+                    frame: mmo_protocol::nav::Frame::Station,
                 };
                 if arrived {
                     path.remove(0);
@@ -501,7 +519,8 @@ mod tests {
             assert!(
                 mmo_protocol::ShipPlace {
                     position: [0.0; 3],
-                    rotation: q
+                    rotation: q,
+                    frame: mmo_protocol::nav::Frame::Station,
                 }
                 .is_sane()
             );
