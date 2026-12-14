@@ -82,6 +82,8 @@ fn spawn_asteroid(
         base_color: Color::WHITE,
         perceptual_roughness: 0.92,
         reflectance: 0.2,
+        // Its night side not quite black.
+        emissive: LinearRgba::rgb(0.006, 0.007, 0.01),
         ..default()
     });
     let glows = [
@@ -102,6 +104,21 @@ fn spawn_asteroid(
     let center = Vec3::from_array(ASTEROID_CENTER);
     let mut rng = Rng::new(0xA57E);
     commands.entity(station).with_children(|aboard| {
+        // The mining field's floodlight, from the station's side, cold white: the face the miners
+        // work stands out, its relief and craters in light and shadow.
+        let toward = (Vec3::new(6.0, 0.0, -240.0) - center).normalize();
+        let side = toward.cross(Vec3::Y).normalize();
+        aboard.spawn((
+            PointLight {
+                color: Color::srgb(0.85, 0.92, 1.0),
+                intensity: 6.0e10,
+                range: 4_000.0,
+                radius: 30.0,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(center + (toward + side * 0.6) * 1_500.0),
+        ));
         aboard
             .spawn((
                 Asteroid,
@@ -169,7 +186,7 @@ fn rock_mesh() -> Mesh {
         moved.push((dir * ASTEROID_RADIUS * h).to_array());
         let t = ((h - 1.0) / ASTEROID_RELIEF + 0.5).clamp(0.0, 1.5) / 1.5;
         let rust = ((dir.x * 7.0).sin() * (dir.z * 5.0 + dir.y * 3.0).cos()).max(0.0) * 0.06;
-        let grey = 0.05 + 0.09 * t;
+        let grey = 0.12 + 0.18 * t;
         colors.push([grey + rust, grey * 0.95 + rust * 0.4, grey * 0.92, 1.0]);
     }
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, moved);

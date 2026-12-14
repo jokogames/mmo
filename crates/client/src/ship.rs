@@ -159,6 +159,8 @@ pub struct Helm {
     since_mine: f32,
     /// The laser held by a capture scenario, as the left button would.
     pub fire: bool,
+    /// Where a capture scenario puts the ship, at once (here only).
+    pub teleport: Option<Transform>,
     /// Not before then is an unload asked again.
     unload_after: f64,
 }
@@ -171,8 +173,9 @@ impl Helm {
         connection.send(ClientMessage::Pilot { ship: Some(ship) });
     }
 
-    pub fn speed(&self) -> f32 {
-        self.velocity.length()
+    /// The launch's waypoints still ahead (none once the controls are the pilot's).
+    pub fn launching(&self) -> usize {
+        self.launch.len()
     }
 }
 
@@ -565,6 +568,10 @@ fn fly(
     let dt = time.delta_secs().min(0.05);
     let now = time.elapsed_secs_f64();
     helm.mining = false;
+    if let Some(put) = helm.teleport.take() {
+        *at = put;
+        helm.velocity = Vec3::ZERO;
+    }
 
     // Launching: the ship flies itself out of the hangar, its nose turning to the mouth.
     if let Some(&next) = helm.launch.first() {

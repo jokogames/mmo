@@ -55,7 +55,7 @@ The project will be renamed (probably "Big Rip").
   more. (Touch controls were tried on 2026-12-03 and taken out; see git history.)
 - 2026-12-08: Gigantism: the station is seen from its deck as kilometres of baroque architecture
   (towers, a palace, habitat rings, sister stations), through every window and the spaceport's
-  mouth. The ships were taken off the pads: they will come back differently.
+  mouth. (Its baroque style was dropped on 2026-12-14; the shapes stayed, restyled.) The ships were taken off the pads: they will come back differently.
 - 2026-12-08: The world's four kinds of things, in the vein of StarMade's: characters, stations,
   ships, celestial bodies.
   - Characters are the players, the only things not made of voxels: simple, friendly, cheap
@@ -69,6 +69,17 @@ The project will be renamed (probably "Big Rip").
     take off voxels, made as easy as possible. Named "le Compas" for now (the user may rename it).
   - Planets, to come: regular polyhedra (StarMade's are dodecahedra, 12 faces), each face pulling
     toward itself. The cube-sphere planets of v0.3.0 will be replaced.
+- 2026-12-14: The baroque look is dropped: everything is classic science fiction (white panels,
+  gunmetal, chrome, cyan and magenta neon, screens, holograms). The paints keep their order
+  (`station/futurist.rs`; voxel edits and the starter ship name them by index).
+- 2026-12-14: Every player is given a ship that waits for them in the hangar, on a pad of its own
+  (a shuttle, `mmo_protocol::starter`); taking its controls there launches it out of the hangar
+  by itself, then space is theirs. The first aim of the game is to mine a great asteroid
+  (`rules::ASTEROID_CENTER`) and bring the ore back to the hangar.
+- 2026-12-14: Bots, many of them, seen living: players that play by themselves, with exactly the
+  same possibilities and restrictions as players (they connect over the same WebSocket and the
+  server checks the same rules: `crates/bots`, run by the server, `--bots 24`). They mine and come
+  back, arriving and leaving the hangar often. They are not the NPCs, which come later.
 - The user writes in French; the game's texts are in French.
 
 ## Status
@@ -143,5 +154,15 @@ turns once around the player so every pipeline that can be seen is compiled, and
 the render world has no pipeline left compiling (45 s at most); then it fades out. Controls are
 held until then, and the journal's notice and the captures count from that arrival (`Arrived`).
 
-Next: ships colliding with each other and with the outside; the
-project's name (probably "Big Rip").
+Then (protocol 9, 2026-12-14): the futurist restyle; the rules in `mmo_protocol::rules` (hangar,
+40 pads, the way out, the asteroid, mining rate and hold, top speeds, reach), checked by the
+server for everyone: walking and flying no faster than allowed, controls taken only from beside a
+ship, a starter only by its owner, ore only within the laser's range, unloaded only in the hangar.
+Each player's starter shuttle comes out on a free pad when they arrive and is stowed when they go.
+The great asteroid (`asteroid.rs`), the mining laser (left button), the hold and the account of ore,
+a second quest. Bots (`mmo-bots`): they walk from their cabin to their pad, launch, mine, come back
+and unload, a few trips, then walk off and leave; a small "bot" follows their name. Capture
+scenarios `launch` and `mine`.
+
+Next: ships colliding with each other and with the outside; NPCs; the project's name (probably
+"Big Rip").

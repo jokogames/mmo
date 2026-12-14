@@ -9,8 +9,9 @@
 //! - `build`: build mode, the Compas over the promenade, a small column of gold set before it.
 //! - `ship`: a small ship started with the Compas on the first pad and built voxel by voxel, then
 //!   seen from the deck.
-//! - `ship-fly`: the same ship, its controls taken: it rises, flies out of the spaceport's mouth
-//!   and on at full thrust; the picture from behind it, its place and speed printed.
+//! - `launch`: the player runs the guided way to their shuttle and takes its controls: the
+//!   picture as it leaves the hangar by itself.
+//! - `mine`: the same, then the shuttle carried to the asteroid's face (here only), its laser on.
 //! - `board`: the player walks (runs) the guided way from the arrival point to the ship; how long
 //!   it took and whether the quest was done are printed. The picture is taken at the ship.
 
@@ -42,12 +43,11 @@ type ShipsInScene<'w, 's> = Query<
     (Without<Player>, Without<crate::station::Insides>),
 >;
 
-/// What a scenario needs of the ships: the connection, the controls, the sticks.
+/// What a scenario needs of the ships: the connection, the controls.
 #[derive(bevy::ecs::system::SystemParam)]
 struct Pilot<'w> {
     connection: Option<Res<'w, crate::net::Connection>>,
     helm: Option<ResMut<'w, crate::ship::Helm>>,
-    sticks: ResMut<'w, crate::ship::HelmInput>,
 }
 
 pub struct CapturePlugin;
@@ -65,6 +65,7 @@ impl Plugin for CapturePlugin {
 fn after(scenario: &CaptureScenario) -> f64 {
     match scenario.name.as_deref() {
         Some("board") => 30.0,
+        Some("launch" | "mine") => 120.0,
         Some("arrival") => 1.6,
         _ => 14.0,
     }
@@ -83,7 +84,8 @@ fn capture(
     while frames.front().is_some_and(|t| elapsed - t > 2.0) {
         frames.pop_front();
     }
-    let done = scenario.name.as_deref() == Some("board") && scenario.step >= 3;
+    let done =
+        (scenario.name.as_deref() == Some("board") && scenario.step >= 3) || scenario.step >= 9;
     if elapsed < after(&scenario) && !done {
         return;
     }
@@ -233,7 +235,7 @@ fn scenario(
             }
             wanted.step = 1;
         }
-        (Some("ship" | "ship-fly"), 0) if elapsed > 1.0 => {
+        (Some("ship"), 0) if elapsed > 1.0 => {
             // On the first pad, a step up off the deck: the ship rests on its lowest voxels.
             transform.translation = Vec3::new(10.0, 0.0, -141.0);
             player.heading = 0.5;
@@ -247,10 +249,10 @@ fn scenario(
             }
             wanted.step = 1;
         }
-        (Some(name @ ("ship" | "ship-fly")), 1) => {
-            let fly = name == "ship-fly";
-            let Some((ship, mut body, _)) =
-                ships.iter_mut().find(|(s, _, _)| s.owner == session.name)
+        (Some("ship"), 1) => {
+            let Some((ship, mut body, _)) = ships
+                .iter_mut()
+                .find(|(s, _, _)| !s.starter && s.owner == session.name)
             else {
                 return;
             };
@@ -267,39 +269,89 @@ fn scenario(
                     });
                 }
             }
-            if fly && let (Some(connection), Some(helm)) = (&pilot.connection, pilot.helm.as_mut())
-            {
-                helm.ask(connection, id);
-            }
             *started = elapsed;
             wanted.step = 2;
         }
-        (Some("ship-fly"), 2) => {
-            let Some(helm) = pilot.helm.as_ref() else {
+        (Some("launch" | "mine"), 0) if elapsed > 1.0 => {
+            // The guided way to the hangar, then its lanes to the pad, clear of the ships.
+            let pad = session
+                .welcome
+                .ships
+                .iter()
+                .find(|s| s.starter && s.owner == session.name)
+                .and_then(|s| s.home);
+            let gallery = Vec3::from_array(mmo_protocol::rules::GALLERY_END);
+            *route = deck.path(ARRIVAL, gallery);
+            if let Some(pad) = pad {
+                route.extend(
+                    mmo_protocol::rules::walk_to_pad(pad)
+                        .into_iter()
+                        .map(Vec3::from_array),
+                );
+            }
+            *started = elapsed;
+            wanted.step = 1;
+        }
+        (Some("launch" | "mine"), 1) => {
+            // Running the guided way to the shuttle, then F.
+            while let Some(next) = route.first().copied() {
+                if transform.translation.with_y(0.0).distance(next) < 0.6 {
+                    route.remove(0);
+                } else {
+                    break;
+                }
+            }
+            autopilot.0 = route.first().copied();
+            rig.yaw += (player.heading - rig.yaw) * 0.1;
+            if route.is_empty() {
+                autopilot.0 = None;
+                let own = ships
+                    .iter()
+                    .find(|(s, _, _)| s.starter && s.owner == session.name)
+                    .map(|(s, _, _)| s.id);
+                if let (Some(id), Some(connection), Some(helm)) =
+                    (own, &pilot.connection, pilot.helm.as_mut())
+                {
+                    println!("launch: at the shuttle after {:.1} s", elapsed - *started);
+                    helm.ask(connection, id);
+                }
+                *started = elapsed;
+                wanted.step = 2;
+            } else if elapsed - *started > 60.0 {
+                println!("launch: the shuttle was not reached in 60 s");
+                wanted.step = 9;
+            }
+        }
+        (Some(name @ ("launch" | "mine")), 2) => {
+            let launch_only = name == "launch";
+            let Some(helm) = pilot.helm.as_mut() else {
                 return;
             };
+            let t = elapsed - *started;
             if helm.ship.is_none() {
+                if t > 8.0 {
+                    println!("launch: the controls were not given");
+                    wanted.step = 9;
+                }
                 return;
             }
-            // Up off the pad, out through the mouth, then on at full thrust, banking.
-            let t = elapsed - *started;
-            pilot.sticks.0 = Some(if t < 2.5 {
-                (Vec3::Y, Vec3::ZERO, false)
-            } else if t < 7.0 {
-                (Vec3::NEG_Z, Vec3::ZERO, false)
-            } else {
-                (Vec3::NEG_Z, Vec3::new(0.05, 0.08, 0.25), true)
-            });
-            if let Some((_, _, at)) = ships.iter().find(|(s, _, _)| s.owner == session.name)
-                && elapsed > after(&wanted) - 0.1
-            {
-                println!(
-                    "ship-fly: at {:.0?} in the station's frame, {:.0} m/s",
-                    at.translation,
-                    helm.speed()
-                );
+            // The picture of the launch as it leaves by the mouth.
+            if launch_only && helm.launching() <= 2 && t > 4.5 {
+                println!("launch: leaving the hangar after {t:.1} s");
+                wanted.step = 9;
+            }
+            if !launch_only && helm.launching() == 0 {
+                // Carried to the asteroid's face (here only: the server keeps where it was).
+                let rock = Vec3::from_array(mmo_protocol::rules::ASTEROID_CENTER);
+                let spot = rock + Vec3::new(0.25, -0.55, 0.8).normalize() * 480.0;
+                helm.teleport = Some(Transform::from_translation(spot).looking_at(rock, Vec3::Y));
+                helm.fire = true;
+                *started = elapsed;
                 wanted.step = 3;
             }
+        }
+        (Some("mine"), 3) if elapsed - *started > 2.5 => {
+            wanted.step = 9;
         }
         (Some("journal"), 0) if elapsed > 1.0 => {
             journal.open = true;

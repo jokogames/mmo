@@ -477,7 +477,7 @@ fn waypoint(
         at = Vec2::new(size.x - at.x, size.y);
     }
     // Kept inside the screen, clear of the lines along its top and bottom.
-    at = at.clamp(Vec2::new(85.0, 110.0), size - Vec2::new(85.0, 70.0));
+    at = at.clamp(Vec2::new(85.0, 170.0), size - Vec2::new(85.0, 70.0));
     node.left = Val::Px(at.x - 120.0);
     node.top = Val::Px(at.y - 14.0);
     node.width = Val::Px(240.0);

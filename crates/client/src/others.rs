@@ -249,7 +249,7 @@ fn turn_toward(current: f32, wanted: f32, share: f32) -> f32 {
 fn place_names(
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     bodies: Query<(&GlobalTransform, &Visibility), With<Other>>,
-    mut tags: Query<(&NameTag, &mut Node, &mut Visibility, &ComputedNode)>,
+    mut tags: Query<(&NameTag, &mut Node, &mut Visibility, &ComputedNode), Without<Other>>,
 ) {
     let Ok((camera, eye)) = camera.single() else {
         return;
