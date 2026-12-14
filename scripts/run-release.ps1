@@ -53,7 +53,7 @@ try {
     }
     Write-Host '==> starting the game' -ForegroundColor Cyan
     for ($n = 1; $n -le $clients; $n++) {
-        $games += Start-Process -FilePath $clientExe -PassThru
+        $games += Start-Process -FilePath $clientExe -ArgumentList '--server', "ws://127.0.0.1:$port/ws" -PassThru
     }
     $games | Wait-Process
 }

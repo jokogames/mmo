@@ -10,9 +10,9 @@ use mmo_protocol::{MAX_NAME_CHARS, ServerMessage, is_valid_name};
 use crate::net::{Connection, NetEvent};
 use crate::{Screen, ServerAddress, Session};
 
-pub const ACCENT: Color = Color::srgb(0.96, 0.76, 0.36);
-pub const TEXT: Color = Color::srgb(0.97, 0.93, 0.83);
-pub const FAINT: Color = Color::srgb(0.74, 0.66, 0.52);
+pub const ACCENT: Color = Color::srgb(0.36, 0.92, 1.0);
+pub const TEXT: Color = Color::srgb(0.9, 0.96, 1.0);
+pub const FAINT: Color = Color::srgb(0.52, 0.66, 0.78);
 const ERROR: Color = Color::srgb(1.0, 0.5, 0.45);
 
 pub struct MenuPlugin;
@@ -113,7 +113,7 @@ fn button(marker: impl Component, text: &str, primary: bool) -> impl Bundle {
         },
         BorderColor::all(if primary { ACCENT } else { FAINT }),
         BackgroundColor(if primary {
-            Color::srgba(0.6, 0.38, 0.1, 0.4)
+            Color::srgba(0.05, 0.45, 0.6, 0.4)
         } else {
             Color::srgba(1.0, 1.0, 1.0, 0.04)
         }),
@@ -196,7 +196,7 @@ fn spawn_menu(
                             ..default()
                         },
                         BorderColor::all(FAINT),
-                        BackgroundColor(Color::srgba(0.07, 0.025, 0.035, 0.85)),
+                        BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.85)),
                     ))
                     .id();
                 row.spawn(button(DiceButton, t("Random", "Au hasard"), false));
@@ -344,10 +344,21 @@ fn receive(
                 next.set(Screen::Loading);
             }
             NetEvent::Message(ServerMessage::Rejected { reason }) => {
-                status.text = reason;
+                // A galaxy on another version: say so plainly.
+                status.text = if reason.contains("protocol") {
+                    crate::lang::t(
+                        "This galaxy runs another version of the game: update the game (or this server).",
+                        "Cette galaxie tourne sur une autre version du jeu : mettez le jeu (ou ce serveur) à jour.",
+                    )
+                    .to_string()
+                } else {
+                    reason
+                };
                 status.error = true;
                 status.connecting = false;
                 commands.remove_resource::<Connection>();
+                // The connection's close comes next: it must not hide the reason.
+                return;
             }
             NetEvent::Message(ServerMessage::Edited { edit }) => {
                 commands.queue(move |world: &mut World| {

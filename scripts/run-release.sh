@@ -81,7 +81,7 @@ fi
 
 say 'starting the game'
 for ((n = 1; n <= clients; n++)); do
-    "$client_exe" &
+    "$client_exe" --server "ws://127.0.0.1:$port/ws" &
     games+=($!)
 done
 wait "${games[@]}"
