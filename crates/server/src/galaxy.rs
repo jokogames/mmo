@@ -623,15 +623,19 @@ impl Galaxy {
         }
         let d = distance(flight.from, place.position);
         let dt = ((now - flight.since) as f32).max(1e-3);
+        // Counted on a copy: a move refused (a late or bunched message) must not drain the boost
+        // again over the same time at the next one.
+        let mut boost = flight.boost;
         let allowed = if pulled {
-            flight.boost.step(false, dt);
+            boost.step(false, dt);
             rules::within_speed(d, dt, nav::PORTAL_SPEED, rules::SHIP_SLACK)
         } else {
-            flight.boost.check(d, dt)
+            boost.check(d, dt)
         };
         if !allowed {
             return false;
         }
+        flight.boost = boost;
         let Some(ship) = self.ships.get_mut(&id) else {
             return false;
         };

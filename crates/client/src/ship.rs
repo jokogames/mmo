@@ -737,7 +737,7 @@ type OtherShip<'a> = (
 
 /// At the controls: the ship pushed and turned (or flown by the autopilot), stopped by what it
 /// meets, its place told to the server.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fly(
     time: Res<Time>,
     session: Res<Session>,
@@ -1104,7 +1104,7 @@ fn warp_along(
 /// Every ship hangs from its frame's entity: the station's, or its beacon's when that beacon is in
 /// the system drawn; a ship elsewhere is out of sight. The view's floating origin follows the
 /// ship flown.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn place_in_frames(
     mut commands: Commands,
     cosmos: Res<Cosmos>,

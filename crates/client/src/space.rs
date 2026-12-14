@@ -145,6 +145,8 @@ fn ride_rails(
     let system = cosmos.system();
     for (rails, mut position, velocity, transform) in &mut bodies {
         let (at, v) = match *rails {
+            // (A planet of the system just left, until it is taken down.)
+            Rails::Planet(index) if index >= system.planets.len() => continue,
             Rails::Planet(index) => {
                 let state = system.planet_state(index, now);
                 (state.position, state.velocity)

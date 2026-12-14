@@ -80,6 +80,14 @@ The project will be renamed (probably "Big Rip").
   same possibilities and restrictions as players (they connect over the same WebSocket and the
   server checks the same rules: `crates/bots`, run by the server, `--bots 24`). They mine and come
   back, arriving and leaving the hangar often. They are not the NPCs, which come later.
+- 2026-12-14: Ships collide with each other, with the station and its outside, the asteroid and
+  the bodies. The boost (Shift) is not free: a gauge of a few seconds that refills slowly, counted
+  by the server too (`rules::Boost`).
+- 2026-12-14: Navigation in the vein of EVE Online: Tab lists the places (beacons, `nav.rs`), pick
+  one and "Pilote auto" finds the way, gathers speed, then ultra-boost (warp). A huge portal turns
+  around Jupiter (assumed orbiting it, not encircling it) and leads to Proxima Centauri, whose
+  bodies are drawn. Every planet of the solar system is drawn simply, with its rings, its main
+  moons, and the main asteroid belts (main belt, Trojans, Kuiper belt).
 - The user writes in French; the game's texts are in French.
 
 ## Status
@@ -164,5 +172,12 @@ a second quest. Bots (`mmo-bots`): they walk from their cabin to their pad, laun
 and unload, a few trips, then walk off and leave; a small "bot" follows their name. Capture
 scenarios `launch` and `mine`.
 
-Next: ships colliding with each other and with the outside; NPCs; the project's name (probably
-"Big Rip").
+Then (protocol 10, 2026-12-15): frames and beacons (`mmo_protocol::nav`: the Sun, the planets,
+15 moons, the belts, the two portals, Proxima and its three planets), each ship in the frame of
+the station or of a beacon; ultra-boost (`Warp`, checked and timed by the server, 6 to 60 s) and
+the portal (`Jump`, from within its ring); the boost gauge; collisions (`ship.rs`); the system
+drawn (`system.rs`: rings, moons, belts as points and rocks at their beacons, the portals, the
+stars of the neighbouring systems); the navigation list and the autopilot (`travel.rs`). Capture
+scenarios `warp`, `portal`, `saturn`, `proxima`, `proxima-end`.
+
+Next: NPCs; more systems; the project's name (probably "Big Rip").

@@ -698,7 +698,7 @@ impl Nav {
             }
             Anchor::Star => {
                 let dir = normalize([1.0, 0.3, 0.2], [1.0, 0.0, 0.0]);
-                let at = orbit::scale(dir, system.star.radius * 30.0);
+                let at = orbit::scale(dir, system.star.radius * 12.0);
                 (at, orbit::scale(at, -1.0))
             }
             Anchor::Planet(i) => {

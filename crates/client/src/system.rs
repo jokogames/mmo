@@ -90,6 +90,7 @@ fn rgb(c: [f32; 3]) -> Color {
 /// spans there.
 const FAR_STARS: f32 = 1.0e14;
 
+#[allow(clippy::too_many_arguments)]
 fn switch_system(
     mut commands: Commands,
     cosmos: Res<Cosmos>,

@@ -381,7 +381,7 @@ fn scenario(
                 // Well into the warp.
                 "warp" => warping && t > 25.0,
                 // Out of the warp, the ring ahead.
-                "portal" => phase == crate::travel::Phase::Approach,
+                "portal" => !travel.engaged() && t > 5.0,
                 // Out of the portal, at Proxima.
                 "proxima" => shown == mmo_protocol::nav::PROXIMA && !warping,
                 _ => !travel.engaged() && t > 5.0,
