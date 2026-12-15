@@ -13,7 +13,7 @@
 //! equator as tilted on the ecliptic, and the belts as clouds of points.
 
 use crate::orbit::{self, AU, G, SOLAR_MASS, SOLAR_RADIUS, V3};
-use crate::{Orbit, Planet, PlanetKind, Quat, Star, StarSystem};
+use crate::{Orbit, Planet, PlanetKind, Quat, ShipPlace, Star, StarSystem};
 use serde::{Deserialize, Serialize};
 
 /// Where a ship's place is measured from.
@@ -24,7 +24,20 @@ pub enum Frame {
     Station,
     /// A beacon's frame (by its index in [`beacons`]).
     Beacon(u16),
+    /// Open space, where an ultra-boost was stopped: a point `at` metres from the star of a
+    /// system, or from the planet (by index) it goes along with; not turned.
+    Open {
+        system: u8,
+        planet: Option<u8>,
+        at: [i64; 3],
+    },
 }
+
+/// Stopped within this of a planet, a ship goes along with it, metres.
+const ALONG: f64 = 5.0e9;
+
+/// Stopped within this of where a warp leaves or arrives, a ship is in that frame, metres.
+const STOP_NEAR: f64 = 80_000.0;
 
 /// The star systems there are, by index.
 pub const SOL: usize = 0;
@@ -598,6 +611,16 @@ pub fn rotate(q: DQuat, v: V3) -> V3 {
     orbit::add(orbit::add(v, orbit::scale(t, w)), orbit::cross(u, t))
 }
 
+/// One turn after another: `b`, then `a`.
+fn turned(a: DQuat, b: DQuat) -> DQuat {
+    let (u, v) = ([a[0], a[1], a[2]], [b[0], b[1], b[2]]);
+    let xyz = orbit::add(
+        orbit::add(orbit::scale(v, a[3]), orbit::scale(u, b[3])),
+        orbit::cross(u, v),
+    );
+    [xyz[0], xyz[1], xyz[2], a[3] * b[3] - orbit::dot(u, v)]
+}
+
 fn normalize(v: V3, otherwise: V3) -> V3 {
     let l = orbit::length(v);
     if l > 1e-12 {
@@ -651,6 +674,7 @@ impl Nav {
         match frame {
             Frame::Station => SOL,
             Frame::Beacon(id) => self.beacon(id).map_or(SOL, |b| b.system),
+            Frame::Open { system, .. } => (system as usize).min(self.systems.len() - 1),
         }
     }
 
@@ -739,7 +763,75 @@ impl Nav {
                 let (at, look) = self.beacon_place(id, t);
                 (at, look_rotation(look, NORTH))
             }
+            Frame::Open { planet, at, .. } => {
+                let system = &self.systems[self.system_of(frame)];
+                let host = planet
+                    .map(usize::from)
+                    .filter(|i| *i < system.planets.len())
+                    .map_or([0.0; 3], |i| system.planet_state(i, t).position);
+                let at = [at[0] as f64, at[1] as f64, at[2] as f64];
+                (orbit::add(host, at), [0.0, 0.0, 0.0, 1.0])
+            }
         }
+    }
+
+    /// Where a ship stopping in the middle of a warp is left, at `t`: in the frame it left or the
+    /// one it goes to when near enough, else in open space; never inside a body.
+    pub fn stop_place(&self, warp: &Warp, t: f64) -> ShipPlace {
+        let (mut at, way) = self.warp_position(warp, t);
+        let index = self.system_of(warp.from);
+        let system = &self.systems[index];
+        let planets: Vec<V3> = (0..system.planets.len())
+            .map(|i| system.planet_state(i, t).position)
+            .collect();
+        let mut bodies = vec![([0.0; 3], system.star.radius * 2.0)];
+        bodies.extend(
+            planets
+                .iter()
+                .zip(&system.planets)
+                .map(|(p, planet)| (*p, planet.radius * 1.5)),
+        );
+        if index == SOL {
+            bodies.extend(
+                (0..MOONS.len()).map(|i| (self.moon_position(i, t), MOONS[i].radius * 1.5)),
+            );
+        }
+        for (center, room) in bodies {
+            let off = orbit::sub(at, center);
+            if orbit::length(off) < room {
+                at = orbit::add(center, orbit::scale(normalize(off, NORTH), room));
+            }
+        }
+        let look = look_rotation(way, NORTH);
+        let in_frame = |frame: Frame| {
+            let (origin, turn) = self.frame_at(frame, t);
+            let back = [-turn[0], -turn[1], -turn[2], turn[3]];
+            let local = rotate(back, orbit::sub(at, origin));
+            ShipPlace {
+                position: local.map(|v| v as f32),
+                rotation: turned(back, look).map(|v| v as f32),
+                frame,
+            }
+        };
+        let arrival = self.beacon(warp.to).map(|b| b.frame(warp.to));
+        for frame in [Some(warp.from), arrival].into_iter().flatten() {
+            if orbit::length(orbit::sub(at, self.frame_at(frame, t).0)) < STOP_NEAR {
+                return in_frame(frame);
+            }
+        }
+        let planet = planets
+            .iter()
+            .map(|p| orbit::length(orbit::sub(at, *p)))
+            .enumerate()
+            .filter(|(_, d)| *d < ALONG)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i);
+        let host = planet.map_or([0.0; 3], |i| planets[i]);
+        in_frame(Frame::Open {
+            system: index as u8,
+            planet: planet.map(|i| i as u8),
+            at: orbit::sub(at, host).map(|v| v.round() as i64),
+        })
     }
 
     /// Where a point of a frame is, around its system's star.
@@ -1071,6 +1163,48 @@ mod tests {
         let dt = 1.0e-4;
         let start = warp_fraction(dt, d) * d / (dt * warp_duration(d));
         assert!((20.0..600.0).contains(&start), "{start}");
+    }
+
+    #[test]
+    fn a_warp_stops_anywhere() {
+        let nav = Nav::new();
+        let t = 4.0e6;
+        let jupiter = nav.beacons.iter().position(|b| b.en == "Jupiter").unwrap() as u16;
+        let out = [0.0, 100.0, -2_000.0];
+        let d = nav.warp_distance(Frame::Station, out, jupiter, t);
+        let warp = Warp {
+            from: Frame::Station,
+            from_position: out,
+            to: jupiter,
+            start: t,
+            duration: warp_duration(d),
+        };
+        let mut open = 0;
+        for i in 0..=40 {
+            let now = t + warp.duration * i as f64 / 40.0;
+            let place = nav.stop_place(&warp, now);
+            assert!(place.is_sane(), "{place:?}");
+            // Where it was, turned the way it went.
+            let (at, way) = nav.warp_position(&warp, now);
+            let there = nav.world(place.frame, place.position, now);
+            assert!(orbit::length(orbit::sub(there, at)) < 2.0, "{i}");
+            let (_, turn) = nav.frame_at(place.frame, now);
+            let q = place.rotation.map(f64::from);
+            let ahead = rotate(turn, rotate(q, [0.0, 0.0, -1.0]));
+            assert!(orbit::dot(ahead, way) > 0.9999, "{i}");
+            if let Frame::Open { .. } = place.frame {
+                open += 1;
+                // From there, on to Proxima or back home.
+                assert_eq!(nav.system_of(place.frame), SOL);
+                assert_eq!(nav.route(place.frame, 0), vec![Leg::Warp(0)]);
+            }
+        }
+        assert!(open > 20, "{open}");
+        assert_eq!(nav.stop_place(&warp, t).frame, Frame::Station);
+        assert_eq!(
+            nav.stop_place(&warp, t + warp.duration).frame,
+            Frame::Beacon(jupiter)
+        );
     }
 
     #[test]

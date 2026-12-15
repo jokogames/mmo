@@ -88,6 +88,9 @@ The project will be renamed (probably "Big Rip").
   around Jupiter (assumed orbiting it, not encircling it) and leads to Proxima Centauri, whose
   bodies are drawn. Every planet of the solar system is drawn simply, with its rings, its main
   moons, and the main asteroid belts (main belt, Trojans, Kuiper belt).
+- 2026-12-15: The names of the bodies are shown in flight. Ultra-boost (speed: the ship flies
+  there) and the portal (a warp: the view fades, an effect, and one is there) must look nothing
+  alike. The pilot can stop whenever they want, in ultra-boost too (X).
 - The user writes in French; the game's texts are in French.
 
 ## Status
@@ -179,5 +182,11 @@ the portal (`Jump`, from within its ring); the boost gauge; collisions (`ship.rs
 drawn (`system.rs`: rings, moons, belts as points and rocks at their beacons, the portals, the
 stars of the neighbouring systems); the navigation list and the autopilot (`travel.rs`). Capture
 scenarios `warp`, `portal`, `saturn`, `proxima`, `proxima-end`, `return`, `panel`.
+
+Then (protocol 11, 2026-12-15): `Stop`, out of ultra-boost anywhere on the way, the ship left in
+open space (`Frame::Open`, a point going along with the nearest planet, or fixed by the star); the
+portal's passage (`travel::Passage`: white, a tunnel of light, white, the other side); the names
+(`names.rs`); the client's universe clock no longer lags after long frames (`space::keep_time`).
+Capture scenarios `tunnel`, `stop`, `stopped`.
 
 Next: NPCs; more systems; the project's name (probably "Big Rip").

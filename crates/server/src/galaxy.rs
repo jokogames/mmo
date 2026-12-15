@@ -72,6 +72,8 @@ struct Flight {
     speed: f32,
     /// Until when it is in ultra-boost: no move is taken before.
     arrives: f64,
+    /// Its last ultra-boost, to stop it on the way.
+    warp: Option<Warp>,
 }
 
 impl Flight {
@@ -83,6 +85,7 @@ impl Flight {
             boost: rules::Boost::default(),
             speed: 0.0,
             arrives: now,
+            warp: None,
         }
     }
 }
@@ -688,9 +691,29 @@ impl Galaxy {
         flight.since = end;
         flight.arrives = end;
         flight.speed = 0.0;
+        flight.warp = Some(warp);
         self.ships.get_mut(&id)?.place = arrival;
         self.dirty = true;
         Some(warp)
+    }
+
+    /// Out of ultra-boost on the way, asked by a ship's pilot: where it is left.
+    pub fn stop(&mut self, name: &str, id: u64) -> Option<ShipPlace> {
+        if self.pilots.get(&id).is_none_or(|p| p != name) {
+            return None;
+        }
+        let now = self.time();
+        let flight = self.flights.get_mut(&id)?;
+        if now >= flight.arrives {
+            return None;
+        }
+        let place = self.nav.stop_place(&flight.warp.take()?, now);
+        flight.from = place.position;
+        flight.since = now;
+        flight.arrives = now;
+        self.ships.get_mut(&id)?.place = place;
+        self.dirty = true;
+        Some(place)
     }
 
     /// Through a portal, asked by a ship's pilot: the ship must be in its ring. Where it comes out,
@@ -1248,6 +1271,24 @@ mod tests {
         assert_eq!(there.frame, Frame::Beacon(gate));
         assert!(!galaxy.ship_moved("Alpha", ship.id, there));
         assert!(galaxy.jump("Alpha", ship.id).is_none());
+        // Stopped on the way, by its pilot alone: in open space, flying from there.
+        let now = galaxy.time();
+        let flight = galaxy.flights.get_mut(&ship.id).unwrap();
+        flight.warp.as_mut().unwrap().start = now - warp.duration * 0.5;
+        flight.arrives = now + warp.duration * 0.5;
+        assert!(galaxy.stop("Beta", ship.id).is_none());
+        let stopped = galaxy.stop("Alpha", ship.id).unwrap();
+        assert!(matches!(stopped.frame, Frame::Open { .. }));
+        assert_eq!(galaxy.ships[&ship.id].place, stopped);
+        assert!(galaxy.stop("Alpha", ship.id).is_none());
+        let mut on = stopped;
+        on.position[2] += 5.0;
+        assert!(galaxy.ship_moved("Alpha", ship.id, on));
+        assert!(!galaxy.may_leave_controls("Alpha"));
+        // At speed again, on to the portal.
+        galaxy.flights.get_mut(&ship.id).unwrap().speed = rules::CRUISE_SPEED;
+        galaxy.warp("Alpha", ship.id, gate).unwrap();
+        there = galaxy.ships[&ship.id].place;
         // Arrived (the clock moved on): drawn on by the portal, fast, into the ring.
         let now = galaxy.time();
         let flight = galaxy.flights.get_mut(&ship.id).unwrap();

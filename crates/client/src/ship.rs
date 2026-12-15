@@ -39,9 +39,9 @@ use mmo_protocol::nav::{self, Anchor, Frame, Warp};
 use mmo_protocol::rules::{self, ASTEROID_CENTER, ASTEROID_RADIUS, ASTEROID_RELIEF};
 use mmo_protocol::{ClientMessage, MAX_SHIP_DISTANCE, MAX_SHIP_REACH, ServerMessage, ShipPlace};
 
-use crate::space::{Cosmos, Focus, WorldPos, dquat, dvec};
-use crate::system::{BeaconFrame, Frames};
-use crate::travel::{Autopilot, Phase};
+use crate::space::{Cosmos, Focus, Rails, WorldPos, dquat, dvec};
+use crate::system::{Frames, ShipFrame, SystemThing};
+use crate::travel::{Autopilot, Passage, Phase};
 use crate::voxel::Solid;
 
 use crate::net::Connection;
@@ -192,8 +192,8 @@ pub struct Helm {
     unload_after: f64,
     /// Its boost, as the server counts it.
     pub boost: rules::Boost,
-    /// When the ship last came out of a portal or a warp (game clock), for the flash.
-    pub flashed: f64,
+    /// Asked to stop where it is, out of ultra-boost too (as X does).
+    pub stop: bool,
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -335,6 +335,7 @@ fn news(
     mut ore: ResMut<Ore>,
     mut autopilot: ResMut<Autopilot>,
     mut cosmos: ResMut<Cosmos>,
+    mut passage: ResMut<Passage>,
     time: Res<Time>,
     stations: Query<Entity, With<Station>>,
     mut ships: Query<(Entity, &mut Ship, &mut Transform)>,
@@ -399,8 +400,13 @@ fn news(
                         .remove::<ChildOf>()
                         .insert(WorldPos::default());
                 }
-                if helm.ship == Some(entity) && autopilot.phase == Phase::Asked {
-                    autopilot.phase = Phase::Warping;
+                if helm.ship == Some(entity) {
+                    if autopilot.engaged() {
+                        autopilot.phase = Phase::Warping;
+                    } else {
+                        // Called off while the server was being asked.
+                        helm.stop = true;
+                    }
                 }
             }
             ServerMessage::ShipPlaced { ship, place } => {
@@ -408,22 +414,29 @@ fn news(
                     continue;
                 };
                 let mine = helm.ship == Some(entity);
-                if let Ok((_, mut s, mut at)) = ships.get_mut(entity) {
-                    s.frame = place.frame;
-                    s.warp = None;
-                    s.target = None;
-                    *at = transform_of(&place);
+                let Ok((_, mut s, mut at)) = ships.get_mut(entity) else {
+                    continue;
+                };
+                if mine && cosmos.nav.system_of(place.frame) != cosmos.nav.system_of(s.frame) {
+                    // Through the portal: there once the view is covered (below).
+                    passage.arrive(place, now);
+                    continue;
                 }
+                s.frame = place.frame;
+                s.warp = None;
+                s.target = None;
+                *at = transform_of(&place);
+                commands.entity(entity).remove::<WorldPos>();
                 if mine {
-                    // Out of the portal, at the speed it went in, on.
-                    let speed = helm.velocity.length();
-                    helm.velocity = transform_of(&place).rotation * Vec3::NEG_Z * speed;
+                    // Stopped on the way.
+                    helm.velocity = Vec3::ZERO;
                     helm.last_sent = None;
-                    helm.flashed = now;
-                    cosmos.shown = cosmos.nav.system_of(place.frame);
-                    if matches!(autopilot.phase, Phase::Jumping | Phase::Approach) {
-                        autopilot.leg_done(now);
-                    }
+                    helm.stop = false;
+                    autopilot.cancel();
+                    helm.said = Some((
+                        t("Out of ultra-boost", "Ultra-boost coupé").into(),
+                        now + 3.0,
+                    ));
                 }
             }
             ServerMessage::Piloted { ship, pilot } => {
@@ -490,6 +503,22 @@ fn news(
                 ));
             }
             _ => {}
+        }
+    }
+    // Out of the portal, at the speed it went in, on.
+    if let Some(place) = passage.emerge(now)
+        && let Some(entity) = helm.ship
+        && let Ok((_, mut s, mut at)) = ships.get_mut(entity)
+    {
+        s.frame = place.frame;
+        s.target = None;
+        *at = transform_of(&place);
+        let speed = helm.velocity.length();
+        helm.velocity = at.rotation * Vec3::NEG_Z * speed;
+        helm.last_sent = None;
+        cosmos.shown = cosmos.nav.system_of(place.frame);
+        if matches!(autopilot.phase, Phase::Jumping | Phase::Approach) {
+            autopilot.leg_done(now);
         }
     }
 }
@@ -656,13 +685,15 @@ fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
             Vec3::from_array(ASTEROID_CENTER),
             ASTEROID_RADIUS * (1.0 + ASTEROID_RELIEF),
         )),
-        Frame::Beacon(id) => {
+        Frame::Beacon(_) | Frame::Open { .. } => {
             let (origin, turn) = cosmos.nav.frame_at(frame, now);
             let back = dquat(turn).inverse();
             let local =
                 |at: [f64; 3]| back * (DVec3::from_array(at) - DVec3::from_array(origin)).as_vec3();
             let system = cosmos.system();
-            if let Some(beacon) = cosmos.nav.beacon(id) {
+            if let Frame::Beacon(id) = frame
+                && let Some(beacon) = cosmos.nav.beacon(id)
+            {
                 match beacon.anchor {
                     Anchor::Belt(belt) => spheres.extend(crate::system::belt_rocks(belt)),
                     Anchor::Portal(_) => ring = Some((nav::PORTAL_RADIUS, nav::PORTAL_TUBE)),
@@ -750,6 +781,7 @@ fn fly(
     connection: Option<Res<Connection>>,
     mut helm: ResMut<Helm>,
     mut autopilot: ResMut<Autopilot>,
+    mut passage: ResMut<Passage>,
     mut ships: Query<(&Ship, &mut Transform, Option<&ChildOf>), With<Helmed>>,
     others: Query<OtherShip, Without<Helmed>>,
     (insides, solids, stations): (
@@ -780,9 +812,35 @@ fn fly(
     let now = time.elapsed_secs_f64();
     let universe = session.universe_time(&time);
     helm.mining = false;
-    // In ultra-boost the warp flies it.
+    let send = |message| {
+        if let Some(connection) = &connection {
+            connection.send(message);
+        }
+    };
+    // X stops whatever the ship is doing.
+    let stop = std::mem::take(&mut helm.stop) || keys.just_pressed(KeyCode::KeyX);
+    // In ultra-boost the warp flies it, until it is there or stopped.
     if ship.warp.is_some() {
         helm.velocity = Vec3::ZERO;
+        if stop {
+            send(ClientMessage::Stop { ship: ship.id });
+        }
+        return;
+    }
+    // Through the portal: straight on, then held while in between.
+    if passage.holds(now) {
+        if stop {
+            autopilot.cancel();
+        }
+        if !passage.in_tunnel(now) {
+            at.translation += helm.velocity * dt;
+            if nav::in_portal(at.translation.to_array()) && passage.ask(now) {
+                // Where it is first, for the server to know it in the ring.
+                helm.since_report = REPORT_EVERY;
+                report(&mut helm, &connection, ship.id, &at, ship.frame, dt);
+                send(ClientMessage::Jump { ship: ship.id });
+            }
+        }
         return;
     }
     if let Some(put) = helm.teleport.take() {
@@ -790,11 +848,6 @@ fn fly(
         helm.velocity = Vec3::ZERO;
     }
     let frame = ship.frame;
-    let send = |message| {
-        if let Some(connection) = &connection {
-            connection.send(message);
-        }
-    };
 
     // Launching: the ship flies itself out of the hangar, its nose turning to the mouth.
     if let Some(&next) = helm.launch.first() {
@@ -856,14 +909,12 @@ fn fly(
     // The autopilot flies instead, until it is done or the pilot takes over.
     let mut rotation = at.rotation;
     if autopilot.engaged() {
-        if input.0.is_none() && (wish != Vec3::ZERO || keys.just_pressed(KeyCode::KeyX)) {
-            if autopilot.phase != Phase::Asked && autopilot.phase != Phase::Jumping {
-                autopilot.cancel();
-                helm.said = Some((
-                    t("Autopilot off", "Pilote automatique coupé").into(),
-                    now + 2.5,
-                ));
-            }
+        if stop || (input.0.is_none() && wish != Vec3::ZERO) {
+            autopilot.cancel();
+            helm.said = Some((
+                t("Autopilot off", "Pilote automatique coupé").into(),
+                now + 2.5,
+            ));
         } else if let Some((w, r, f)) = autopilot.steer(
             &cosmos,
             frame,
@@ -880,6 +931,12 @@ fn fly(
             rotation = r;
             full = f;
         }
+        if autopilot.phase == Phase::Jumping {
+            passage.begin(now);
+        }
+    } else if pulled && wish.z < 0.0 && nav::in_portal(at.translation.to_array()) {
+        // Flown into the ring by hand.
+        passage.begin(now);
     }
     let rotation = (rotation
         * Quat::from_rotation_y(turn.y * dt)
@@ -1082,7 +1139,6 @@ fn warp_along(
             if helm.ship == Some(entity) {
                 helm.velocity = Vec3::ZERO;
                 helm.last_sent = None;
-                helm.flashed = now;
                 if autopilot.phase == Phase::Warping {
                     autopilot.leg_done(now);
                 }
@@ -1102,17 +1158,19 @@ fn warp_along(
 }
 
 /// Every ship hangs from its frame's entity: the station's, or its beacon's when that beacon is in
-/// the system drawn; a ship elsewhere is out of sight. The view's floating origin follows the
+/// the system drawn, or a point of open space's, there as long as a ship is; a ship elsewhere is out of sight. The view's floating origin follows the
 /// ship flown.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn place_in_frames(
     mut commands: Commands,
+    time: Res<Time>,
+    session: Res<Session>,
     cosmos: Res<Cosmos>,
-    frames: Res<Frames>,
+    mut frames: ResMut<Frames>,
     helm: Res<Helm>,
     mut focus: ResMut<Focus>,
     stations: Query<Entity, With<Station>>,
-    beacons: Query<(), With<BeaconFrame>>,
+    beacons: Query<(), With<ShipFrame>>,
     mut ships: Query<(
         Entity,
         &Ship,
@@ -1124,6 +1182,7 @@ fn place_in_frames(
     let Ok(station) = stations.single() else {
         return;
     };
+    let mut used: Vec<Frame> = Vec::new();
     for (entity, ship, parent, mut seen, helmed) in &mut ships {
         let mine = helm.ship == Some(entity);
         if mine != helmed {
@@ -1155,6 +1214,30 @@ fn place_in_frames(
                 .get(&id)
                 .copied()
                 .filter(|e| beacons.contains(*e)),
+            // (Once the system drawn is the one shown: the frames of the last one go with it.)
+            Frame::Open { .. }
+                if cosmos.nav.system_of(ship.frame) == cosmos.shown
+                    && frames.drawn == Some(cosmos.shown) =>
+            {
+                used.push(ship.frame);
+                let entity = *frames.open.entry(ship.frame).or_insert_with(|| {
+                    let universe = session.universe_time(&time);
+                    let (at, turn) = cosmos.nav.frame_at(ship.frame, universe);
+                    commands
+                        .spawn((
+                            InGame,
+                            SystemThing,
+                            ShipFrame,
+                            Rails::Frame(ship.frame),
+                            WorldPos(dvec(at)),
+                            Transform::from_rotation(dquat(turn)),
+                            Visibility::default(),
+                        ))
+                        .id()
+                });
+                Some(entity)
+            }
+            Frame::Open { .. } => None,
         };
         seen.set_if_neq(if wanted.is_some() {
             Visibility::Inherited
@@ -1169,6 +1252,13 @@ fn place_in_frames(
             focus.0 = Some(wanted);
         }
     }
+    frames.open.retain(|frame, entity| {
+        let kept = used.contains(frame);
+        if !kept {
+            commands.entity(*entity).despawn();
+        }
+        kept
+    });
     if helm.ship.is_none() {
         focus.0 = Some(station);
     }
@@ -1278,8 +1368,8 @@ fn spawn_hud(mut commands: Commands) {
             (
                 Text::new(
                     t(
-                        "WASD thrust   ·   Space up   ·   C down   ·   mouse heading and pitch   ·   Q / E roll   ·   Shift boost   ·   left button mining laser   ·   Tab navigation   ·   F leave the helm",
-                        "ZQSD poussée   ·   Espace monter   ·   C descendre   ·   souris cap et tangage   ·   A / E roulis   ·   Maj boost   ·   clic gauche laser minier   ·   Tab navigation   ·   F quitter les commandes",
+                        "WASD thrust   ·   Space up   ·   C down   ·   mouse heading and pitch   ·   Q / E roll   ·   Shift boost   ·   X stop   ·   left button mining laser   ·   Tab navigation   ·   F leave the helm",
+                        "ZQSD poussée   ·   Espace monter   ·   C descendre   ·   souris cap et tangage   ·   A / E roulis   ·   Maj boost   ·   X arrêt   ·   clic gauche laser minier   ·   Tab navigation   ·   F quitter les commandes",
                     )
                 ),
                 style(12.0),
@@ -1308,6 +1398,7 @@ fn show_hud(
     helm: Res<Helm>,
     cosmos: Res<Cosmos>,
     autopilot: Res<Autopilot>,
+    passage: Res<Passage>,
     compas: Option<Res<crate::compas::Compas>>,
     players: Query<&Transform, With<Player>>,
     ships: Query<(&Ship, &Transform), Without<Player>>,
@@ -1343,18 +1434,26 @@ fn show_hud(
             Some(v) => crate::space::speed_text(v),
             None => format!("{speed:.0} m/s"),
         };
-        let state = if let Some(w) = ship.warp {
+        let state = if passage.holds(now) {
+            t("Through the portal…", "Passage du portail…").to_string()
+        } else if let Some(w) = ship.warp {
             let to = cosmos.nav.beacon(w.to).map_or("", |b| b.name(french));
             format!(
-                "{} {to} · {:.0} s",
+                "{} {to} · {:.0} s · {}",
                 t("Ultra-boost to", "Ultra-boost vers"),
-                (w.start + w.duration - universe).max(0.0)
+                (w.start + w.duration - universe).max(0.0),
+                t("X: stop", "X : arrêt")
             )
         } else if autopilot.engaged() {
-            autopilot.status(&cosmos)
+            format!(
+                "{} · {}",
+                autopilot.status(&cosmos),
+                t("X: stop", "X : arrêt")
+            )
         } else if ship.frame != Frame::Station {
             let at = match ship.frame {
                 Frame::Beacon(id) => cosmos.nav.beacon(id).map_or("", |b| b.name(french)),
+                Frame::Open { .. } => t("Open space", "Espace profond"),
                 Frame::Station => "",
             };
             format!("{at}  ·  {}", t("Tab: navigation", "Tab : navigation"))

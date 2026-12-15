@@ -27,6 +27,7 @@ impl Plugin for SpacePlugin {
         app.init_resource::<Origin>()
             .init_resource::<Focus>()
             .init_resource::<Cosmos>()
+            .add_systems(First, keep_time.after(bevy::time::TimeSystems))
             .configure_sets(Update, (Step::Rails, Step::Physics, Step::Late).chain())
             .add_systems(
                 Update,
@@ -68,14 +69,15 @@ pub struct Gravity {
 }
 
 /// What puts a body where it is: a planet's orbit (by index in the system shown), a station's,
-/// a moon's (by index in [`mmo_protocol::nav::MOONS`]), or a beacon's frame (placed and turned).
+/// a moon's (by index in [`mmo_protocol::nav::MOONS`]), or a frame's: a beacon's, or a point of
+/// open space (placed and turned).
 #[derive(Component, Clone, Copy, Debug)]
 pub enum Rails {
     Planet(usize),
     /// Everlasting Encounter, near the Sun–Earth L2 point.
     Station,
     Moon(usize),
-    Beacon(u16),
+    Frame(mmo_protocol::nav::Frame),
 }
 
 /// The cosmos as navigation knows it, and the star system drawn now (the one the player is in).
@@ -123,6 +125,23 @@ pub fn state(position: DVec3, velocity: DVec3) -> State {
     }
 }
 
+/// The game's clock drops the time of long frames (the loading's, a hidden window's): the session
+/// is said to have started that much earlier, so that the universe clock stays the server's.
+fn keep_time(
+    real: Res<Time<Real>>,
+    game: Res<Time<Virtual>>,
+    session: Option<ResMut<Session>>,
+    mut dropped: Local<f64>,
+) {
+    let now = real.elapsed_secs_f64() - game.elapsed_secs_f64();
+    if let Some(mut session) = session
+        && now != *dropped
+    {
+        session.started -= now - *dropped;
+    }
+    *dropped = now;
+}
+
 impl Session {
     /// The universe clock now: the server's reading at the welcome, plus the time since.
     pub fn universe_time(&self, time: &Time) -> f64 {
@@ -156,10 +175,8 @@ fn ride_rails(
                 (state.position, state.velocity)
             }
             Rails::Moon(index) => (cosmos.nav.moon_position(index, now), [0.0; 3]),
-            Rails::Beacon(id) => {
-                let (at, turn) = cosmos
-                    .nav
-                    .frame_at(mmo_protocol::nav::Frame::Beacon(id), now);
+            Rails::Frame(frame) => {
+                let (at, turn) = cosmos.nav.frame_at(frame, now);
                 if let Some(mut transform) = transform {
                     transform.rotation = dquat(turn);
                 }
@@ -270,7 +287,7 @@ fn thousands(n: u64) -> String {
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
+            out.push(if crate::lang::french() { ' ' } else { ',' });
         }
         out.push(c);
     }
@@ -284,7 +301,10 @@ mod tests {
     #[test]
     fn units_read_well() {
         assert_eq!(distance_text(420.0), "420 m");
-        assert_eq!(distance_text(6_371_000.0), "6,371 km");
+        assert!(matches!(
+            distance_text(6_371_000.0).as_str(),
+            "6,371 km" | "6 371 km"
+        ));
         assert!(matches!(
             distance_text(1.495_978_707e11).as_str(),
             "1.00 AU" | "1.00 UA"

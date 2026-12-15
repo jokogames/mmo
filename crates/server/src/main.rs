@@ -392,6 +392,14 @@ async fn aboard(
                     None => {}
                 }
             }
+            Ok(ClientMessage::Stop { ship }) => {
+                let left = galaxy.lock().await.stop(name, ship);
+                if let Some(place) = left {
+                    println!("{address}: {name}: ship {ship} stops on the way");
+                    news.send((EVERYONE, ServerMessage::ShipPlaced { ship, place }))
+                        .ok();
+                }
+            }
             Ok(ClientMessage::Jump { ship }) => {
                 let out = galaxy.lock().await.jump(name, ship);
                 if let Some(place) = out {

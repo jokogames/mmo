@@ -51,12 +51,13 @@ struct Pilot<'w> {
     travel: Option<ResMut<'w, crate::travel::Autopilot>>,
     cosmos: Res<'w, crate::space::Cosmos>,
     panel: ResMut<'w, crate::travel::NavPanel>,
+    passage: Res<'w, crate::travel::Passage>,
 }
 
 /// Where a travel scenario goes: the beacon, by its English name.
 fn destination(scenario: &str) -> &'static str {
     match scenario {
-        "warp" | "portal" => "Jupiter's portal",
+        "warp" | "portal" | "stop" | "stopped" => "Jupiter's portal",
         "saturn" => "Saturn",
         _ => "Proxima Centauri",
     }
@@ -78,9 +79,10 @@ fn after(scenario: &CaptureScenario) -> f64 {
     match scenario.name.as_deref() {
         Some("board") => 30.0,
         Some("launch" | "mine") => 120.0,
-        Some("warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "return" | "panel") => {
-            600.0
-        }
+        Some(
+            "warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "return" | "panel"
+            | "tunnel" | "stop" | "stopped",
+        ) => 600.0,
         Some("arrival") => 1.6,
         _ => 14.0,
     }
@@ -290,7 +292,7 @@ fn scenario(
         (
             Some(
                 "launch" | "mine" | "warp" | "portal" | "saturn" | "proxima" | "proxima-end"
-                | "return" | "panel",
+                | "return" | "panel" | "tunnel" | "stop" | "stopped",
             ),
             0,
         ) if elapsed > 1.0 => {
@@ -316,7 +318,7 @@ fn scenario(
         (
             Some(
                 "launch" | "mine" | "warp" | "portal" | "saturn" | "proxima" | "proxima-end"
-                | "return" | "panel",
+                | "return" | "panel" | "tunnel" | "stop" | "stopped",
             ),
             1,
         ) => {
@@ -352,7 +354,7 @@ fn scenario(
         (
             Some(
                 name @ ("warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "return"
-                | "panel"),
+                | "panel" | "tunnel" | "stop" | "stopped"),
             ),
             2,
         ) => {
@@ -396,7 +398,7 @@ fn scenario(
         (
             Some(
                 name @ ("warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "return"
-                | "panel"),
+                | "panel" | "tunnel" | "stop" | "stopped"),
             ),
             3,
         ) => {
@@ -415,10 +417,26 @@ fn scenario(
                 "warp" => warping && t > 25.0,
                 // Out of the warp, the ring ahead.
                 "portal" => !travel.engaged() && t > 5.0,
+                // Between the two portals.
+                "tunnel" => pilot.passage.in_tunnel(time.elapsed_secs_f64() - 1.2),
+                // Stopped in the middle of the way.
+                "stop" | "stopped" => flown.is_some_and(|(s, _, _)| {
+                    matches!(s.frame, mmo_protocol::nav::Frame::Open { .. })
+                }),
                 // Out of the portal, at Proxima.
                 "proxima" => shown == mmo_protocol::nav::PROXIMA && !warping,
                 _ => !travel.engaged() && t > 5.0,
             };
+            let universe = session.universe_time(&time);
+            if name.starts_with("stop")
+                && flown.is_some_and(|(s, _, _)| {
+                    s.warp
+                        .is_some_and(|w| universe > w.start + w.duration * 0.5)
+                })
+                && let Some(helm) = pilot.helm.as_mut()
+            {
+                helm.stop = true;
+            }
             if done
                 && name == "return"
                 && shown == mmo_protocol::nav::PROXIMA
@@ -439,10 +457,43 @@ fn scenario(
                 wanted.step = 9;
             }
         }
-        (Some("warp"), 4) => wanted.step = 9,
-        (Some("portal" | "saturn" | "proxima" | "proxima-end" | "return" | "panel"), 4)
-            if elapsed - *started > 3.0 =>
-        {
+        (Some("warp" | "tunnel"), 4) => wanted.step = 9,
+        (Some("stop"), 4) if elapsed - *started > 3.0 => {
+            // Then on again from there, to the end.
+            let flown = ships
+                .iter()
+                .find(|(s, _, _)| s.starter && s.owner == session.name);
+            let id = pilot
+                .cosmos
+                .nav
+                .beacons
+                .iter()
+                .position(|b| b.en == "Jupiter");
+            if let (Some(travel), Some((ship, _, at)), Some(id)) =
+                (pilot.travel.as_mut(), flown, id)
+            {
+                println!("travel: stopped at {:?}, on to Jupiter", ship.frame);
+                travel.engage(
+                    &pilot.cosmos,
+                    id as u16,
+                    ship.frame,
+                    at.translation,
+                    elapsed,
+                );
+                *started = elapsed;
+                wanted.step = 5;
+            }
+        }
+        (Some("stop"), 5) if elapsed - *started > 5.0 => {
+            if pilot.travel.as_ref().is_some_and(|t| !t.engaged()) {
+                println!("travel: at Jupiter after {:.1} s", elapsed - *started);
+                wanted.step = 9;
+            }
+        }
+        (
+            Some("portal" | "saturn" | "proxima" | "proxima-end" | "return" | "stopped" | "panel"),
+            4,
+        ) if elapsed - *started > 3.0 => {
             wanted.step = 9;
         }
         (Some(name @ ("launch" | "mine")), 2) => {

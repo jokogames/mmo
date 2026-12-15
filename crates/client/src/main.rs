@@ -12,6 +12,7 @@ mod journal;
 mod lang;
 mod loading;
 mod menu;
+mod names;
 mod net;
 mod others;
 mod player;
@@ -197,6 +198,7 @@ fn main() {
         ))
         .add_plugins(asteroid::AsteroidPlugin)
         .add_plugins(travel::TravelPlugin)
+        .add_plugins(names::NamesPlugin)
         .add_systems(OnExit(Screen::Playing), end_session);
     #[cfg(not(target_arch = "wasm32"))]
     if look_for_updates {

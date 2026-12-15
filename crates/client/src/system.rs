@@ -59,10 +59,9 @@ pub struct Star;
 #[allow(dead_code)]
 pub struct PlanetBody(pub Planet, pub usize);
 
-/// A beacon's frame (by the beacon's id): ships there are its children.
+/// A beacon's frame, or a point of open space's: ships there are its children.
 #[derive(Component)]
-#[allow(dead_code)]
-pub struct BeaconFrame(pub u16);
+pub struct ShipFrame;
 
 /// A portal's ring, turning on itself.
 #[derive(Component)]
@@ -75,11 +74,13 @@ struct FarStar(Vec3);
 #[derive(Component)]
 struct Starlight;
 
-/// The system drawn now, and the entity of each beacon frame in it.
+/// The system drawn now, the entity of each beacon frame in it, and those of the points of open
+/// space where ships are (see `ship::place_in_frames`).
 #[derive(Resource, Default)]
 pub struct Frames {
     pub drawn: Option<usize>,
     pub beacons: HashMap<u16, Entity>,
+    pub open: HashMap<nav::Frame, Entity>,
 }
 
 fn rgb(c: [f32; 3]) -> Color {
@@ -142,6 +143,7 @@ pub fn spawn_system(
     let mut frames = Frames {
         drawn: Some(shown),
         beacons: HashMap::new(),
+        open: HashMap::new(),
     };
 
     // The star: drawn far brighter than white, so the bloom gives it a corona.
@@ -331,8 +333,8 @@ pub fn spawn_system(
         let mut frame = commands.spawn((
             InGame,
             SystemThing,
-            BeaconFrame(id),
-            Rails::Beacon(id),
+            ShipFrame,
+            Rails::Frame(nav::Frame::Beacon(id)),
             WorldPos(dvec(at)),
             Transform::from_rotation(crate::space::dquat(turn)),
             Visibility::default(),

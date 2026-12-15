@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -74,6 +74,9 @@ pub enum ClientMessage {
     /// Through the portal the ship the player pilots is in: out of its twin
     /// ([`ServerMessage::ShipPlaced`]).
     Jump { ship: u64 },
+    /// Out of ultra-boost at once, wherever the ship the player pilots is on its way
+    /// ([`ServerMessage::ShipPlaced`]).
+    Stop { ship: u64 },
 }
 
 /// A voxel of Everlasting Encounter changed: where (in voxels of its insides' grid, a quarter of a
@@ -193,7 +196,7 @@ pub enum ServerMessage {
     /// A ship went into ultra-boost (sent to everyone, its pilot too): where it is at any time
     /// until it arrives follows from the warp.
     ShipWarped { ship: u64, warp: nav::Warp },
-    /// A ship was put somewhere by the server, out of a portal (sent to everyone, its pilot too).
+    /// A ship was put somewhere by the server, out of a portal or stopped in ultra-boost (sent to everyone, its pilot too).
     ShipPlaced { ship: u64, place: ShipPlace },
     /// Reserved for linking galaxies: the player leaves this server for another one, which knows
     /// them by `ticket`. Not sent yet (see docs/galaxies.md).
