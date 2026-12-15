@@ -99,7 +99,11 @@ struct FadingOut(f64);
 fn label(text: &str, size: f32, color: Color) -> impl Bundle {
     (
         Text::new(text),
-        TextFont::from_font_size(size),
+        TextFont::from_font_size(size).with_font_weight(FontWeight(if size > 30.0 {
+            800
+        } else {
+            500
+        })),
         TextColor(color),
         TextLayout::justify(Justify::Center),
     )
@@ -132,7 +136,10 @@ fn start(mut commands: Commands, time: Res<Time>, mut budget: ResMut<MeshBudget>
             GlobalZIndex(20),
         ))
         .with_children(|root| {
-            root.spawn(label("PROJECT MMO", 54.0, TEXT));
+            root.spawn((
+                label("PROJECT MMO", 58.0, TEXT),
+                bevy::text::LetterSpacing::Px(9.0),
+            ));
             root.spawn(label(
                 t(
                     "Docking at the Eternal Encounter",

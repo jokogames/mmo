@@ -97,9 +97,15 @@ The project will be renamed (probably "Big Rip").
   rooms and corridors (lounges, technical and scientific centres, cabins) that can all be visited.
   It is peopled with NPCs that do nothing for now, and the bots stroll in it, without aim for now.
   On reconnecting, one is where one was last.
-- 2026-12-15: No arrows on the ground: the player's own ship is what is well marked, always (a
-  marker on the screen while on foot, a beam of light over the ship). Bots have no "Bot-" in their
-  names: the "bot" tag beside it says it.
+- 2026-12-15: Bots have no "Bot-" in their names: the "bot" tag beside it says it.
+- 2026-12-15: The way back to one's ship is drawn on the ground, the quickest one, clear and good
+  looking, from anywhere in the station. (This replaces "no arrows on the ground", of the same
+  day.) It belongs to the journal: a click on a quest follows it, another stops, and all the
+  guidance with it.
+- 2026-12-15: E is "use, interact". Holding Alt frees the mouse. The navigation's button is as
+  prominent as the journal's.
+- 2026-12-15: The interface must look good, not like a test: no lines of raw text over the view,
+  but icons, gauges, panels and drawn keys. Distances are seen changing during ultra-boost.
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status
@@ -210,5 +216,14 @@ walls hide (`life::Sight`: neither drawn nor lit) in `station/life.rs`. Bots str
 (`mmo-bots`). A player comes back where they were, at the controls of the ship they flew if they
 were in flight (`PlayerRecord::helm`); the game remembers their name (`memory.rs`), by which the
 server knows them. `--name` gives one, for tests.
+
+Then (2026-12-15): the interface redrawn. `ui.rs` is what it is all made of (colours, glass panels,
+key caps, gauges, icons drawn by code; the font is Saira): use it for anything new. `hud.rs` has
+what is always there (name and place, what is followed, messages, the Navigation and Journal
+buttons, the journal, the card of the keys on H, the marker), `cockpit.rs` what a pilot reads and
+the prompt of E, `travel.rs` the list of places, open on foot too. `trail.rs` draws the green lane
+to the player's ship, from `Deck::guide`. The mouse turns the view after a click in the game, and
+is let go of while Alt is held or a panel is open (`player::Mouse`). `nav::warp_fraction` spreads
+the way over the whole ultra-boost. Capture scenario `places`.
 
 Next: what NPCs and strolling bots do; more systems; the project's name (probably "Big Rip").

@@ -978,10 +978,11 @@ pub fn warp_duration(distance: f64) -> f64 {
 }
 
 /// How far along a warp a ship is, from 0 to 1, a share `u` of its duration in: speeding up as an
-/// exponential from about cruising speed, slowing down the same way to the end.
+/// exponential, slowing down the same way to the end; gentle enough over the longest ways that the
+/// distances are seen changing all along, not only in the middle.
 pub fn warp_fraction(u: f64, distance: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);
-    let k = (distance.max(1.0e3) / 200.0).ln().max(1.0);
+    let k = (distance.max(1.0e3) / 200.0).ln().clamp(1.0, 11.0);
     let half = |v: f64| 0.5 * ((k * 2.0 * v).exp() - 1.0) / (k.exp() - 1.0);
     if u <= 0.5 {
         half(u)
@@ -1159,10 +1160,11 @@ mod tests {
             assert!(s >= last);
             last = s;
         }
-        // It starts at about a ship's cruising speed.
-        let dt = 1.0e-4;
-        let start = warp_fraction(dt, d) * d / (dt * warp_duration(d));
-        assert!((20.0..600.0).contains(&start), "{start}");
+        // A hundredth of the way is behind before a third of the time is.
+        assert!(warp_fraction(0.33, d) > 0.01);
+        // And it ends gently: the last second is a small part of the way to a planet's size.
+        let last = (1.0 - warp_fraction(1.0 - 1.0 / warp_duration(d), d)) * d;
+        assert!(last < 1.0e7, "{last}");
     }
 
     #[test]

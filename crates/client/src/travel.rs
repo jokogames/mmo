@@ -12,7 +12,6 @@
 use bevy::math::DVec3;
 use bevy::mesh::TorusMeshBuilder;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use mmo_protocol::nav::{self, Frame, Leg};
 use mmo_protocol::rules;
 use mmo_protocol::{ClientMessage, ShipPlace};
@@ -20,6 +19,7 @@ use mmo_protocol::{ClientMessage, ShipPlace};
 use crate::lang::{french, t};
 use crate::ship::{Helm, Helmed, Ship};
 use crate::space::{Cosmos, Origin, dquat, speed_text};
+use crate::ui::{self, ACCENT, BRIGHT, Icon, Icons, SOFT};
 use crate::{InGame, Screen, Session};
 
 pub struct TravelPlugin;
@@ -30,11 +30,11 @@ impl Plugin for TravelPlugin {
             .init_resource::<Passage>()
             .add_systems(
                 OnEnter(Screen::Playing),
-                (spawn_panel, spawn_streaks, spawn_tunnel),
+                (spawn_panel, spawn_flash, spawn_streaks, spawn_tunnel),
             )
             .add_systems(
                 Update,
-                (toggle_panel, pick, refresh_panel, fade)
+                (show_panel, pick, refresh_panel, fade)
                     .chain()
                     .run_if(in_state(Screen::Playing)),
             )
@@ -250,35 +250,28 @@ impl Autopilot {
         }
     }
 
-    /// What it says it does.
-    pub fn status(&self, cosmos: &Cosmos) -> String {
-        let to = |id: u16| cosmos.nav.beacon(id).map_or("", |b| b.name(french()));
-        let leg = match self.legs.first() {
-            Some(Leg::Warp(id)) | Some(Leg::Jump(id)) => to(*id),
-            None => "",
-        };
-        let doing = match self.phase {
-            Phase::Idle => return String::new(),
-            Phase::Leaving => t(
-                "Autopilot: clear of the station",
-                "Pilote auto : on s'éloigne de la station",
-            ),
-            Phase::Align => t("Autopilot: aligning to", "Pilote auto : alignement vers"),
-            Phase::Accelerate => t(
-                "Autopilot: gathering speed for",
-                "Pilote auto : prise de vitesse vers",
-            ),
-            Phase::Asked => t(
-                "Autopilot: ultra-boost to",
-                "Pilote auto : ultra-boost vers",
-            ),
-            Phase::Warping => t("Ultra-boost to", "Ultra-boost vers"),
-            Phase::Approach => t("Autopilot: into", "Pilote auto : entrée dans le"),
-            Phase::Jumping => t("Through", "Passage du"),
-        };
+    /// The place of the leg under way, while it flies the ship.
+    pub fn heading_to(&self) -> Option<u16> {
+        match self.legs.first().filter(|_| self.engaged())? {
+            Leg::Warp(id) | Leg::Jump(id) => Some(*id),
+        }
+    }
+
+    /// What it is doing, in a few words.
+    pub fn doing(&self) -> &'static str {
         match self.phase {
-            Phase::Leaving => doing.to_string(),
-            _ => format!("{doing} {leg}"),
+            Phase::Idle => "",
+            Phase::Leaving => t("LEAVING THE STATION", "SORTIE DE LA STATION"),
+            Phase::Align => t("AUTOPILOT: ALIGNING", "PILOTE AUTO : ALIGNEMENT"),
+            Phase::Accelerate | Phase::Asked => t(
+                "AUTOPILOT: GATHERING SPEED",
+                "PILOTE AUTO : PRISE DE VITESSE",
+            ),
+            Phase::Warping => "ULTRA-BOOST",
+            Phase::Approach | Phase::Jumping => t(
+                "AUTOPILOT: INTO THE PORTAL",
+                "PILOTE AUTO : VERS LE PORTAIL",
+            ),
         }
     }
 
@@ -403,42 +396,46 @@ struct RowText(u16);
 struct Engage;
 #[derive(Component)]
 struct Cancel;
+/// How far a place is, beside its name.
 #[derive(Component)]
-struct Notice;
+struct RowFar(u16);
+/// What the great button says: what it does, or what is missing for it to.
+#[derive(Component)]
+struct EngageText;
 #[derive(Component)]
 struct Flash;
 
-const ACCENT: Color = Color::srgb(0.36, 0.92, 1.0);
-const TEXT: Color = Color::srgb(0.88, 0.95, 1.0);
-const FAINT: Color = Color::srgb(0.55, 0.66, 0.76);
-
-fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>) {
-    let font = |size: f32| TextFont::from_font_size(size);
+fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>, icons: Res<Icons>) {
     let root = commands
         .spawn((
             InGame,
             PanelRoot,
             Visibility::Hidden,
+            // (So that a click on it is not one in the game.)
+            Interaction::default(),
+            GlobalZIndex(4),
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(14.0),
-                top: Val::Px(150.0),
+                right: Val::Px(16.0),
+                bottom: Val::Px(crate::hud::OVER_BUTTONS),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::all(Val::Px(8.0)),
-                row_gap: Val::Px(1.0),
-                border: UiRect::all(Val::Px(1.0)),
-                border_radius: BorderRadius::all(Val::Px(6.0)),
-                ..default()
+                row_gap: Val::Px(7.0),
+                ..ui::panel(UiRect::all(Val::Px(14.0)))
             },
-            BorderColor::all(ACCENT.with_alpha(0.6)),
-            BackgroundColor(Color::srgba(0.01, 0.04, 0.07, 0.94)),
+            ui::glass(ACCENT),
         ))
         .id();
     commands.entity(root).with_children(|panel| {
         panel.spawn((
-            Text::new(t("NAVIGATION   ·   Tab", "NAVIGATION   ·   Tab")),
-            font(13.0),
-            TextColor(ACCENT),
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(10.0),
+                ..default()
+            },
+            children![
+                ui::icon(&icons, Icon::Compass, 24.0, ACCENT),
+                ui::label("Navigation", 21.0, 700, BRIGHT),
+            ],
         ));
         // Two columns, for the whole list to hold on a 720-pixel-high screen: the places of the
         // solar system, then its moons and Proxima Centauri.
@@ -452,23 +449,20 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>) {
         };
         let columns = [
             vec![(
-                t("Solar system", "Système solaire"),
+                t("SOLAR SYSTEM", "SYSTÈME SOLAIRE"),
                 group(&|b| b.system == nav::SOL && !is_moon(b)),
             )],
             vec![
-                (t("Moons", "Satellites"), group(&|b| is_moon(b))),
+                ("SATELLITES", group(&|b| is_moon(b))),
                 (
-                    t(
-                        "Proxima Centauri (by the portal)",
-                        "Proxima du Centaure (par le portail)",
-                    ),
+                    t("PROXIMA, BY THE PORTAL", "PROXIMA, PAR LE PORTAIL"),
                     group(&|b| b.system != nav::SOL),
                 ),
             ],
         ];
         panel
             .spawn(Node {
-                column_gap: Val::Px(10.0),
+                column_gap: Val::Px(16.0),
                 ..default()
             })
             .with_children(|sides| {
@@ -476,37 +470,20 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>) {
                     sides
                         .spawn(Node {
                             flex_direction: FlexDirection::Column,
-                            width: Val::Px(250.0),
+                            width: Val::Px(268.0),
                             ..default()
                         })
                         .with_children(|side| {
                             for (title, rows) in groups {
                                 side.spawn((
-                                    Text::new(title),
-                                    font(11.0),
-                                    TextColor(FAINT),
+                                    ui::kicker(title, ACCENT),
                                     Node {
                                         margin: UiRect::vertical(Val::Px(4.0)),
                                         ..default()
                                     },
                                 ));
                                 for (id, name) in rows {
-                                    side.spawn((
-                                        Row(id),
-                                        Button,
-                                        Node {
-                                            padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
-                                            border_radius: BorderRadius::all(Val::Px(3.0)),
-                                            ..default()
-                                        },
-                                        BackgroundColor(Color::NONE),
-                                        children![(
-                                            RowText(id),
-                                            Text::new(name),
-                                            font(12.0),
-                                            TextColor(TEXT)
-                                        )],
-                                    ));
+                                    side.spawn(place_row(id, name));
                                 }
                             }
                         });
@@ -514,57 +491,76 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>) {
             });
         panel
             .spawn(Node {
-                margin: UiRect::top(Val::Px(6.0)),
-                column_gap: Val::Px(8.0),
+                margin: UiRect::top(Val::Px(3.0)),
+                column_gap: Val::Px(10.0),
                 ..default()
             })
             .with_children(|buttons| {
-                for (label, primary) in [
-                    (t("Autopilot (Enter)", "Pilote auto (Entrée)"), true),
-                    (t("Stop (X)", "Arrêter (X)"), false),
-                ] {
-                    let mut button = buttons.spawn((
-                        Button,
-                        Node {
-                            padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
-                            border: UiRect::all(Val::Px(1.0)),
-                            border_radius: BorderRadius::all(Val::Px(4.0)),
-                            ..default()
-                        },
-                        BorderColor::all(if primary { ACCENT } else { FAINT }),
-                        BackgroundColor(if primary {
-                            Color::srgba(0.05, 0.45, 0.6, 0.4)
-                        } else {
-                            Color::NONE
-                        }),
-                        children![(Text::new(label), font(13.0), TextColor(TEXT))],
-                    ));
-                    if primary {
-                        button.insert(Engage);
-                    } else {
-                        button.insert(Cancel);
-                    }
-                }
+                let shape = Node {
+                    height: Val::Px(40.0),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    column_gap: Val::Px(10.0),
+                    padding: UiRect::horizontal(Val::Px(15.0)),
+                    border: UiRect::all(Val::Px(1.0)),
+                    border_radius: ui::corners(11.0),
+                    ..default()
+                };
+                let go = Color::srgba(0.04, 0.34, 0.46, 0.85);
+                buttons.spawn((
+                    Engage,
+                    Button,
+                    Node {
+                        flex_grow: 1.0,
+                        ..shape.clone()
+                    },
+                    ui::Lights(go, Color::srgba(0.07, 0.52, 0.68, 0.95)),
+                    BackgroundColor(go),
+                    BorderColor::all(ACCENT),
+                    children![
+                        (EngageText, ui::label("", 15.0, 700, BRIGHT)),
+                        ui::key(t("Enter", "Entrée")),
+                    ],
+                ));
+                buttons.spawn((
+                    Cancel,
+                    Button,
+                    shape,
+                    ui::Lights(Color::NONE, Color::srgba(1.0, 1.0, 1.0, 0.1)),
+                    BackgroundColor(Color::NONE),
+                    BorderColor::all(SOFT.with_alpha(0.5)),
+                    children![
+                        ui::label(t("Stop", "Arrêter"), 15.0, 600, BRIGHT),
+                        ui::key("X"),
+                    ],
+                ));
             });
     });
-    // The notice (arrived, refused), and the white of the portals.
-    commands.spawn((
-        InGame,
+}
+
+/// A place of the list: its name, and how far it is.
+fn place_row(id: u16, name: &str) -> impl Bundle {
+    (
+        Row(id),
+        Button,
         Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            top: Val::Percent(30.0),
-            justify_content: JustifyContent::Center,
+            justify_content: JustifyContent::SpaceBetween,
+            padding: UiRect::axes(Val::Px(9.0), Val::Px(1.0)),
+            border: UiRect::left(Val::Px(3.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
             ..default()
         },
-        children![(
-            Notice,
-            Text::new(""),
-            font(22.0),
-            TextColor(ACCENT),
-            TextShadow::default()
-        )],
-    ));
+        BackgroundColor(Color::NONE),
+        BorderColor::all(Color::NONE),
+        children![
+            (RowText(id), ui::label(name, 13.0, 600, BRIGHT)),
+            (RowFar(id), ui::label("", 13.0, 400, SOFT)),
+        ],
+    )
+}
+
+/// The white of the portals, over everything.
+fn spawn_flash(mut commands: Commands) {
     commands.spawn((
         InGame,
         Flash,
@@ -580,32 +576,10 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>) {
     ));
 }
 
-/// Tab opens and closes the list at the helm (the mouse is given back while it is open).
-fn toggle_panel(
-    keys: Res<ButtonInput<KeyCode>>,
-    helm: Option<Res<Helm>>,
-    mut panel: ResMut<NavPanel>,
-    mut roots: Query<&mut Visibility, With<PanelRoot>>,
-    mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
-) {
-    let piloting = helm.is_some_and(|h| h.ship.is_some());
-    if !piloting {
-        panel.open = false;
-    } else if keys.just_pressed(KeyCode::Tab) {
-        panel.open = !panel.open;
-        if panel.open
-            && let Ok(mut cursor) = windows.single_mut()
-        {
-            cursor.grab_mode = CursorGrabMode::None;
-            cursor.visible = true;
-        }
-    }
+/// The list, shown while it is open (its button and its key are with the others, in `hud.rs`).
+fn show_panel(panel: Res<NavPanel>, mut roots: Query<&mut Visibility, With<PanelRoot>>) {
     for mut seen in &mut roots {
-        seen.set_if_neq(if panel.open {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
+        seen.set_if_neq(ui::shown(panel.open));
     }
 }
 
@@ -630,17 +604,29 @@ fn pick(
             panel.picked = Some(row.0);
         }
     }
-    let Some(mut helm) = helm.filter(|h| h.ship.is_some()) else {
-        return;
-    };
-    let Ok((ship, at)) = ships.single() else {
-        return;
-    };
     let go = engage.iter().any(|i| *i == Interaction::Pressed)
         || (panel.open && keys.just_pressed(KeyCode::Enter));
+    let (Some(mut helm), Ok((ship, at))) = (helm.filter(|h| h.ship.is_some()), ships.single())
+    else {
+        if go {
+            autopilot.notice = Some((
+                t(
+                    "Take your ship's controls first",
+                    "Prenez d'abord les commandes de votre vaisseau",
+                )
+                .into(),
+                now + 3.0,
+            ));
+        }
+        return;
+    };
     if go && ship.warp.is_none() && !passage.holds(now) {
         match panel.picked {
-            Some(to) => autopilot.engage(&cosmos, to, ship.frame, at.translation, now),
+            Some(to) => {
+                autopilot.engage(&cosmos, to, ship.frame, at.translation, now);
+                // Off: the view is the pilot's again.
+                panel.open = false;
+            }
             None => {
                 autopilot.notice = Some((
                     t(
@@ -666,65 +652,70 @@ fn refresh_panel(
     cosmos: Res<Cosmos>,
     origin: Res<Origin>,
     mut panel: ResMut<NavPanel>,
-    autopilot: Res<Autopilot>,
     ships: Query<&Ship, With<Helmed>>,
-    mut rows: Query<(&Row, &Interaction, &mut BackgroundColor)>,
-    mut texts: Query<(&RowText, &mut Text, &mut TextColor)>,
-    mut notices: Query<&mut Text, (With<Notice>, Without<RowText>)>,
+    mut rows: Query<(&Row, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
+    mut names: Query<(&RowText, &mut TextColor)>,
+    mut fars: Query<(&RowFar, &mut Text), Without<EngageText>>,
+    mut engages: Query<&mut Text, With<EngageText>>,
 ) {
-    let now = time.elapsed_secs_f64();
-    if let Ok(mut notice) = notices.single_mut() {
-        let line = match &autopilot.notice {
-            Some((said, until)) if now < *until => said.clone(),
-            _ => String::new(),
-        };
-        if notice.0 != line {
-            notice.0 = line;
-        }
+    if !panel.open {
+        panel.since_refresh = 1.0;
+        return;
     }
-    for (row, interaction, mut background) in &mut rows {
-        let wanted = if panel.picked == Some(row.0) {
-            ACCENT.with_alpha(0.28)
+    for (row, interaction, mut background, mut border) in &mut rows {
+        let picked = panel.picked == Some(row.0);
+        background.set_if_neq(BackgroundColor(if picked {
+            ACCENT.with_alpha(0.24)
         } else if *interaction == Interaction::Hovered {
-            Color::srgba(1.0, 1.0, 1.0, 0.07)
+            Color::srgba(1.0, 1.0, 1.0, 0.08)
         } else {
             Color::NONE
-        };
-        background.set_if_neq(BackgroundColor(wanted));
+        }));
+        border.set_if_neq(BorderColor::all(if picked { ACCENT } else { Color::NONE }));
+    }
+    let ship = ships.single().ok();
+    if let Ok(mut engage) = engages.single_mut() {
+        ui::set_text(
+            &mut engage,
+            match (ship, panel.picked) {
+                (_, None) => t("Pick a place", "Choisissez un lieu"),
+                (None, _) => t(
+                    "Take your ship's controls",
+                    "Prenez les commandes du vaisseau",
+                ),
+                _ => t("Autopilot", "Pilote automatique"),
+            },
+        );
     }
     panel.since_refresh += time.delta_secs();
-    if !panel.open || panel.since_refresh < 0.3 {
+    if panel.since_refresh < 0.1 {
         return;
     }
     panel.since_refresh = 0.0;
-    let Ok(ship) = ships.single() else {
-        return;
-    };
     let universe = session.universe_time(&time);
-    let here_system = cosmos.nav.system_of(ship.frame);
+    // On foot, one is aboard the station.
+    let frame = ship.map_or(Frame::Station, |s| s.frame);
+    let warping = ship.is_some_and(|s| s.warp.is_some());
+    let here_system = cosmos.shown;
+    let at_it = |id: u16| !warping && cosmos.nav.beacon(id).is_some_and(|b| b.frame(id) == frame);
+    for (row, mut color) in &mut names {
+        color.set_if_neq(TextColor(if at_it(row.0) { ui::GO } else { BRIGHT }));
+    }
     // Where the view is (in ultra-boost too).
     let here = origin.0;
-    for (row, mut text, mut color) in &mut texts {
+    for (row, mut text) in &mut fars {
         let Some(beacon) = cosmos.nav.beacon(row.0) else {
             continue;
         };
-        let at_it = ship.warp.is_none() && beacon.frame(row.0) == ship.frame;
-        let far = if at_it {
+        let far = if at_it(row.0) {
             t("here", "ici").to_string()
         } else if beacon.system == here_system {
             let there = DVec3::from_array(cosmos.nav.beacon_world(row.0, universe));
             crate::space::distance_text((there - here).length())
         } else {
-            format!("4.25 {}", t("ly", "al"))
+            t("4.25 ly", "4,25 al").to_string()
         };
-        let line = format!("{}   ·   {far}", beacon.name(french()));
-        if text.0 != line {
-            text.0 = line;
-        }
-        let wanted = if at_it { ACCENT } else { TEXT };
-        if color.0 != wanted {
-            color.0 = wanted;
-        }
+        ui::set_text(&mut text, far);
     }
 }
 

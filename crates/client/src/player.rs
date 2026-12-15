@@ -39,31 +39,32 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            OnEnter(Screen::Playing),
-            spawn_player.after(crate::station::spawn_station),
-        )
-        .add_systems(OnExit(Screen::Playing), release_cursor)
-        .add_systems(
-            Update,
-            (
-                grab_cursor,
-                look.run_if(not(crate::ship::piloting)),
-                walk.run_if(not(crate::compas::building).and_then(not(crate::ship::piloting))),
-                animate,
-                crate::avatar::animate,
-                report,
+        app.init_resource::<Mouse>()
+            .add_systems(
+                OnEnter(Screen::Playing),
+                spawn_player.after(crate::station::spawn_station),
             )
-                .chain()
-                .run_if(in_state(Screen::Playing).and_then(crate::loading::loaded)),
-        )
-        .add_systems(
-            PostUpdate,
-            follow_camera
-                .after(crate::space::place_around_origin)
-                .before(bevy::transform::TransformSystems::Propagate)
-                .run_if(in_state(Screen::Playing)),
-        );
+            .add_systems(OnExit(Screen::Playing), release_cursor)
+            .add_systems(
+                Update,
+                (
+                    grab_cursor,
+                    look.run_if(not(crate::ship::piloting)),
+                    walk.run_if(not(crate::compas::building).and_then(not(crate::ship::piloting))),
+                    animate,
+                    crate::avatar::animate,
+                    report,
+                )
+                    .chain()
+                    .run_if(in_state(Screen::Playing).and_then(crate::loading::loaded)),
+            )
+            .add_systems(
+                PostUpdate,
+                follow_camera
+                    .after(crate::space::place_around_origin)
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .run_if(in_state(Screen::Playing)),
+            );
     }
 }
 
@@ -143,28 +144,58 @@ fn spawn_player(
     commands.entity(station).add_child(player);
 }
 
-/// A click in the game takes the mouse for the view; Escape gives it back (to click the journal).
+/// Whether the game has the mouse to turn the view, as far as the player asked: a click in the
+/// game gives it, Escape takes it back. Meanwhile it is let go of while Alt is held or a panel is
+/// open, and taken again after.
+#[derive(Resource, Default)]
+pub struct Mouse {
+    taken: bool,
+}
+
 fn grab_cursor(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     interactions: Query<&Interaction>,
+    journal: Option<ResMut<crate::journal::Journal>>,
+    mut places: ResMut<crate::travel::NavPanel>,
+    mut mouse: ResMut<Mouse>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
-    let Ok((window, mut cursor)) = windows.single_mut() else {
+    let (Ok((window, mut cursor)), Some(mut journal)) = (windows.single_mut(), journal) else {
         return;
     };
+    let alt = keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]);
     let over_ui = interactions.iter().any(|i| *i != Interaction::None);
-    if buttons.just_pressed(MouseButton::Left) && !over_ui && window.focused {
-        cursor.grab_mode = CursorGrabMode::Locked;
-        cursor.visible = false;
+    let click = buttons.just_pressed(MouseButton::Left) && !over_ui && !alt && window.focused;
+    if click {
+        mouse.taken = true;
     }
-    if keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::KeyJ) || !window.focused {
-        cursor.grab_mode = CursorGrabMode::None;
-        cursor.visible = true;
+    if keys.just_pressed(KeyCode::Escape) || !window.focused {
+        mouse.taken = false;
+    }
+    // A click in the game, or Escape, also closes what is open over it.
+    if (click || keys.just_pressed(KeyCode::Escape)) && (journal.open || places.open) {
+        journal.open = false;
+        places.open = false;
+    }
+    let held = mouse.taken && !alt && !journal.open && !places.open;
+    let wanted = if held {
+        CursorGrabMode::Locked
+    } else {
+        CursorGrabMode::None
+    };
+    // (Asked again at each click: a browser lets go of the mouse by itself.)
+    if cursor.grab_mode != wanted || click {
+        cursor.grab_mode = wanted;
+        cursor.visible = !held;
     }
 }
 
-fn release_cursor(mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>) {
+fn release_cursor(
+    mut mouse: ResMut<Mouse>,
+    mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
+) {
+    mouse.taken = false;
     if let Ok(mut cursor) = windows.single_mut() {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;

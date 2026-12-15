@@ -2,8 +2,8 @@
 //!
 //! A ship starts as its piloting post, its core: in build mode, N sets one where the Compas
 //! aims, turned the way it looks. The ship grows from it as the Compas sets voxels against it,
-//! in the station's paints and a quarter of a metre each, like the station. On foot, F near a
-//! core takes the controls (one pilot at a time, the server decides), F again leaves them, the
+//! in the station's paints and a quarter of a metre each, like the station. On foot, E near a
+//! core takes the controls (one pilot at a time, the server decides), F leaves them, the
 //! player then standing on top of the ship, over the deck.
 //!
 //! At the controls the ship flies in the station's frame, its thrusters holding it against the
@@ -86,10 +86,7 @@ impl Plugin for ShipPlugin {
             .init_resource::<Autopilot>()
             .add_systems(
                 OnEnter(Screen::Playing),
-                (
-                    (start, spawn_beam).after(crate::station::spawn_station),
-                    spawn_hud,
-                ),
+                ((start, spawn_beam).after(crate::station::spawn_station),),
             )
             .add_systems(
                 Update,
@@ -103,7 +100,6 @@ impl Plugin for ShipPlugin {
                     place_in_frames,
                     lasers,
                     place_beam,
-                    show_hud,
                 )
                     .chain()
                     .after(crate::compas::apply_remote)
@@ -240,12 +236,12 @@ pub struct Helm {
     /// The ship flown, once the server said so.
     pub ship: Option<Entity>,
     /// The ship whose controls were asked for, waiting for the server's answer.
-    asked: Option<u64>,
-    velocity: Vec3,
+    pub asked: Option<u64>,
+    pub velocity: Vec3,
     since_report: f32,
     last_sent: Option<ShipPlace>,
     /// A line said to the player for a moment: what, and until when.
-    said: Option<(String, f64)>,
+    pub said: Option<(String, f64)>,
     /// The launch under way: the waypoints left.
     launch: Vec<Vec3>,
     /// The laser held on the asteroid now, and when mining was last told to the server.
@@ -263,9 +259,9 @@ pub struct Helm {
     pub stop: bool,
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl Helm {
-    /// The controls of a ship asked for (as F does).
+    /// The controls of a ship asked for (as E does).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn ask(&mut self, connection: &Connection, ship: u64) {
         self.asked = Some(ship);
         connection.send(ClientMessage::Pilot { ship: Some(ship) });
@@ -644,7 +640,7 @@ fn collides(at: &Transform, probes: &[Vec3], station: &Grid) -> bool {
         .any(|p| station.at_point(at.transform_point(*p)) != crate::voxel::AIR)
 }
 
-/// F on foot near a core: the controls asked for. F at the controls: they are left, the player
+/// E (or F) on foot near a core: the controls asked for. F at the controls: they are left, the player
 /// standing on the ship, if it is over the deck.
 #[allow(clippy::too_many_arguments)]
 fn take_or_leave(
@@ -661,7 +657,10 @@ fn take_or_leave(
     insides: Query<&VoxelBody, (With<Insides>, Without<Ship>)>,
 ) {
     let now = time.elapsed_secs_f64();
-    if !keys.just_pressed(KeyCode::KeyF) || compas.is_some_and(|c| c.active) {
+    // (E rolls the ship in flight: it only takes the controls, F takes and leaves them.)
+    let pressed = keys.just_pressed(KeyCode::KeyF)
+        || (helm.ship.is_none() && keys.just_pressed(KeyCode::KeyE));
+    if !pressed || compas.is_some_and(|c| c.active) {
         return;
     }
     let (Ok((mut player, mut body, mut seen)), Ok(insides)) =
@@ -730,14 +729,12 @@ fn take_or_leave(
         }
         return;
     }
-    let near = ships
-        .iter()
-        .filter(|(_, s, _, _)| s.frame == Frame::Station && s.warp.is_none())
-        .filter(|(_, s, _, _)| !s.starter || s.owner == session.name)
-        .map(|(_, s, t, _)| (s, t.translation.distance(body.translation)))
-        .filter(|(_, d)| *d < REACH)
-        .min_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some((ship, _)) = near {
+    let near = in_reach(
+        ships.iter().map(|(_, s, t, _)| (s, t.translation)),
+        body.translation,
+        &session.name,
+    );
+    if let Some(ship) = near {
         helm.asked = Some(ship.id);
         send(ClientMessage::Pilot {
             ship: Some(ship.id),
@@ -1060,7 +1057,10 @@ fn fly(
     helm.velocity = velocity;
 
     // The laser, held on the asteroid within range; the hold, unloaded in the hangar.
-    let held = buttons.pressed(MouseButton::Left) || helm.fire;
+    let aimed = windows
+        .single()
+        .is_ok_and(|c| c.grab_mode == CursorGrabMode::Locked);
+    let held = (aimed && buttons.pressed(MouseButton::Left)) || helm.fire;
     let home = frame == Frame::Station;
     if home && held && rules::within_mining_range(position.to_array()) && ship.hold < rules::HOLD {
         helm.mining = true;
@@ -1411,198 +1411,20 @@ pub fn within_reach(cell: IVec3) -> bool {
     cell.abs().max_element() <= MAX_SHIP_REACH
 }
 
-#[derive(Component)]
-struct HelmHud;
-#[derive(Component)]
-struct HelmText;
-#[derive(Component)]
-struct Prompt;
-
-fn spawn_hud(mut commands: Commands) {
-    let style = |size: f32| {
-        (
-            TextFont::from_font_size(size),
-            TextColor(Color::srgb(0.95, 0.9, 0.8)),
-            TextShadow::default(),
-        )
-    };
-    commands.spawn((
-        InGame,
-        HelmHud,
-        Visibility::Hidden,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            top: Val::Px(96.0),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: Val::Px(6.0),
-            ..default()
-        },
-        children![
-            (HelmText, Text::new(""), style(18.0)),
-            (
-                Text::new(
-                    t(
-                        "WASD thrust   ·   Space up   ·   C down   ·   mouse heading and pitch   ·   Q / E roll   ·   Shift boost   ·   X stop   ·   left button mining laser   ·   Tab navigation   ·   F leave the helm",
-                        "ZQSD poussée   ·   Espace monter   ·   C descendre   ·   souris cap et tangage   ·   A / E roulis   ·   Maj boost   ·   X arrêt   ·   clic gauche laser minier   ·   Tab navigation   ·   F quitter les commandes",
-                    )
-                ),
-                style(12.0),
-            ),
-        ],
-    ));
-    commands.spawn((
-        InGame,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            bottom: Val::Percent(22.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        children![(Prompt, Text::new(""), style(16.0))],
-    ));
-}
-
-/// At the controls: the ship's name and speed. On foot near a core: what F does. And what was
-/// said to the player, for a moment.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn show_hud(
-    time: Res<Time>,
-    session: Res<Session>,
-    helm: Res<Helm>,
-    cosmos: Res<Cosmos>,
-    autopilot: Res<Autopilot>,
-    passage: Res<Passage>,
-    compas: Option<Res<crate::compas::Compas>>,
-    players: Query<&Transform, With<Player>>,
-    ships: Query<(&Ship, &Transform), Without<Player>>,
-    mut hud: Query<&mut Visibility, With<HelmHud>>,
-    mut texts: ParamSet<(
-        Query<&mut Text, With<HelmText>>,
-        Query<&mut Text, With<Prompt>>,
-    )>,
-) {
-    let now = time.elapsed_secs_f64();
-    let flying = helm.ship.and_then(|e| ships.get(e).ok());
-    for mut seen in &mut hud {
-        seen.set_if_neq(if flying.is_some() {
-            Visibility::Inherited
-        } else {
-            Visibility::Hidden
-        });
-    }
-    if let Some((ship, at)) = flying
-        && let Ok(mut text) = texts.p0().single_mut()
-    {
-        let universe = session.universe_time(&time);
-        let french = crate::lang::french();
-        let speed = helm.velocity.length();
-        let rock = (at.translation - Vec3::from_array(ASTEROID_CENTER)).length()
-            - ASTEROID_RADIUS * (1.0 + ASTEROID_RELIEF);
-        let warp_speed = ship.warp.map(|w| {
-            let (a, _) = cosmos.nav.warp_position(&w, universe);
-            let (b, _) = cosmos.nav.warp_position(&w, universe + 0.1);
-            (DVec3::from_array(b) - DVec3::from_array(a)).length() * 10.0
-        });
-        let speed_text = match warp_speed {
-            Some(v) => crate::space::speed_text(v),
-            None => format!("{speed:.0} m/s"),
-        };
-        let state = if passage.holds(now) {
-            t("Through the portal…", "Passage du portail…").to_string()
-        } else if let Some(w) = ship.warp {
-            let to = cosmos.nav.beacon(w.to).map_or("", |b| b.name(french));
-            format!(
-                "{} {to} · {:.0} s · {}",
-                t("Ultra-boost to", "Ultra-boost vers"),
-                (w.start + w.duration - universe).max(0.0),
-                t("X: stop", "X : arrêt")
-            )
-        } else if autopilot.engaged() {
-            format!(
-                "{} · {}",
-                autopilot.status(&cosmos),
-                t("X: stop", "X : arrêt")
-            )
-        } else if ship.frame != Frame::Station {
-            let at = match ship.frame {
-                Frame::Beacon(id) => cosmos.nav.beacon(id).map_or("", |b| b.name(french)),
-                Frame::Open { .. } => t("Open space", "Espace profond"),
-                Frame::Station => "",
-            };
-            format!("{at}  ·  {}", t("Tab: navigation", "Tab : navigation"))
-        } else if !helm.launch.is_empty() {
-            t("Leaving the hangar…", "Sortie du hangar…").to_string()
-        } else if ship.hold >= rules::HOLD {
-            t(
-                "Hold full: back to the hangar",
-                "Soute pleine : retour au hangar",
-            )
-            .to_string()
-        } else if helm.mining {
-            t("Mining…", "Minage…").to_string()
-        } else if rules::within_mining_range(at.translation.to_array()) {
-            t("Left button: mining laser", "Clic gauche : laser minier").to_string()
-        } else {
-            format!(
-                "{} {:.1} km",
-                t("Asteroid", "Astéroïde"),
-                rock.max(0.0) / 1000.0
-            )
-        };
-        let gauge = (helm.boost.share() * 8.0).round() as usize;
-        let line = format!(
-            "{}  ·  {speed_text}  ·  Boost {}{}  ·  {} {}/{}  ·  {state}",
-            ship.name,
-            "▮".repeat(gauge),
-            "▯".repeat(8 - gauge.min(8)),
-            t("Hold", "Soute"),
-            ship.hold,
-            rules::HOLD,
-        );
-        if text.0 != line {
-            text.0 = line;
-        }
-    }
-    let building = compas.is_some_and(|c| c.active);
-    let mut prompt = String::new();
-    if let Some((said, until)) = &helm.said
-        && now < *until
-    {
-        prompt.clone_from(said);
-    } else if flying.is_none()
-        && !building
-        && let Ok(body) = players.single()
-    {
-        let near = ships
-            .iter()
-            .filter(|(s, _)| !s.starter || s.owner == session.name)
-            .map(|(s, t)| (s, t.translation.distance(body.translation)))
-            .filter(|(_, d)| *d < REACH)
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((ship, _)) = near {
-            prompt = match &ship.pilot {
-                Some(pilot) => format!(
-                    "{}  ·  {} {pilot}",
-                    ship.name,
-                    t("at the helm:", "aux commandes :")
-                ),
-                None if helm.asked == Some(ship.id) => format!("{}  ·  …", ship.name),
-                None => format!(
-                    "F   {}  ·  {}",
-                    t("take the helm", "prendre les commandes"),
-                    ship.name
-                ),
-            };
-        }
-    }
-    if let Ok(mut text) = texts.p1().single_mut()
-        && text.0 != prompt
-    {
-        text.0 = prompt;
-    }
+/// The ship whose controls one standing there could take, or would see taken: the nearest within
+/// reach that is not someone else's own.
+pub fn in_reach<'a>(
+    ships: impl Iterator<Item = (&'a Ship, Vec3)>,
+    from: Vec3,
+    name: &str,
+) -> Option<&'a Ship> {
+    ships
+        .filter(|(s, _)| s.frame == Frame::Station && s.warp.is_none())
+        .filter(|(s, _)| !s.starter || s.owner == name)
+        .map(|(s, at)| (s, at.distance(from)))
+        .filter(|(_, d)| *d < REACH)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(s, _)| s)
 }
 
 #[cfg(test)]

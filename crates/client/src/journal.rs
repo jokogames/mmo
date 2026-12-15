@@ -2,6 +2,10 @@
 //! on its pad in the hangar; it is done when they stand beside it. The second is to mine the
 //! great asteroid and bring the ore back: done at the first hold unloaded in the hangar. Done
 //! quests are told to the server, which remembers them.
+//!
+//! One thing at a time is followed, a quest or simply the player's own ship: while it is, the way
+//! is drawn on the ground (`trail.rs`) and its marker is on the screen. A click on it in the
+//! journal follows it, another stops.
 
 use crate::lang::t;
 use bevy::prelude::*;
@@ -15,6 +19,8 @@ use mmo_protocol::rules;
 /// The quests' ids, as the server keeps them.
 pub const REACH_SHIP: &str = "reach-ship";
 pub const FIRST_ORE: &str = "first-ore";
+/// Not a quest, followed the same way: the way back to one's ship.
+pub const OWN_SHIP: &str = "own-ship";
 
 /// Within this many metres of a quest's place, it is reached.
 const REACH: f32 = 3.0;
@@ -46,10 +52,29 @@ pub struct Journal {
     pub added_at: Option<f64>,
     pub done_at: Option<(f64, &'static str)>,
     pub open: bool,
+    /// What is followed: a quest's id, or [`OWN_SHIP`].
+    pub followed: Option<&'static str>,
 }
 
 impl Journal {
-    /// The quest being followed: the first one not done.
+    /// A click on it: followed, or no longer. (What is done is not followed.)
+    pub fn toggle(&mut self, id: &'static str) {
+        if self.quests.iter().any(|q| q.id == id && q.done) {
+            return;
+        }
+        self.followed = if self.followed == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+    }
+
+    /// What is followed until something else is asked: the quest to do, else one's ship.
+    fn next(&self) -> &'static str {
+        self.active().map_or(OWN_SHIP, |q| q.id)
+    }
+
+    /// The quest to do: the first one not done.
     pub fn active(&self) -> Option<&Quest> {
         self.quests.iter().find(|q| !q.done)
     }
@@ -72,18 +97,18 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
     let done = |id: &str| session.welcome.quests_done.iter().any(|q| q == id);
     let reached = done(REACH_SHIP);
     let mined = done(FIRST_ORE) || session.welcome.ore > 0;
-    commands.insert_resource(Journal {
+    let mut journal = Journal {
         quests: vec![
             Quest {
                 id: REACH_SHIP,
                 title: t("Reach your ship", "Rejoindre votre vaisseau"),
                 description: t(
                     "Your shuttle is waiting for you on its pad, in the hangar of the Eternal \
-                     Encounter: follow the marker on the screen, to the beam of green light. Behind \
-                     you is the whole station to visit.",
+                     Encounter: follow the green lane on the ground. Behind you is the whole \
+                     station to visit.",
                     "Votre navette vous attend sur son pad, dans le hangar de l'Éternelle \
-                     Rencontre : suivez le repère à l'écran, jusqu'au faisceau de lumière verte. \
-                     Derrière vous, toute la station se visite.",
+                     Rencontre : suivez la voie verte au sol. Derrière vous, toute la station se \
+                     visite.",
                 ),
                 target: Some(own_boarding_spot(&session)),
                 reached_there: true,
@@ -93,14 +118,12 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
                 id: FIRST_ORE,
                 title: t("Mine the great asteroid", "Miner le gros astéroïde"),
                 description: t(
-                    "F at your ship takes the controls: it leaves the hangar by itself. Fly to the \
-                     great asteroid above the causeway, hold the left button within the laser's \
-                     range to fill your hold, then fly back into the hangar: the ore is unloaded \
-                     there.",
-                    "F près de votre navette pour prendre les commandes : elle sort seule du \
-                     hangar. Volez jusqu'au gros astéroïde au-dessus de la chaussée, maintenez le \
-                     clic gauche à portée du laser pour remplir la soute, puis revenez dans le \
-                     hangar : le minerai y est déchargé.",
+                    "Take your ship's controls: it leaves the hangar by itself. Fly to the great \
+                     asteroid, hold the left button within the laser's range to fill your hold, \
+                     then fly back into the hangar: the ore is unloaded there.",
+                    "Prenez les commandes de votre navette : elle sort seule du hangar. Volez \
+                     jusqu'au gros astéroïde, maintenez le clic gauche à portée du laser pour \
+                     remplir la soute, puis revenez dans le hangar : le minerai y est déchargé.",
                 ),
                 target: Some(Vec3::from_array(rules::ASTEROID_CENTER)),
                 reached_there: false,
@@ -110,7 +133,10 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
         added_at: (!reached).then(|| time.elapsed_secs_f64()),
         done_at: None,
         open: false,
-    });
+        followed: None,
+    };
+    journal.followed = Some(journal.next());
+    commands.insert_resource(journal);
 }
 
 /// A quest is done when its place is reached, or its ore brought back.
@@ -135,7 +161,7 @@ fn check_quests(
                 .is_some_and(|target| player.translation.with_y(0.0).distance(target) < REACH);
         if reached || (!quest.reached_there && brought) {
             quest.done = true;
-            finished = Some(quest.title);
+            finished = Some((quest.id, quest.title));
             if let Some(connection) = &connection {
                 connection.send(ClientMessage::QuestDone {
                     quest: quest.id.to_string(),
@@ -143,11 +169,48 @@ fn check_quests(
             }
         }
     }
-    if let Some(title) = finished {
+    if let Some((id, title)) = finished {
+        if journal.followed == Some(id) {
+            journal.followed = Some(journal.next());
+        }
         journal.done_at = Some((now, title));
         // The next one, if any, is new in the journal.
         if journal.active().is_some() {
             journal.added_at = Some(now);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_follows_and_another_stops() {
+        let quest = |id, done| Quest {
+            id,
+            title: "",
+            description: "",
+            target: None,
+            reached_there: false,
+            done,
+        };
+        let mut journal = Journal {
+            quests: vec![quest(REACH_SHIP, true), quest(FIRST_ORE, false)],
+            added_at: None,
+            done_at: None,
+            open: false,
+            followed: None,
+        };
+        assert_eq!(journal.next(), FIRST_ORE);
+        journal.toggle(FIRST_ORE);
+        assert_eq!(journal.followed, Some(FIRST_ORE));
+        journal.toggle(OWN_SHIP);
+        assert_eq!(journal.followed, Some(OWN_SHIP));
+        // What is done is not followed again.
+        journal.toggle(REACH_SHIP);
+        assert_eq!(journal.followed, Some(OWN_SHIP));
+        journal.toggle(OWN_SHIP);
+        assert_eq!(journal.followed, None);
     }
 }

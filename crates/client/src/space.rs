@@ -244,10 +244,42 @@ pub fn distance_text(metres: f64) -> String {
         let km = (metres / 1_000.0).round() as u64;
         format!("{} km", thousands(km))
     } else {
-        format!(
-            "{:.2} {}",
-            metres / mmo_protocol::orbit::AU,
-            crate::lang::t("AU", "UA")
+        let far = format!("{:.3}", metres / mmo_protocol::orbit::AU);
+        format!("{} {}", decimal(far), crate::lang::t("AU", "UA"))
+    }
+}
+
+/// The same to the kilometre, however far: what is still to go, seen running down.
+pub fn distance_live(metres: f64) -> String {
+    if metres < 10_000.0 {
+        distance_text(metres)
+    } else {
+        format!("{} km", thousands((metres / 1_000.0).round() as u64))
+    }
+}
+
+/// A number as it is written in the player's language.
+fn decimal(number: String) -> String {
+    if crate::lang::french() {
+        number.replace('.', ",")
+    } else {
+        number
+    }
+}
+
+/// A speed on a dial: the number, and its unit apart.
+pub fn speed_parts(metres_per_second: f64) -> (String, &'static str) {
+    let v = metres_per_second.abs();
+    if v < 1_000.0 {
+        (format!("{v:.0}"), "M/S")
+    } else if v < 1.0e5 {
+        (decimal(format!("{:.1}", v / 1_000.0)), "KM/S")
+    } else if v < 3.0e7 {
+        (thousands((v / 1_000.0) as u64), "KM/S")
+    } else {
+        (
+            decimal(format!("{:.1}", v / 299_792_458.0)),
+            crate::lang::t("TIMES LIGHT SPEED", "FOIS LA LUMIÈRE"),
         )
     }
 }
@@ -307,8 +339,13 @@ mod tests {
         ));
         assert!(matches!(
             distance_text(1.495_978_707e11).as_str(),
-            "1.00 AU" | "1.00 UA"
+            "1.000 AU" | "1,000 UA"
         ));
+        assert!(matches!(
+            distance_live(1.495_978_707e11).as_str(),
+            "149,597,871 km" | "149 597 871 km"
+        ));
+        assert_eq!(speed_parts(42.4), ("42".to_string(), "M/S"));
         assert_eq!(speed_text(7_660.0), "7.66 km/s");
         assert_eq!(speed_text(299_792_458.0), "1.00 c");
         assert_eq!(duration_text(5_544.0), "92 min");

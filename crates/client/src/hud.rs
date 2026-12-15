@@ -1,88 +1,140 @@
-//! What is drawn over the view: who and where the player is, the objective's message on arrival,
-//! a marker on where the quest leads, the journal (its button, its discreet notice when a quest is
-//! added, its panel), and the controls.
+//! What is drawn over the view, on foot as in flight: who and where the player is, what they
+//! follow and its marker, the messages that pass, the two great buttons (the journal, the
+//! navigation), the journal's panel and the card of the keys. (What a pilot reads is in
+//! `cockpit.rs`, the list of places in `travel.rs`.)
 
-use crate::lang::t;
+use std::collections::VecDeque;
+
 use bevy::prelude::*;
+use mmo_protocol::nav::Frame;
+use mmo_protocol::rules;
 
-use crate::journal::Journal;
+use crate::journal::{FIRST_ORE, Journal, OWN_SHIP, Quest, REACH_SHIP};
+use crate::lang::{french, t};
 use crate::player::Player;
+use crate::ship::{Helm, Helmed, Ship};
 use crate::sky::MainCamera;
-use crate::station::Station;
+use crate::space::{Cosmos, distance_text};
+use crate::station::{Deck, Station};
+use crate::trail::Trail;
+use crate::travel::{Autopilot, NavPanel};
+use crate::ui::{
+    self, ACCENT, BRIGHT, GO, Gauge, Icon, Icons, Lights, SOFT, WARM, floating, glass, icon, key,
+    kicker, label, panel, set_text, shown,
+};
 use crate::{InGame, Screen, Session};
-
-const ACCENT: Color = Color::srgb(0.3, 0.85, 1.0);
-const TEXT: Color = Color::srgb(0.9, 0.95, 1.0);
-const FAINT: Color = Color::srgb(0.55, 0.66, 0.78);
-const DONE: Color = Color::srgb(0.45, 0.95, 0.6);
-const SHADOW: Color = Color::srgba(0.0, 0.0, 0.0, 0.9);
-
-/// The objective's message: shown at once, then gone within a few seconds.
-const OBJECTIVE_HOLD: f64 = 2.5;
-const OBJECTIVE_FADE: f64 = 1.2;
-/// The journal's notice of a new quest.
-const NOTICE_HOLD: f64 = 3.0;
-const NOTICE_FADE: f64 = 1.5;
 
 pub struct HudPlugin;
 
 impl Plugin for HudPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(Screen::Playing), (spawn_hud, spawn_frame_rate))
-            .add_systems(Update, frame_rate.run_if(in_state(Screen::Playing)))
+        app.init_resource::<Toasts>()
+            .init_resource::<Help>()
+            .add_systems(
+                OnEnter(Screen::Playing),
+                (
+                    spawn_plate,
+                    spawn_toast,
+                    spawn_buttons,
+                    spawn_journal,
+                    spawn_marker,
+                ),
+            )
             .add_systems(
                 Update,
                 (
-                    objective_message,
-                    journal_notice,
-                    journal_button,
-                    journal_panel,
-                    quest_done_message,
+                    frame_rate,
+                    plate,
+                    news.run_if(crate::loading::loaded),
+                    toast,
+                    room_title.run_if(crate::loading::loaded),
+                    open_panels,
+                    fill_journal,
+                    click_cards,
+                    cards,
+                    follow_card,
+                    help_card,
                 )
+                    .chain()
                     .run_if(in_state(Screen::Playing)),
             )
             .add_systems(
                 PostUpdate,
-                waypoint
+                marker
                     .after(bevy::transform::TransformSystems::Propagate)
                     .run_if(in_state(Screen::Playing)),
             );
     }
 }
 
-#[derive(Component)]
-struct Objective;
-#[derive(Component)]
-struct Notice;
-#[derive(Component)]
-struct JournalButton;
-#[derive(Component)]
-struct JournalPanel;
-#[derive(Component)]
-struct JournalText;
-#[derive(Component)]
-struct DoneMessage;
-#[derive(Component)]
-struct Waypoint;
-#[derive(Component)]
-struct WaypointLabel;
+/// A place of the screen, off the flow of everything else.
+fn at(left: Val, right: Val, top: Val, bottom: Val) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        left,
+        right,
+        top,
+        bottom,
+        ..default()
+    }
+}
 
-/// The frame rate, top right, shown and hidden with F3.
+fn column(gap: f32) -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        row_gap: Val::Px(gap),
+        ..default()
+    }
+}
+
+fn row(gap: f32) -> Node {
+    Node {
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(gap),
+        ..default()
+    }
+}
+
+// ---- Who and where ----
+
+#[derive(Component)]
+struct PlateIcon;
+#[derive(Component)]
+struct PlatePlace;
+/// The frame rate, shown and hidden with F3.
 #[derive(Component)]
 struct FrameRate;
 
-fn spawn_frame_rate(mut commands: Commands) {
+fn spawn_plate(mut commands: Commands, session: Res<Session>, icons: Res<Icons>) {
+    commands
+        .spawn((
+            InGame,
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(11.0),
+                padding: UiRect::new(Val::Px(9.0), Val::Px(22.0), Val::Px(8.0), Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.0)),
+                border_radius: ui::corners(14.0),
+                ..at(Val::Px(16.0), Val::Auto, Val::Px(16.0), Val::Auto)
+            },
+            glass(ACCENT),
+        ))
+        .with_children(|plate| {
+            plate.spawn((PlateIcon, icon(&icons, Icon::Person, 30.0, ACCENT)));
+            plate.spawn((
+                column(0.0),
+                children![
+                    label(session.name.clone(), 18.0, 700, BRIGHT),
+                    (PlatePlace, label("", 13.0, 500, SOFT)),
+                ],
+            ));
+        });
     commands.spawn((
         InGame,
         FrameRate,
         Visibility::Hidden,
-        Node {
-            position_type: PositionType::Absolute,
-            right: Val::Px(18.0),
-            top: Val::Px(14.0),
-            ..default()
-        },
-        text("", 14.0, TEXT),
+        at(Val::Px(18.0), Val::Auto, Val::Px(84.0), Val::Auto),
+        floating("", 13.0, 500, SOFT),
     ));
 }
 
@@ -90,17 +142,14 @@ fn spawn_frame_rate(mut commands: Commands) {
 fn frame_rate(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut shown: Query<(&mut Visibility, &mut Text), With<FrameRate>>,
+    mut rates: Query<(&mut Visibility, &mut Text), With<FrameRate>>,
     mut window: Local<(f32, u32, f32)>,
 ) {
-    let Ok((mut visibility, mut text)) = shown.single_mut() else {
+    let Ok((mut seen, mut text)) = rates.single_mut() else {
         return;
     };
     if keys.just_pressed(KeyCode::F3) {
-        *visibility = match *visibility {
-            Visibility::Hidden => Visibility::Inherited,
-            _ => Visibility::Hidden,
-        };
+        *seen = shown(*seen == Visibility::Hidden);
     }
     let (elapsed, frames, slowest) = &mut *window;
     let dt = time.delta_secs();
@@ -119,400 +168,1160 @@ fn frame_rate(
     }
 }
 
-fn keys_hint() -> &'static str {
-    t(
-        "WASD (ZQSD) move   ·   Shift run   ·   Space jump   ·   click: the mouse turns the view, Esc gives it back   ·   wheel distance   ·   B build   ·   F fly (near a helm)   ·   J journal   ·   F3 frames/s",
-        "ZQSD (WASD) se déplacer   ·   Maj courir   ·   Espace sauter   ·   clic : la souris tourne la vue, Échap la rend   ·   molette distance   ·   B construire   ·   F piloter (près d’un poste)   ·   J journal   ·   F3 images/s",
-    )
+#[allow(clippy::too_many_arguments)]
+fn plate(
+    deck: Res<Deck>,
+    cosmos: Res<Cosmos>,
+    icons: Res<Icons>,
+    players: Query<&Transform, With<Player>>,
+    flown: Query<&Ship, With<Helmed>>,
+    mut places: Query<&mut Text, With<PlatePlace>>,
+    mut faces: Query<&mut ImageNode, With<PlateIcon>>,
+    mut piloting: Local<Option<bool>>,
+) {
+    let (Ok(mut place), Ok(mut face)) = (places.single_mut(), faces.single_mut()) else {
+        return;
+    };
+    let station = t("Eternal Encounter", "Éternelle Rencontre");
+    let ship = flown.single().ok();
+    match ship {
+        Some(ship) if ship.warp.is_some() => set_text(&mut place, "Ultra-boost"),
+        Some(ship) => set_text(
+            &mut place,
+            match ship.frame {
+                Frame::Station => station,
+                Frame::Beacon(id) => cosmos.nav.beacon(id).map_or("", |b| b.name(french())),
+                Frame::Open { .. } => t("Deep space", "Espace profond"),
+            },
+        ),
+        None => {
+            if let Ok(player) = players.single()
+                && let Some((room, _)) = crate::station::room_here(&deck, player.translation)
+            {
+                set_text(&mut place, room);
+            }
+        }
+    }
+    if *piloting != Some(ship.is_some()) || face.is_added() {
+        *piloting = Some(ship.is_some());
+        face.image = icons.get(if ship.is_some() {
+            Icon::Ship
+        } else {
+            Icon::Person
+        });
+    }
 }
 
-fn text(value: impl Into<String>, size: f32, color: Color) -> impl Bundle {
-    (
-        Text::new(value),
-        TextFont::from_font_size(size),
-        TextColor(color),
-        TextShadow {
-            offset: Vec2::splat(1.5),
-            color: SHADOW,
-        },
-    )
+// ---- Messages that pass ----
+
+/// Something said to the player for a moment, at the top of the screen.
+pub struct Toast {
+    pub icon: Icon,
+    pub kicker: &'static str,
+    pub title: String,
+    pub color: Color,
 }
 
-fn spawn_hud(mut commands: Commands, session: Res<Session>) {
-    // Top left: who and where.
+#[derive(Resource, Default)]
+pub struct Toasts {
+    waiting: VecDeque<Toast>,
+    since: Option<f64>,
+}
+
+impl Toasts {
+    pub fn say(&mut self, toast: Toast) {
+        self.waiting.push_back(toast);
+    }
+}
+
+const TOAST_IN: f64 = 0.25;
+const TOAST_HOLD: f64 = 2.9;
+const TOAST_OUT: f64 = 0.7;
+
+#[derive(Component)]
+struct ToastRoot;
+#[derive(Component)]
+struct ToastPanel;
+#[derive(Component)]
+struct ToastIcon;
+#[derive(Component)]
+struct ToastKicker;
+#[derive(Component)]
+struct ToastTitle;
+#[derive(Component)]
+struct RoomTitle;
+#[derive(Component)]
+struct RoomLine;
+
+/// All the width, its contents in the middle.
+fn across(top: Val, bottom: Val) -> Node {
+    Node {
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        ..at(Val::Px(0.0), Val::Px(0.0), top, bottom)
+    }
+}
+
+fn spawn_toast(mut commands: Commands, mut toasts: ResMut<Toasts>, icons: Res<Icons>) {
+    *toasts = Toasts::default();
     commands.spawn((
         InGame,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(18.0),
-            top: Val::Px(14.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(3.0),
-            ..default()
-        },
-        children![
-            text(session.name.clone(), 20.0, ACCENT),
-            text(
-                t(
-                    "Eternal Encounter  ·  Sun–Earth Lagrange point L2",
-                    "Éternelle Rencontre  ·  point de Lagrange L2 Soleil–Terre",
+        ToastRoot,
+        Pickable::IGNORE,
+        across(Val::Percent(19.0), Val::Auto),
+        children![(
+            ToastPanel,
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(14.0),
+                ..panel(UiRect::axes(Val::Px(22.0), Val::Px(11.0)))
+            },
+            BackgroundColor(Color::NONE),
+            BorderColor::all(Color::NONE),
+            children![
+                (ToastIcon, icon(&icons, Icon::Target, 30.0, Color::NONE)),
+                (
+                    column(1.0),
+                    children![
+                        (ToastKicker, kicker("", Color::NONE)),
+                        (ToastTitle, label("", 21.0, 600, Color::NONE)),
+                    ],
                 ),
-                14.0,
-                TEXT
-            ),
-            text(
-                match session.welcome.players {
-                    1 => t("You are the first on board", "Vous êtes le premier à bord").to_string(),
-                    n => format!(
-                        "{n} {}",
-                        t("people have come on board", "personnes sont passées à bord")
-                    ),
-                },
-                12.0,
-                FAINT
-            ),
-        ],
-    ));
-
-    // Middle: the objective, on arrival.
-    commands.spawn((
-        InGame,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            top: Val::Percent(30.0),
-            justify_content: JustifyContent::Center,
-            padding: UiRect::horizontal(Val::Px(16.0)),
-            ..default()
-        },
-        children![(
-            Objective,
-            text("", 30.0, TEXT.with_alpha(0.0)),
-            TextLayout::justify(Justify::Center),
+            ],
         )],
     ));
     commands.spawn((
         InGame,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            top: Val::Percent(38.0),
-            justify_content: JustifyContent::Center,
-            padding: UiRect::horizontal(Val::Px(16.0)),
-            ..default()
-        },
-        children![(
-            DoneMessage,
-            text("", 24.0, DONE.with_alpha(0.0)),
-            TextLayout::justify(Justify::Center),
-        )],
-    ));
-
-    // Bottom right: the journal's button, and its notice beside it.
-    commands.spawn((
-        InGame,
-        Node {
-            position_type: PositionType::Absolute,
-            right: Val::Px(16.0),
-            bottom: Val::Px(14.0),
-            column_gap: Val::Px(12.0),
-            align_items: AlignItems::Center,
-            ..default()
-        },
+        Pickable::IGNORE,
+        across(Val::Percent(11.0), Val::Auto),
         children![
-            (Notice, text("", 12.0, FAINT.with_alpha(0.0))),
             (
-                JournalButton,
-                Button,
+                RoomTitle,
+                floating("", 25.0, 500, Color::NONE),
+                bevy::text::LetterSpacing::Px(3.0),
+            ),
+            (
+                RoomLine,
                 Node {
-                    padding: UiRect::axes(Val::Px(14.0), Val::Px(7.0)),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(5.0)),
+                    width: Val::Px(0.0),
+                    height: Val::Px(2.0),
+                    margin: UiRect::top(Val::Px(5.0)),
                     ..default()
                 },
-                BorderColor::all(ACCENT.with_alpha(0.5)),
-                BackgroundColor(Color::srgba(0.07, 0.025, 0.035, 0.75)),
-                children![text("Journal  [J]", 14.0, TEXT)],
+                BackgroundColor(Color::NONE),
             ),
         ],
     ));
-
-    // The journal's panel, hidden until opened.
-    commands.spawn((
-        InGame,
-        JournalPanel,
-        Node {
-            position_type: PositionType::Absolute,
-            right: Val::Px(16.0),
-            bottom: Val::Px(56.0),
-            width: Val::Px(380.0),
-            // A phone held upright is narrower than the panel.
-            max_width: Val::Vw(90.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(8.0),
-            padding: UiRect::all(Val::Px(14.0)),
-            border: UiRect::all(Val::Px(1.0)),
-            border_radius: BorderRadius::all(Val::Px(6.0)),
-            ..default()
-        },
-        BorderColor::all(ACCENT.with_alpha(0.5)),
-        BackgroundColor(Color::srgba(0.07, 0.025, 0.035, 0.9)),
-        Visibility::Hidden,
-        GlobalZIndex(4),
-        children![
-            text(t("JOURNAL", "JOURNAL"), 13.0, FAINT),
-            (JournalText, text("", 14.0, TEXT)),
-        ],
-    ));
-
-    // Bottom left: the controls.
-    commands.spawn((
-        InGame,
-        Node {
-            position_type: PositionType::Absolute,
-            left: Val::Px(18.0),
-            bottom: Val::Px(14.0),
-            // On a narrow screen, short of the journal's button.
-            max_width: Val::Percent(62.0),
-            ..default()
-        },
-        children![text(keys_hint(), 12.0, FAINT)],
-    ));
-
-    // The quest's marker, placed on screen each frame.
-    commands.spawn((
-        InGame,
-        Waypoint,
-        Node {
-            position_type: PositionType::Absolute,
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            ..default()
-        },
-        Visibility::Hidden,
-        children![text("◆", 30.0, DONE), (WaypointLabel, text("", 16.0, DONE)),],
-    ));
 }
 
-/// Visible, then fading out: 1 until `hold`, down to 0 at `hold + fade`.
-fn fading(t: f64, hold: f64, fade: f64) -> f32 {
-    (1.0 - (t - hold) / fade).clamp(0.0, 1.0) as f32
-}
-
-/// "Rejoignez votre vaisseau sur le spatioport", at once, briefly: the player can move all along.
-fn objective_message(
-    time: Res<Time>,
+/// What happens that deserves a message.
+fn news(
     journal: Option<Res<Journal>>,
-    mut texts: Query<(&mut Text, &mut TextColor, &mut TextShadow), With<Objective>>,
+    mut autopilot: ResMut<Autopilot>,
+    mut toasts: ResMut<Toasts>,
+    mut told: Local<(Option<f64>, Option<f64>)>,
 ) {
-    let (Some(journal), Ok((mut text, mut color, mut shadow))) = (journal, texts.single_mut())
-    else {
-        return;
-    };
-    let Some(added) = journal.added_at else {
-        return;
-    };
-    let t = time.elapsed_secs_f64() - added;
-    let alpha = fading(t, OBJECTIVE_HOLD, OBJECTIVE_FADE);
-    if alpha > 0.0
-        && let Some(quest) = journal.active()
-        && text.0 != quest.title
+    if let Some(journal) = journal {
+        let done = journal.done_at.map(|(at, _)| at);
+        if done != told.1
+            && let Some((_, title)) = journal.done_at
+        {
+            toasts.say(Toast {
+                icon: Icon::Check,
+                kicker: t("QUEST DONE", "QUÊTE ACCOMPLIE"),
+                title: title.to_string(),
+                color: GO,
+            });
+        }
+        if journal.added_at != told.0
+            && journal.added_at.is_some()
+            && let Some(quest) = journal.active()
+        {
+            toasts.say(Toast {
+                icon: face_of(quest.id),
+                kicker: t("NEW QUEST", "NOUVELLE QUÊTE"),
+                title: quest.title.to_string(),
+                color: ACCENT,
+            });
+        }
+        *told = (journal.added_at, done);
+    }
+    if autopilot.notice.is_some()
+        && let Some((said, _)) = autopilot.notice.take()
     {
-        text.0 = quest.title.to_string();
+        toasts.say(Toast {
+            icon: Icon::Compass,
+            kicker: "NAVIGATION",
+            title: said,
+            color: ACCENT,
+        });
     }
-    color.0 = TEXT.with_alpha(alpha);
-    shadow.color = SHADOW.with_alpha(0.9 * alpha);
-}
-
-/// "Une quête a été ajoutée", small, beside the journal's button.
-fn journal_notice(
-    time: Res<Time>,
-    journal: Option<Res<Journal>>,
-    mut texts: Query<(&mut Text, &mut TextColor, &mut TextShadow), With<Notice>>,
-) {
-    let (Some(journal), Ok((mut text, mut color, mut shadow))) = (journal, texts.single_mut())
-    else {
-        return;
-    };
-    let Some(added) = journal.added_at else {
-        return;
-    };
-    let t = time.elapsed_secs_f64() - added;
-    let alpha = fading(t, NOTICE_HOLD, NOTICE_FADE);
-    if text.0.is_empty() {
-        text.0 = crate::lang::t("A quest was added", "Une quête a été ajoutée").to_string();
-    }
-    color.0 = ACCENT.with_alpha(alpha * 0.85);
-    shadow.color = SHADOW.with_alpha(0.9 * alpha);
 }
 
 #[allow(clippy::type_complexity)]
-fn journal_button(
-    keys: Res<ButtonInput<KeyCode>>,
-    journal: Option<ResMut<Journal>>,
-    mut buttons: Query<
-        (&Interaction, &mut BackgroundColor),
-        (With<JournalButton>, Changed<Interaction>),
-    >,
+fn toast(
+    time: Res<Time>,
+    icons: Res<Icons>,
+    mut toasts: ResMut<Toasts>,
+    mut panels: Query<(&mut BackgroundColor, &mut BorderColor, &mut UiTransform), With<ToastPanel>>,
+    mut faces: Query<&mut ImageNode, With<ToastIcon>>,
+    mut texts: Query<(&mut Text, &mut TextColor, Has<ToastTitle>), ToastWords>,
 ) {
-    let Some(mut journal) = journal else {
+    let now = time.elapsed_secs_f64();
+    let length = TOAST_IN + TOAST_HOLD + TOAST_OUT;
+    if toasts.since.is_some_and(|s| now - s > length) {
+        toasts.waiting.pop_front();
+        toasts.since = None;
+    }
+    if toasts.since.is_none() && !toasts.waiting.is_empty() {
+        toasts.since = Some(now);
+    }
+    let (Ok((mut background, mut border, mut place)), Ok(mut face)) =
+        (panels.single_mut(), faces.single_mut())
+    else {
         return;
     };
-    if keys.just_pressed(KeyCode::KeyJ) {
-        journal.open = !journal.open;
-    }
-    for (interaction, mut background) in &mut buttons {
-        match interaction {
-            Interaction::Pressed => journal.open = !journal.open,
-            Interaction::Hovered => background.0 = ACCENT.with_alpha(0.25),
-            Interaction::None => background.0 = Color::srgba(0.07, 0.025, 0.035, 0.75),
+    let since = toasts.since.map_or(length, |s| now - s);
+    let come = (since / TOAST_IN).min(1.0) as f32;
+    let gone = ((since - TOAST_IN - TOAST_HOLD) / TOAST_OUT).clamp(0.0, 1.0) as f32;
+    let alpha = come * (1.0 - gone);
+    background.set_if_neq(BackgroundColor(Color::srgba(
+        0.01,
+        0.035,
+        0.06,
+        0.86 * alpha,
+    )));
+    place.translation = Val2::px(0.0, (1.0 - come) * -18.0);
+    let Some(toast) = toasts.waiting.front() else {
+        border.set_if_neq(BorderColor::all(Color::NONE));
+        face.color = Color::NONE;
+        for (_, mut color, _) in &mut texts {
+            color.set_if_neq(TextColor(Color::NONE));
+        }
+        return;
+    };
+    border.set_if_neq(BorderColor::all(toast.color.with_alpha(0.6 * alpha)));
+    face.image = icons.get(toast.icon);
+    face.color = toast.color.with_alpha(alpha);
+    for (mut text, mut color, title) in &mut texts {
+        if title {
+            set_text(&mut text, &toast.title);
+            color.0 = BRIGHT.with_alpha(alpha);
+        } else {
+            set_text(&mut text, toast.kicker);
+            color.0 = toast.color.with_alpha(alpha);
         }
     }
 }
 
-fn journal_panel(
-    journal: Option<Res<Journal>>,
-    mut panels: Query<&mut Visibility, With<JournalPanel>>,
-    mut texts: Query<&mut Text, With<JournalText>>,
-) {
-    let (Some(journal), Ok(mut panel), Ok(mut text)) =
-        (journal, panels.single_mut(), texts.single_mut())
-    else {
-        return;
-    };
-    panel.set_if_neq(if journal.open {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    });
-    let wanted = journal
-        .quests
-        .iter()
-        .map(|q| {
-            format!(
-                "{} {}\n{}",
-                if q.done { "✓" } else { "•" },
-                q.title,
-                if q.done { "Accomplie." } else { q.description }
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    if text.0 != wanted {
-        text.0 = wanted;
-    }
-}
+type ToastWords = Or<(With<ToastTitle>, With<ToastKicker>)>;
 
-fn quest_done_message(
+/// The name of a room as one comes into it, for a moment.
+#[allow(clippy::too_many_arguments)]
+fn room_title(
     time: Res<Time>,
-    journal: Option<Res<Journal>>,
-    mut texts: Query<(&mut Text, &mut TextColor, &mut TextShadow), With<DoneMessage>>,
-) {
-    let (Some(journal), Ok((mut text, mut color, mut shadow))) = (journal, texts.single_mut())
-    else {
-        return;
-    };
-    let Some((at, title)) = journal.done_at else {
-        return;
-    };
-    let alpha = fading(time.elapsed_secs_f64() - at, 3.0, 1.5);
-    let wanted = format!("{} {title}", t("Quest done:", "Quête accomplie :"));
-    if text.0 != wanted {
-        text.0 = wanted;
-    }
-    color.0 = DONE.with_alpha(alpha);
-    shadow.color = SHADOW.with_alpha(0.9 * alpha);
-}
-
-/// The marker on the player's own ship while they are on foot, whatever the quest, then on where
-/// the active quest leads while they fly, with its distance; kept at the screen's edge when
-/// the place is off screen or behind.
-#[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn waypoint(
-    time: Res<Time>,
-    journal: Option<Res<Journal>>,
-    windows: Query<&Window>,
-    camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
-    stations: Query<&GlobalTransform, With<Station>>,
+    deck: Res<Deck>,
+    toasts: Res<Toasts>,
     players: Query<&Transform, With<Player>>,
-    mut markers: Query<(&mut Node, &mut Visibility), With<Waypoint>>,
-    mut labels: Query<&mut Text, With<WaypointLabel>>,
-    session: Res<Session>,
-    helm: Option<Res<crate::ship::Helm>>,
-    ships: Query<(&crate::ship::Ship, &Transform), Without<Player>>,
-    flown: Query<&crate::ship::Ship, With<crate::ship::Helmed>>,
+    flown: Query<(), With<Helmed>>,
+    mut titles: Query<(&mut Text, &mut TextColor, &mut TextShadow), With<RoomTitle>>,
+    mut lines: Query<(&mut Node, &mut BackgroundColor), With<RoomLine>>,
+    mut last: Local<(&'static str, f64)>,
 ) {
-    let (Ok((mut node, mut visibility)), Ok(mut label)) =
-        (markers.single_mut(), labels.single_mut())
+    let (Ok(player), Ok((mut text, mut color, mut shadow)), Ok((mut line, mut lit))) =
+        (players.single(), titles.single_mut(), lines.single_mut())
     else {
+        return;
+    };
+    let now = time.elapsed_secs_f64();
+    if flown.is_empty()
+        && let Some((room, titled)) = crate::station::room_here(&deck, player.translation)
+        && room != last.0
+    {
+        // (A corridor is only a way from one room to another.)
+        *last = (room, if titled { now } else { f64::NEG_INFINITY });
+        if titled {
+            set_text(&mut text, room);
+        }
+    }
+    let since = now - last.1;
+    let alpha = if flown.is_empty() && toasts.since.is_none() {
+        ((since / 0.4).min(1.0) * (1.0 - (since - 2.2) / 0.9).clamp(0.0, 1.0)) as f32
+    } else {
+        0.0
+    };
+    color.set_if_neq(TextColor(BRIGHT.with_alpha(alpha)));
+    shadow.color = Color::srgba(0.0, 0.0, 0.0, 0.8 * alpha);
+    let width = Val::Px(180.0 * (since / 0.5).clamp(0.0, 1.0) as f32);
+    if line.width != width {
+        line.width = width;
+    }
+    lit.set_if_neq(BackgroundColor(ACCENT.with_alpha(0.9 * alpha)));
+}
+
+// ---- The buttons ----
+
+#[derive(Component, Clone, Copy, PartialEq)]
+enum Opens {
+    Journal,
+    Navigation,
+    Help,
+}
+
+/// How high the panels stand over the buttons.
+pub const OVER_BUTTONS: f32 = 138.0;
+
+const BUTTON: Color = Color::srgba(0.015, 0.05, 0.08, 0.88);
+const BUTTON_LIT: Color = Color::srgba(0.05, 0.28, 0.38, 0.95);
+
+fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
+    let mut buttons = commands.spawn((
+        InGame,
+        Node {
+            width: Val::Px(212.0),
+            ..Node {
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                ..at(Val::Auto, Val::Px(16.0), Val::Auto, Val::Px(16.0))
+            }
+        },
+    ));
+    buttons.with_children(|side| {
+        for (opens, face, name, cap) in [
+            (Opens::Navigation, Icon::Compass, "Navigation", "Tab"),
+            (Opens::Journal, Icon::Journal, "Journal", "J"),
+        ] {
+            side.spawn(great_button(&icons, opens, face, name, cap, 52.0));
+        }
+    });
+    let mut help = commands.spawn((
+        InGame,
+        at(Val::Px(16.0), Val::Auto, Val::Auto, Val::Px(16.0)),
+    ));
+    help.with_children(|side| {
+        side.spawn(great_button(
+            &icons,
+            Opens::Help,
+            Icon::Keys,
+            t("Controls", "Commandes"),
+            "H",
+            40.0,
+        ));
+    });
+    commands.spawn((
+        InGame,
+        HelpPanel,
+        Interaction::default(),
+        Visibility::Hidden,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(16.0),
+            bottom: Val::Px(66.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(7.0),
+            ..panel(UiRect::all(Val::Px(15.0)))
+        },
+        glass(ACCENT),
+    ));
+}
+
+fn great_button(
+    icons: &Icons,
+    opens: Opens,
+    face: Icon,
+    name: &str,
+    cap: &str,
+    height: f32,
+) -> impl Bundle {
+    let big = height > 50.0;
+    (
+        opens,
+        Button,
+        Lights(BUTTON, BUTTON_LIT),
+        Node {
+            height: Val::Px(height),
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(11.0),
+            padding: UiRect::axes(Val::Px(13.0), Val::Px(0.0)),
+            border: UiRect::all(Val::Px(1.0)),
+            border_radius: ui::corners(12.0),
+            ..default()
+        },
+        BackgroundColor(BUTTON),
+        BorderColor::all(ACCENT.with_alpha(0.55)),
+        children![
+            icon(icons, face, if big { 28.0 } else { 22.0 }, ACCENT),
+            (
+                label(name, if big { 17.0 } else { 14.0 }, 600, BRIGHT),
+                Node {
+                    flex_grow: 1.0,
+                    ..default()
+                },
+            ),
+            key(cap),
+        ],
+    )
+}
+
+/// The buttons and their keys; the journal and the navigation take each other's place.
+#[allow(clippy::type_complexity)]
+fn open_panels(
+    keys: Res<ButtonInput<KeyCode>>,
+    journal: Option<ResMut<Journal>>,
+    mut places: ResMut<NavPanel>,
+    mut help: ResMut<Help>,
+    pressed: Query<(&Interaction, &Opens), Changed<Interaction>>,
+    mut buttons: Query<(&Opens, &mut Lights, &mut BorderColor)>,
+) {
+    let Some(mut journal) = journal else {
+        return;
+    };
+    let asked = |opens: Opens, key: KeyCode| {
+        keys.just_pressed(key)
+            || pressed
+                .iter()
+                .any(|(i, o)| *o == opens && *i == Interaction::Pressed)
+    };
+    if asked(Opens::Journal, KeyCode::KeyJ) {
+        journal.open = !journal.open;
+        places.open = false;
+    }
+    if asked(Opens::Navigation, KeyCode::Tab) {
+        places.open = !places.open;
+        if places.open {
+            journal.open = false;
+        }
+    }
+    if asked(Opens::Help, KeyCode::KeyH) {
+        help.open = !help.open;
+        help.until = None;
+    }
+    for (opens, mut lights, mut border) in &mut buttons {
+        let open = match opens {
+            Opens::Journal => journal.open,
+            Opens::Navigation => places.open,
+            Opens::Help => help.open,
+        };
+        lights.set_if_neq(if open {
+            Lights(BUTTON_LIT, BUTTON_LIT)
+        } else {
+            Lights(BUTTON, BUTTON_LIT)
+        });
+        border.set_if_neq(BorderColor::all(ACCENT.with_alpha(if open {
+            1.0
+        } else {
+            0.55
+        })));
+    }
+}
+
+// ---- The journal ----
+
+#[derive(Component)]
+struct JournalPanel;
+#[derive(Component)]
+struct JournalList;
+/// What a click on it follows.
+#[derive(Component)]
+struct Card(&'static str);
+#[derive(Component)]
+struct CardChip(&'static str);
+#[derive(Component)]
+struct CardIcon(&'static str);
+#[derive(Component)]
+struct CardGauge(&'static str);
+#[derive(Component)]
+struct FollowPanel;
+#[derive(Component)]
+struct FollowIcon;
+#[derive(Component)]
+struct FollowTitle;
+#[derive(Component)]
+struct FollowLine;
+#[derive(Component)]
+struct FollowDistance;
+#[derive(Component)]
+struct FollowGauge;
+
+fn face_of(id: &str) -> Icon {
+    match id {
+        FIRST_ORE => Icon::Rock,
+        _ => Icon::Ship,
+    }
+}
+
+fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
+    commands.spawn((
+        InGame,
+        JournalPanel,
+        // (So that a click on it is not one in the game.)
+        Interaction::default(),
+        Visibility::Hidden,
+        GlobalZIndex(4),
+        Node {
+            width: Val::Px(440.0),
+            max_width: Val::Vw(94.0),
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(10.0),
+            position_type: PositionType::Absolute,
+            right: Val::Px(16.0),
+            bottom: Val::Px(OVER_BUTTONS),
+            ..panel(UiRect::all(Val::Px(16.0)))
+        },
+        glass(ACCENT),
+        children![
+            (
+                row(10.0),
+                children![
+                    icon(&icons, Icon::Journal, 24.0, ACCENT),
+                    label("Journal", 21.0, 700, BRIGHT),
+                ],
+            ),
+            label(
+                t(
+                    "Click a quest to follow it, again to stop.",
+                    "Cliquez sur une quête pour la suivre, encore une fois pour arrêter.",
+                ),
+                13.0,
+                400,
+                SOFT
+            ),
+            (JournalList, column(9.0)),
+        ],
+    ));
+    // What is followed, at the top right.
+    commands
+        .spawn((
+            InGame,
+            FollowPanel,
+            Visibility::Hidden,
+            Node {
+                position_type: PositionType::Absolute,
+                right: Val::Px(16.0),
+                top: Val::Px(16.0),
+                width: Val::Px(310.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(8.0),
+                ..panel(UiRect::axes(Val::Px(13.0), Val::Px(11.0)))
+            },
+            glass(GO),
+        ))
+        .with_children(|card| {
+            card.spawn((
+                row(12.0),
+                children![
+                    (FollowIcon, icon(&icons, Icon::Ship, 30.0, GO)),
+                    (
+                        Node {
+                            width: Val::Px(165.0),
+                            ..column(1.0)
+                        },
+                        children![
+                            (FollowTitle, label("", 15.0, 700, BRIGHT)),
+                            (FollowLine, label("", 12.5, 400, SOFT)),
+                        ],
+                    ),
+                    (
+                        FollowDistance,
+                        label("", 18.0, 700, GO),
+                        TextLayout::no_wrap(),
+                        Node {
+                            margin: UiRect::left(Val::Auto),
+                            ..default()
+                        },
+                    ),
+                ],
+            ));
+            ui::gauge(card, FollowGauge, WARM, 24);
+        });
+}
+
+/// The journal's cards: the way back to one's ship, then the quests.
+fn fill_journal(
+    mut commands: Commands,
+    journal: Option<Res<Journal>>,
+    icons: Res<Icons>,
+    lists: Query<Entity, (With<JournalList>, Without<Children>)>,
+) {
+    let (Some(journal), Ok(list)) = (journal, lists.single()) else {
+        return;
+    };
+    commands.entity(list).with_children(|list| {
+        list.spawn(kicker(t("QUESTS", "QUÊTES"), ACCENT));
+        for Quest {
+            id,
+            title,
+            description,
+            ..
+        } in &journal.quests
+        {
+            card(list, &icons, id, title, description);
+        }
+        list.spawn((
+            kicker(t("LANDMARK", "REPÈRE"), ACCENT),
+            Node {
+                margin: UiRect::top(Val::Px(4.0)),
+                ..default()
+            },
+        ));
+        card(
+            list,
+            &icons,
+            OWN_SHIP,
+            t("Back to my ship", "Retour à mon vaisseau"),
+            t(
+                "The quickest way on foot, drawn on the ground from anywhere in the station.",
+                "Le chemin à pied le plus court, tracé au sol depuis n'importe où dans la station.",
+            ),
+        );
+    });
+}
+
+fn card(
+    list: &mut ChildSpawnerCommands,
+    icons: &Icons,
+    id: &'static str,
+    title: &str,
+    description: &str,
+) {
+    list.spawn((
+        Card(id),
+        Button,
+        Lights(BUTTON, BUTTON_LIT),
+        Node {
+            column_gap: Val::Px(13.0),
+            ..panel(UiRect::all(Val::Px(12.0)))
+        },
+        BackgroundColor(BUTTON),
+        BorderColor::all(SOFT.with_alpha(0.25)),
+    ))
+    .with_children(|card| {
+        card.spawn((CardIcon(id), icon(icons, face_of(id), 32.0, SOFT)));
+        card.spawn(Node {
+            width: Val::Px(332.0),
+            flex_shrink: 1.0,
+            ..column(5.0)
+        })
+        .with_children(|body| {
+            body.spawn((
+                Node {
+                    justify_content: JustifyContent::SpaceBetween,
+                    ..row(8.0)
+                },
+                children![
+                    label(title, 16.0, 700, BRIGHT),
+                    (CardChip(id), kicker("", SOFT)),
+                ],
+            ));
+            body.spawn(label(description, 13.0, 400, SOFT));
+            if id == FIRST_ORE {
+                ui::gauge(body, CardGauge(id), WARM, 30);
+            }
+        });
+    });
+}
+
+fn click_cards(
+    journal: Option<ResMut<Journal>>,
+    clicked: Query<(&Interaction, &Card), Changed<Interaction>>,
+) {
+    let Some(mut journal) = journal else {
+        return;
+    };
+    for (interaction, card) in &clicked {
+        if *interaction == Interaction::Pressed {
+            journal.toggle(card.0);
+        }
+    }
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn cards(
+    session: Res<Session>,
+    journal: Option<Res<Journal>>,
+    icons: Res<Icons>,
+    ships: Query<&Ship>,
+    mut panels: Query<&mut Visibility, With<JournalPanel>>,
+    mut frames: Query<(&Card, &mut BorderColor, &mut Lights)>,
+    mut chips: Query<(&CardChip, &mut Text, &mut TextColor)>,
+    mut faces: Query<(&CardIcon, &mut ImageNode)>,
+    mut gauges: Query<(&CardGauge, &mut Gauge)>,
+) {
+    let (Some(journal), Ok(mut seen)) = (journal, panels.single_mut()) else {
+        return;
+    };
+    seen.set_if_neq(shown(journal.open));
+    if !journal.open {
+        return;
+    }
+    let done = |id: &str| journal.quests.iter().any(|q| q.id == id && q.done);
+    let followed = |id: &str| journal.followed == Some(id);
+    for (card, mut border, mut lights) in &mut frames {
+        let edge = match () {
+            _ if followed(card.0) => GO,
+            _ => SOFT.with_alpha(0.25),
+        };
+        border.set_if_neq(BorderColor::all(edge));
+        lights.set_if_neq(match () {
+            _ if followed(card.0) => Lights(
+                Color::srgba(0.03, 0.2, 0.12, 0.9),
+                Color::srgba(0.05, 0.3, 0.18, 0.95),
+            ),
+            _ if done(card.0) => Lights(BUTTON, BUTTON),
+            _ => Lights(BUTTON, BUTTON_LIT),
+        });
+    }
+    for (chip, mut text, mut color) in &mut chips {
+        let (word, tint) = if done(chip.0) {
+            (t("DONE", "ACCOMPLIE"), GO.with_alpha(0.7))
+        } else if followed(chip.0) {
+            (t("FOLLOWED", "SUIVI ACTIF"), GO)
+        } else {
+            (t("FOLLOW", "SUIVRE"), ACCENT)
+        };
+        set_text(&mut text, word);
+        color.set_if_neq(TextColor(tint));
+    }
+    for (card, mut face) in &mut faces {
+        let (which, tint) = if done(card.0) {
+            (Icon::Check, GO.with_alpha(0.7))
+        } else if followed(card.0) {
+            (face_of(card.0), GO)
+        } else {
+            (face_of(card.0), ACCENT)
+        };
+        if face.color != tint {
+            face.color = tint;
+            face.image = icons.get(which);
+        }
+    }
+    let hold = own_hold(&ships, &session.name);
+    for (card, mut gauge) in &mut gauges {
+        let share = if done(card.0) { 1.0 } else { hold };
+        let tint = if done(card.0) { GO } else { WARM };
+        Gauge::show(&mut gauge, share, tint);
+    }
+}
+
+/// How full the player's own ship's hold is, from 0 to 1.
+fn own_hold(ships: &Query<&Ship>, name: &str) -> f32 {
+    ships
+        .iter()
+        .find(|s| s.starter && s.owner == name)
+        .map_or(0.0, |s| s.hold as f32 / rules::HOLD as f32)
+}
+
+/// What is followed: what to do next for it, how far, and the hold filling.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn follow_card(
+    session: Res<Session>,
+    icons: Res<Icons>,
+    trail: Res<Trail>,
+    places: Res<NavPanel>,
+    journal: Option<Res<Journal>>,
+    helm: Option<Res<Helm>>,
+    ships: Query<&Ship>,
+    flown: Query<(&Ship, &Transform), With<Helmed>>,
+    mut panels: Query<&mut Visibility, With<FollowPanel>>,
+    mut faces: Query<&mut ImageNode, With<FollowIcon>>,
+    mut gauges: Query<(&mut Gauge, &mut Node), With<FollowGauge>>,
+    mut texts: ParamSet<(
+        Query<&mut Text, With<FollowTitle>>,
+        Query<&mut Text, With<FollowLine>>,
+        Query<&mut Text, With<FollowDistance>>,
+    )>,
+) {
+    let Ok(mut seen) = panels.single_mut() else {
+        return;
+    };
+    let followed = journal.as_ref().and_then(|j| j.followed);
+    let (Some(journal), Some(id)) = (journal.as_ref(), followed) else {
+        seen.set_if_neq(Visibility::Hidden);
         return;
     };
     let on_foot = helm.is_none_or(|h| h.ship.is_none());
-    let target = if on_foot {
-        ships
-            .iter()
-            .find(|(ship, _)| ship.waits_for(&session.name))
-            .map(|(_, at)| at.translation)
-    } else {
-        journal
-            .as_ref()
-            .and_then(|j| j.active())
-            .filter(|q| q.id == crate::journal::FIRST_ORE)
-            .and_then(|q| q.target)
+    // At the controls, one's ship is reached.
+    let nothing = !on_foot && id != FIRST_ORE;
+    seen.set_if_neq(shown(!journal.open && !places.open && !nothing));
+    if nothing {
+        return;
+    }
+    let hold = own_hold(&ships, &session.name);
+    let title = journal
+        .quests
+        .iter()
+        .find(|q| q.id == id)
+        .map_or(t("Back to my ship", "Retour à mon vaisseau"), |q| q.title);
+    let line = match (id, on_foot) {
+        (FIRST_ORE, true) => t(
+            "Take your ship's controls",
+            "Prenez les commandes du vaisseau",
+        ),
+        (FIRST_ORE, false) if hold >= 1.0 => t(
+            "Hold full: back to the hangar",
+            "Soute pleine : retour au hangar",
+        ),
+        (FIRST_ORE, false) => t("Fill your hold", "Remplissez la soute"),
+        (REACH_SHIP, _) | (OWN_SHIP, _) => t(
+            "Follow the green lane on the ground",
+            "Suivez la voie verte au sol",
+        ),
+        _ => "",
     };
-    // Only in the station's own frame: the quests' places are aboard or near it.
-    let away = flown
-        .single()
-        .is_ok_and(|s| s.warp.is_some() || s.frame != mmo_protocol::nav::Frame::Station);
-    let (Some(target), Ok((camera, eye)), Ok(station), Ok(player), Ok(window), false) = (
-        target,
-        camera.single(),
-        stations.single(),
-        players.single(),
-        windows.single(),
-        away,
-    ) else {
-        *visibility = Visibility::Hidden;
+    let distance = if on_foot {
+        trail.left
+    } else {
+        flown
+            .single()
+            .ok()
+            .and_then(|(ship, at)| flight_target(ship).map(|to| to.0.distance(at.translation)))
+    };
+    set_text_in(&mut texts.p0(), title);
+    set_text_in(&mut texts.p1(), line);
+    let far = distance.map_or(String::new(), |d| distance_text(f64::from(d)));
+    set_text_in(&mut texts.p2(), &far);
+    if let Ok(mut face) = faces.single_mut() {
+        let image = icons.get(face_of(id));
+        if face.image != image {
+            face.image = image;
+        }
+    }
+    if let Ok((mut gauge, mut node)) = gauges.single_mut() {
+        Gauge::show(&mut gauge, hold, WARM);
+        let display = if id == FIRST_ORE && !on_foot {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+}
+
+fn set_text_in<F: bevy::ecs::query::QueryFilter>(query: &mut Query<&mut Text, F>, wanted: &str) {
+    if let Ok(mut text) = query.single_mut() {
+        set_text(&mut text, wanted);
+    }
+}
+
+/// Where the mining quest leads a ship by the station: the asteroid, then back home with the hold
+/// full. In the station's frame, with its name.
+fn flight_target(ship: &Ship) -> Option<(Vec3, &'static str)> {
+    if ship.frame != Frame::Station || ship.warp.is_some() {
+        return None;
+    }
+    Some(if ship.hold >= rules::HOLD {
+        (
+            Vec3::new(
+                0.0,
+                rules::HANGAR_FLIGHT_HEIGHT,
+                rules::PAD_ROWS[rules::PAD_ROWS.len() - 1],
+            ),
+            t("Hangar", "Hangar"),
+        )
+    } else {
+        (
+            Vec3::from_array(rules::ASTEROID_CENTER),
+            t("Great asteroid", "Gros astéroïde"),
+        )
+    })
+}
+
+// ---- The keys ----
+
+/// The card of the keys: open or not, until when if it opened by itself.
+#[derive(Resource, Default)]
+pub struct Help {
+    open: bool,
+    until: Option<f64>,
+    mode: Option<Mode>,
+    /// The ways to play already shown once this session.
+    met: Vec<Mode>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    Foot,
+    Flight,
+    Build,
+}
+
+#[derive(Component)]
+struct HelpPanel;
+
+/// How long the card stays when it comes by itself.
+const HELP_SECONDS: f64 = 14.0;
+
+fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
+    // The keys by where they sit: what is written on them depends on the keyboard.
+    let moves = if french() {
+        vec!["Z", "Q", "S", "D"]
+    } else {
+        vec!["W", "A", "S", "D"]
+    };
+    let shift = t("Shift", "Maj");
+    let space = t("Space", "Espace");
+    match mode {
+        Mode::Foot => vec![
+            (moves, t("Walk", "Marcher")),
+            (vec![shift], t("Run", "Courir")),
+            (vec![space], t("Jump", "Sauter")),
+            (vec!["E"], t("Use, interact", "Utiliser, interagir")),
+            (
+                vec![t("Click", "Clic")],
+                t("Look around with the mouse", "Regarder à la souris"),
+            ),
+            (
+                vec!["Alt"],
+                t("Hold: free the mouse", "Maintenir : libérer la souris"),
+            ),
+            (
+                vec![t("Wheel", "Molette")],
+                t("Nearer, farther", "Plus près, plus loin"),
+            ),
+            (vec!["B"], t("Build", "Construire")),
+        ],
+        Mode::Flight => vec![
+            (moves, t("Thrust", "Poussée")),
+            (vec![space, "C"], t("Up, down", "Monter, descendre")),
+            (
+                if french() {
+                    vec!["A", "E"]
+                } else {
+                    vec!["Q", "E"]
+                },
+                t("Roll", "Roulis"),
+            ),
+            (vec![shift], "Boost"),
+            (
+                vec![t("Click", "Clic")],
+                t("Mining laser", "Laser de minage"),
+            ),
+            (vec!["X"], t("Stop", "Arrêt")),
+            (
+                vec!["Alt"],
+                t("Hold: free the mouse", "Maintenir : libérer la souris"),
+            ),
+            (vec!["F"], t("Leave the controls", "Quitter les commandes")),
+        ],
+        Mode::Build => vec![
+            (moves, t("Fly", "Voler")),
+            (vec![space, "C"], t("Up, down", "Monter, descendre")),
+            (
+                vec![t("Left click", "Clic gauche")],
+                t("Take off", "Retirer"),
+            ),
+            (vec![t("Right click", "Clic droit")], t("Place", "Poser")),
+            (
+                vec![t("Wheel", "Molette")],
+                t("Change material", "Changer de matière"),
+            ),
+            (
+                vec![t("Middle click", "Clic milieu")],
+                t("Take the material aimed at", "Prendre la matière visée"),
+            ),
+            (vec![t("Backspace", "Retour")], t("Undo", "Annuler")),
+            (vec!["N"], t("New ship", "Nouveau vaisseau")),
+            (vec!["B"], t("Put the Compass away", "Ranger le Compas")),
+        ],
+    }
+}
+
+/// The card shows the keys of what the player is doing; it comes by itself the first time.
+#[allow(clippy::too_many_arguments)]
+fn help_card(
+    mut commands: Commands,
+    time: Res<Time>,
+    arrived: Option<Res<crate::loading::Arrived>>,
+    session: Res<Session>,
+    helm: Option<Res<Helm>>,
+    compas: Option<Res<crate::compas::Compas>>,
+    mut help: ResMut<Help>,
+    mut panels: Query<(Entity, &mut Visibility, Has<Children>), With<HelpPanel>>,
+) {
+    let Ok((entity, mut seen, filled)) = panels.single_mut() else {
         return;
     };
-    // Not while the objective's message is up: they would overlap.
-    let message_up = journal
-        .as_ref()
-        .and_then(|j| j.added_at)
-        .is_some_and(|added| {
-            time.elapsed_secs_f64() - added < OBJECTIVE_HOLD + OBJECTIVE_FADE * 0.5
-        });
-    *visibility = if message_up {
-        Visibility::Hidden
+    let now = time.elapsed_secs_f64();
+    let mode = if helm.is_some_and(|h| h.ship.is_some()) {
+        Mode::Flight
+    } else if compas.is_some_and(|c| c.active) {
+        Mode::Build
     } else {
-        Visibility::Inherited
+        Mode::Foot
     };
+    if !filled {
+        // A new session: those who know the game are not told again.
+        help.met.clear();
+        if session.welcome.quests_done.iter().any(|q| q == REACH_SHIP) {
+            help.met.push(Mode::Foot);
+        }
+        if session.welcome.ore > 0 {
+            help.met.push(Mode::Flight);
+        }
+    }
+    if arrived.is_some() && !help.met.contains(&mode) {
+        help.met.push(mode);
+        help.open = true;
+        help.until = Some(now + HELP_SECONDS);
+    }
+    if help.until.is_some_and(|until| now > until) {
+        help.open = false;
+        help.until = None;
+    }
+    seen.set_if_neq(shown(help.open));
+    if filled && help.mode == Some(mode) {
+        return;
+    }
+    help.mode = Some(mode);
+    commands
+        .entity(entity)
+        .despawn_related::<Children>()
+        .with_children(|card| {
+            card.spawn((
+                kicker(
+                    match mode {
+                        Mode::Foot => t("ON FOOT", "À PIED"),
+                        Mode::Flight => t("AT THE CONTROLS", "AUX COMMANDES"),
+                        Mode::Build => t("BUILDING", "CONSTRUCTION"),
+                    },
+                    ACCENT,
+                ),
+                Node {
+                    margin: UiRect::bottom(Val::Px(3.0)),
+                    ..default()
+                },
+            ));
+            for (caps, does) in keys_of(mode) {
+                card.spawn(row(12.0)).with_children(|line| {
+                    line.spawn(Node {
+                        width: Val::Px(118.0),
+                        ..row(4.0)
+                    })
+                    .with_children(|side| {
+                        for cap in caps {
+                            side.spawn(key(cap));
+                        }
+                    });
+                    line.spawn((label(does, 14.0, 400, BRIGHT), TextLayout::no_wrap()));
+                });
+            }
+        });
+}
+
+// ---- The marker ----
+
+#[derive(Component)]
+struct Marker;
+#[derive(Component)]
+struct MarkerIcon;
+#[derive(Component)]
+struct MarkerName;
+#[derive(Component)]
+struct MarkerFar;
+
+fn spawn_marker(mut commands: Commands, icons: Res<Icons>) {
+    commands.spawn((
+        InGame,
+        Marker,
+        Pickable::IGNORE,
+        Visibility::Hidden,
+        Node {
+            width: Val::Px(240.0),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            ..at(Val::Px(0.0), Val::Auto, Val::Px(0.0), Val::Auto)
+        },
+        children![
+            (
+                MarkerIcon,
+                icon(&icons, Icon::Target, 30.0, GO),
+                UiTransform::default(),
+            ),
+            (MarkerFar, floating("", 17.0, 700, GO)),
+            (MarkerName, floating("", 12.0, 600, BRIGHT)),
+        ],
+    ));
+}
+
+/// The marker of what is followed: the player's ship while they are on foot, then where the
+/// mining quest leads. At the screen's edge, an arrow toward it, when it is out of the view.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn marker(
+    journal: Option<Res<Journal>>,
+    session: Res<Session>,
+    icons: Res<Icons>,
+    toasts: Res<Toasts>,
+    trail: Res<Trail>,
+    helm: Option<Res<Helm>>,
+    windows: Query<&Window>,
+    camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
+    stations: Query<&GlobalTransform, With<Station>>,
+    ships: Query<(&Ship, &Transform), Without<Player>>,
+    flown: Query<&Ship, With<Helmed>>,
+    mut markers: Query<(&mut Node, &mut Visibility), With<Marker>>,
+    mut faces: Query<(&mut ImageNode, &mut UiTransform), With<MarkerIcon>>,
+    mut texts: ParamSet<(
+        Query<&mut Text, With<MarkerName>>,
+        Query<&mut Text, With<MarkerFar>>,
+    )>,
+) {
+    let (Ok((mut node, mut seen)), Ok((mut face, mut turn))) =
+        (markers.single_mut(), faces.single_mut())
+    else {
+        return;
+    };
+    let followed = journal.and_then(|j| j.followed);
+    let on_foot = helm.is_none_or(|h| h.ship.is_none());
+    let target = match followed {
+        Some(_) if on_foot => ships
+            .iter()
+            .find(|(ship, _)| ship.waits_for(&session.name))
+            .map(|(_, at)| (at.translation, t("My ship", "Mon vaisseau"))),
+        Some(FIRST_ORE) => flown.single().ok().and_then(flight_target),
+        _ => None,
+    };
+    // Not over the message of the moment.
+    let (Some((target, name)), None, Ok((camera, eye)), Ok(station), Ok(window)) = (
+        target,
+        toasts.since.filter(|_| on_foot),
+        camera.single(),
+        stations.single(),
+        windows.single(),
+    ) else {
+        seen.set_if_neq(Visibility::Hidden);
+        return;
+    };
+    seen.set_if_neq(Visibility::Inherited);
     let world = station.transform_point(target + Vec3::Y * 1.5);
     let size = window.size();
-    let ahead = eye.forward().dot(world - eye.translation()) > 0.0;
-    let mut at = camera.world_to_viewport(eye, world).unwrap_or(size / 2.0);
-    if !ahead {
-        // Behind: mirrored, and pushed to the bottom edge.
-        at = Vec2::new(size.x - at.x, size.y);
-    }
-    // Kept inside the screen, clear of the lines along its top and bottom.
-    at = at.clamp(Vec2::new(85.0, 170.0), size - Vec2::new(85.0, 105.0));
+    let local = eye.affine().inverse().transform_point3(world);
+    let inside = (Vec2::new(90.0, 110.0), size - Vec2::new(90.0, 190.0));
+    let on_screen = (local.z < -0.1)
+        .then(|| camera.world_to_viewport(eye, world).ok())
+        .flatten()
+        .filter(|p| p.cmpge(inside.0).all() && p.cmple(inside.1).all());
+    let (at, image, angle) = match on_screen {
+        Some(at) => (at, Icon::Target, 0.0),
+        None => {
+            // Which way to turn: along the screen from its middle, to the edge of the frame.
+            let way = Vec2::new(local.x, -local.y).normalize_or(Vec2::Y);
+            let middle = (inside.0 + inside.1) / 2.0;
+            let half = (inside.1 - inside.0) / 2.0;
+            let k = (half.x / way.x.abs().max(1e-4)).min(half.y / way.y.abs().max(1e-4));
+            (middle + way * k, Icon::Arrow, way.x.atan2(-way.y))
+        }
+    };
     node.left = Val::Px(at.x - 120.0);
-    node.top = Val::Px(at.y - 18.0);
-    node.width = Val::Px(240.0);
-    let _ = player;
-    let distance = eye.translation().distance(world);
-    let what = if on_foot {
-        t("Your ship", "Votre vaisseau")
-    } else {
-        t("Great asteroid", "Gros astéroïde")
-    };
-    let wanted = if distance >= 10_000.0 {
-        format!("{what}  {:.1} km", distance / 1000.0)
-    } else {
-        format!("{what}  {distance:.0} m")
-    };
-    if label.0 != wanted {
-        label.0 = wanted;
+    node.top = Val::Px(at.y - 15.0);
+    let image = icons.get(image);
+    if face.image != image {
+        face.image = image;
     }
+    turn.rotation = Rot2::radians(angle);
+    let straight = eye.translation().distance(world);
+    let far = trail.left.filter(|_| on_foot).unwrap_or(straight);
+    set_text_in(&mut texts.p0(), name);
+    set_text_in(&mut texts.p1(), &distance_text(f64::from(far)));
 }

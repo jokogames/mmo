@@ -27,6 +27,8 @@ use crate::voxel::{MeshQueue, VoxelBody};
 use crate::{InGame, Screen, Session};
 use deck::{HANGAR, bounds, rooms};
 
+pub use life::room_here;
+
 pub struct StationPlugin;
 
 impl Plugin for StationPlugin {
@@ -53,7 +55,6 @@ impl Plugin for StationPlugin {
                     )
                         .chain(),
                     life::door_names,
-                    life::room_name,
                 )
                     .run_if(in_state(Screen::Playing)),
             );

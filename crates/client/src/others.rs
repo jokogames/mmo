@@ -149,7 +149,7 @@ fn hear(
                             ..default()
                         },
                         Text::new(name),
-                        TextFont::from_font_size(14.0),
+                        TextFont::from_font_size(14.0).with_font_weight(FontWeight(600)),
                         TextColor(Color::srgba(0.88, 0.93, 1.0, 0.95)),
                         TextShadow {
                             offset: Vec2::splat(1.5),
@@ -160,9 +160,9 @@ fn hear(
                     .with_children(|tag| {
                         if bot {
                             tag.spawn((
-                                TextSpan::new("  bot"),
-                                TextFont::from_font_size(11.0),
-                                TextColor(Color::srgb(0.3, 0.9, 1.0)),
+                                TextSpan::new("  BOT"),
+                                TextFont::from_font_size(10.0).with_font_weight(FontWeight(800)),
+                                TextColor(crate::ui::ACCENT),
                             ));
                         }
                     });

@@ -7,5 +7,5 @@ Everything here is embedded in the game's binary.
   8-bit JPEG (exposure and a black point set). Star data: ESA/Gaia/DPAC (Gaia DR2), and the
   Hipparcos and Tycho catalogues. A NASA image, free to use with this credit. Celestial (J2000)
   coordinates, plate carrée: right ascension 0h at the middle, growing to the left; north up.
-- `DejaVuSans.ttf`: the font, DejaVu Sans (https://dejavu-fonts.github.io). Bitstream Vera licence,
-  DejaVu changes in the public domain; the licence is in `DejaVuSans-LICENSE.txt`.
+- `Saira.ttf`: the font, Saira, by the Saira Project Authors. SIL Open Font License; the licence is
+  in `Saira-OFL.txt`.

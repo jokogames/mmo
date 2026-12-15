@@ -6,7 +6,7 @@
 //! - `port`: the player further in the hangar, looking along the ships.
 //! - `resume`: nothing done: wherever the player of that name was left.
 //! - `sky`: the view tilted up, at the night sky over the deck.
-//! - `journal`: the journal open.
+//! - `journal`: the journal open; `places`: the navigation open, on foot.
 //! - `build`: build mode, the Compas over the promenade, a small column of gold set before it.
 //! - `ship`: a small ship started with the Compas on the first pad and built voxel by voxel, then
 //!   seen from the deck.
@@ -426,7 +426,7 @@ fn scenario(
             let shown = pilot.cosmos.shown;
             let done = match name {
                 // Well into the warp.
-                "warp" => warping && t > 25.0,
+                "warp" => warping && t > 40.0,
                 // Out of the warp, the ring ahead.
                 "portal" => !travel.engaged() && t > 5.0,
                 // Between the two portals.
@@ -541,6 +541,11 @@ fn scenario(
         }
         (Some("journal"), 0) if elapsed > 1.0 => {
             journal.open = true;
+            wanted.step = 1;
+        }
+        (Some("places"), 0) if elapsed > 1.0 => {
+            pilot.panel.open = true;
+            pilot.panel.picked = Some(4);
             wanted.step = 1;
         }
         (Some("board"), 0) if elapsed > 1.0 => {

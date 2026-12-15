@@ -37,8 +37,10 @@ struct NameTag(usize);
 const TAGS: usize = 40;
 const WIDTH: f32 = 190.0;
 const HEIGHT: f32 = 32.0;
-/// Above that line of the screen is the helm's own text.
-const TOP: f32 = 150.0;
+/// Above that line of the screen is where the autopilot goes; in the middle of the bottom, as high,
+/// the instruments.
+const TOP: f32 = 130.0;
+const DESK: Vec2 = Vec2::new(320.0, 130.0);
 
 fn spawn_names(mut commands: Commands) {
     for i in 0..TAGS {
@@ -46,7 +48,7 @@ fn spawn_names(mut commands: Commands) {
             InGame,
             NameTag(i),
             Text::new(""),
-            TextFont::from_font_size(12.0),
+            TextFont::from_font_size(13.0).with_font_weight(FontWeight(600)),
             TextLayout::justify(Justify::Center),
             TextColor(Color::NONE),
             TextShadow::default(),
@@ -196,7 +198,9 @@ fn name_bodies(
                 let wide = (width(text.lines().next().unwrap_or("")) + width(body.name)) * 0.5;
                 (at.x - corner.x).abs() < wide && (at.y - corner.y).abs() < HEIGHT
             });
-            if taken || corner.y < TOP || corner.y > size.y - HEIGHT {
+            let middle = corner.x + WIDTH * 0.5 - size.x * 0.5;
+            let on_desk = middle.abs() < DESK.x && corner.y > size.y - DESK.y - HEIGHT;
+            if taken || on_desk || corner.y < TOP || corner.y > size.y - HEIGHT {
                 continue;
             }
             let far = (d - body.radius).max(0.0);

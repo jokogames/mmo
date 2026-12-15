@@ -386,41 +386,19 @@ pub fn near_lights(
 }
 
 pub fn spawn_door_names(mut commands: Commands) {
-    commands.spawn((
-        InGame,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            top: Val::Px(14.0),
-            justify_content: JustifyContent::Center,
-            ..default()
-        },
-        children![(
-            HereName,
-            Text::new(""),
-            TextFont::from_font_size(16.0),
-            TextColor(Color::srgb(0.75, 0.92, 1.0)),
-            TextShadow {
-                offset: Vec2::splat(1.5),
-                color: Color::srgba(0.0, 0.0, 0.0, 0.8),
-            },
-        )],
-    ));
     for k in 0..NAMES {
         commands.spawn((
             InGame,
             DoorName(k),
             Node {
                 position_type: PositionType::Absolute,
-                padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
-                border: UiRect::bottom(Val::Px(1.0)),
+                padding: UiRect::axes(Val::Px(11.0), Val::Px(3.0)),
+                border: UiRect::bottom(Val::Px(2.0)),
                 ..default()
             },
-            BorderColor::all(Color::srgb(0.3, 0.85, 1.0)),
-            BackgroundColor(Color::srgba(0.01, 0.02, 0.05, 0.7)),
-            Text::new(""),
-            TextFont::from_font_size(13.0),
-            TextColor(Color::srgb(0.9, 0.95, 1.0)),
+            BorderColor::all(crate::ui::ACCENT),
+            BackgroundColor(Color::srgba(0.01, 0.03, 0.06, 0.78)),
+            crate::ui::label("", 13.5, 600, crate::ui::BRIGHT),
             Visibility::Hidden,
         ));
     }
@@ -488,35 +466,17 @@ pub fn door_names(
     }
 }
 
-/// The name of the room the player is in, at the top of the screen.
-#[derive(Component)]
-pub struct HereName;
-
-pub fn room_name(
-    deck: Res<Deck>,
-    helm: Option<Res<Helm>>,
-    players: Query<&Transform, With<Player>>,
-    mut names: Query<(&mut Text, &mut Visibility), With<HereName>>,
-) {
-    let (Ok(player), Ok((mut text, mut seen))) = (players.single(), names.single_mut()) else {
-        return;
-    };
-    let on_foot = helm.is_none_or(|h| h.ship.is_none());
-    seen.set_if_neq(if on_foot {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    });
-    // Through a doorway, still the room just left.
-    if let Some(room) = deck
-        .room_index(player.translation.x, player.translation.z)
-        .filter(|r| *r != mmo_protocol::deck::PASSAGE)
-    {
-        let name = deck::name(&rooms()[room]);
-        if text.0 != name {
-            text.0 = name.to_string();
-        }
-    }
+/// The name of the room at a point of the deck, and whether it is a room rather than a way between
+/// rooms. None through a doorway.
+pub fn room_here(deck: &Deck, at: Vec3) -> Option<(&'static str, bool)> {
+    let room = deck
+        .room_index(at.x, at.z)
+        .filter(|r| *r != mmo_protocol::deck::PASSAGE)?;
+    let room = &rooms()[room];
+    Some((
+        deck::name(room),
+        !matches!(room.kind, mmo_protocol::deck::Kind::Corridor),
+    ))
 }
 
 /// What of the deck can be seen from the view: the walls hide the rest, which is neither drawn nor

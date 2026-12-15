@@ -6,6 +6,7 @@ mod atmosphere;
 mod avatar;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
+mod cockpit;
 mod compas;
 mod hud;
 mod journal;
@@ -23,7 +24,9 @@ mod space;
 mod station;
 mod system;
 mod terrain;
+mod trail;
 mod travel;
+mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod update;
 mod voxel;
@@ -209,7 +212,12 @@ fn main() {
         ))
         .add_plugins(asteroid::AsteroidPlugin)
         .add_plugins(travel::TravelPlugin)
-        .add_plugins(names::NamesPlugin)
+        .add_plugins((
+            ui::UiPlugin,
+            cockpit::CockpitPlugin,
+            trail::TrailPlugin,
+            names::NamesPlugin,
+        ))
         .add_systems(OnExit(Screen::Playing), end_session);
     #[cfg(not(target_arch = "wasm32"))]
     if look_for_updates {
@@ -225,9 +233,9 @@ fn end_session(mut commands: Commands, entities: Query<Entity, With<InGame>>) {
     commands.remove_resource::<Session>();
 }
 
-/// The font every text uses: DejaVu Sans, which has the accents and signs French needs (the
-/// built-in one has ASCII only). Its licence is beside it in `assets/`.
+/// The font every text uses: Saira, in all its weights, which has the accents and signs French
+/// needs (the built-in one has ASCII only). Its licence is beside it in `assets/`.
 fn use_full_font(mut fonts: ResMut<Assets<Font>>) {
-    let font = Font::from_bytes(include_bytes!("../assets/DejaVuSans.ttf").to_vec());
+    let font = Font::from_bytes(include_bytes!("../assets/Saira.ttf").to_vec());
     fonts.insert(AssetId::default(), font).ok();
 }

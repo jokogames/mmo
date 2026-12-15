@@ -92,11 +92,8 @@ fn random_name() -> String {
 }
 
 fn label(text: &str, size: f32, color: Color) -> impl Bundle {
-    (
-        Text::new(text),
-        TextFont::from_font_size(size),
-        TextColor(color),
-    )
+    let weight = if size > 30.0 { 800 } else { 500 };
+    crate::ui::label(text, size, weight, color)
 }
 
 fn button(marker: impl Component, text: &str, primary: bool) -> impl Bundle {
@@ -108,10 +105,18 @@ fn button(marker: impl Component, text: &str, primary: bool) -> impl Bundle {
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             border: UiRect::all(Val::Px(1.5)),
-            border_radius: BorderRadius::all(Val::Px(6.0)),
+            border_radius: crate::ui::corners(12.0),
             ..default()
         },
         BorderColor::all(if primary { ACCENT } else { FAINT }),
+        crate::ui::Lights(
+            if primary {
+                Color::srgba(0.05, 0.45, 0.6, 0.4)
+            } else {
+                Color::srgba(1.0, 1.0, 1.0, 0.04)
+            },
+            Color::srgba(0.08, 0.6, 0.78, 0.6),
+        ),
         BackgroundColor(if primary {
             Color::srgba(0.05, 0.45, 0.6, 0.4)
         } else {
@@ -150,7 +155,8 @@ fn spawn_menu(
         ))
         .with_children(|root| {
             root.spawn((
-                label("PROJECT MMO", 54.0, TEXT),
+                label("PROJECT MMO", 58.0, TEXT),
+                bevy::text::LetterSpacing::Px(9.0),
                 TextLayout::justify(Justify::Center),
             ));
             root.spawn((
@@ -168,7 +174,7 @@ fn spawn_menu(
                 height: Val::Px(30.0),
                 ..default()
             });
-            root.spawn(label(t("NAME", "NOM"), 13.0, FAINT));
+            root.spawn(crate::ui::kicker(t("NAME", "NOM"), ACCENT));
             root.spawn(Node {
                 column_gap: Val::Px(10.0),
                 row_gap: Val::Px(10.0),
@@ -188,14 +194,14 @@ fn spawn_menu(
                             ..EditableText::new(&name)
                         },
                         TextLayout::no_wrap(),
-                        TextFont::from_font_size(24.0),
+                        TextFont::from_font_size(24.0).with_font_weight(FontWeight(600)),
                         TextColor(TEXT),
                         Node {
                             width: Val::Px(320.0),
                             max_width: Val::Vw(86.0),
                             padding: UiRect::axes(Val::Px(14.0), Val::Px(9.0)),
                             border: UiRect::all(Val::Px(1.5)),
-                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            border_radius: crate::ui::corners(12.0),
                             ..default()
                         },
                         BorderColor::all(FAINT),

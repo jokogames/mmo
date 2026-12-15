@@ -519,89 +519,89 @@ struct BuildHud;
 #[derive(Component)]
 struct Swatch;
 
-fn spawn_hud(mut commands: Commands) {
-    let text = |value: &str, size: f32| {
-        (
-            Text::new(value),
-            TextFont::from_font_size(size),
-            TextColor(Color::srgb(0.95, 0.9, 0.8)),
-            TextShadow::default(),
-        )
-    };
-    // The aim, in the middle.
+fn spawn_hud(mut commands: Commands, icons: Res<crate::ui::Icons>) {
+    use crate::ui::{self, BRIGHT, SOFT, WARM};
+    // The aim, in the middle: a fine cross, open at its centre.
+    commands
+        .spawn((
+            InGame,
+            BuildHud,
+            Visibility::Hidden,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Percent(50.0),
+                top: Val::Percent(50.0),
+                ..default()
+            },
+        ))
+        .with_children(|aim| {
+            for (x, y, w, h) in [
+                (-13.0, -1.0, 8.0, 2.0),
+                (5.0, -1.0, 8.0, 2.0),
+                (-1.0, -13.0, 2.0, 8.0),
+                (-1.0, 5.0, 2.0, 8.0),
+            ] {
+                aim.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(x),
+                        top: Val::Px(y),
+                        width: Val::Px(w),
+                        height: Val::Px(h),
+                        ..default()
+                    },
+                    BackgroundColor(BRIGHT),
+                ));
+            }
+        });
+    // At the top: the mode, and the paint in hand. (The keys are on the card of the keys.)
     commands.spawn((
         InGame,
         BuildHud,
         Visibility::Hidden,
+        Pickable::IGNORE,
         Node {
             position_type: PositionType::Absolute,
             width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
+            top: Val::Px(16.0),
             justify_content: JustifyContent::Center,
-            align_items: AlignItems::Center,
             ..default()
         },
-        children![text("+", 26.0)],
-    ));
-    // At the top: the mode, the paint, the keys.
-    commands.spawn((
-        InGame,
-        BuildHud,
-        Visibility::Hidden,
-        Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            top: Val::Px(96.0),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: Val::Px(6.0),
-            ..default()
-        },
-        children![
-            (
-                Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(10.0),
-                    ..default()
-                },
-                children![
-                    text(t("Build mode  ·  the Compass", "Mode construction  ·  le Compas"), 18.0),
-                    (
-                        Swatch,
-                        Node {
-                            width: Val::Px(22.0),
-                            height: Val::Px(22.0),
-                            border: UiRect::all(Val::Px(2.0)),
-                            ..default()
-                        },
-                        BorderColor::all(Color::srgb(0.95, 0.75, 0.35)),
-                        BackgroundColor(Color::WHITE),
-                    ),
-                ],
-            ),
-            text(
-                t(
-                    "left click remove   ·   right click place   ·   wheel material   ·   middle click pick the aimed material   ·   Backspace undo",
-                    "clic gauche retirer   ·   clic droit poser   ·   molette matière   ·   clic milieu prendre la matière visée   ·   Retour arrière annuler",
+        children![(
+            Node {
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(13.0),
+                ..ui::panel(UiRect::axes(Val::Px(16.0), Val::Px(9.0)))
+            },
+            ui::glass(WARM),
+            children![
+                ui::icon(&icons, ui::Icon::Build, 28.0, WARM),
+                (
+                    Node {
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    },
+                    children![
+                        ui::kicker(t("BUILDING", "CONSTRUCTION"), WARM),
+                        ui::label(t("The Compass", "Le Compas"), 16.0, 700, BRIGHT),
+                    ],
                 ),
-                12.0,
-            ),
-            text(
-                t(
-                    "WASD fly   ·   Space up   ·   Ctrl or C down   ·   Shift fast   ·   B put the Compass away",
-                    "ZQSD voler   ·   Espace monter   ·   Ctrl ou C descendre   ·   Maj vite   ·   B ranger le Compas",
+                ui::label(t("material", "matière"), 13.0, 400, SOFT),
+                (
+                    Swatch,
+                    Node {
+                        width: Val::Px(34.0),
+                        height: Val::Px(34.0),
+                        border: UiRect::all(Val::Px(2.0)),
+                        border_radius: ui::corners(9.0),
+                        ..default()
+                    },
+                    BorderColor::all(BRIGHT),
+                    BackgroundColor(Color::WHITE),
                 ),
-                12.0,
-            ),
-            text(
-                t(
-                    "N   new ship: its helm, where the Compass aims   ·   on foot, F near the helm to fly it",
-                    "N   nouveau vaisseau : son poste de pilotage, là où vise le Compas   ·   à pied, F près du poste pour le piloter",
-                ),
-                12.0,
-            ),
-        ],
+            ],
+        )],
     ));
 }
 

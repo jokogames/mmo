@@ -828,6 +828,14 @@ fn center(c: [i32; 2]) -> [f32; 2] {
     c.map(|v| (v as f32 + 0.5) * CELL)
 }
 
+/// The ways on foot to one point of the deck, from every cell of it (see [`Deck::guide`]).
+pub struct Guide {
+    /// For each cell, the next one on the way.
+    next: Vec<Option<u32>>,
+    /// For each cell, how far there is still to walk, metres.
+    left: Vec<f32>,
+}
+
 /// The walkable deck, as a grid, what stands on it and who.
 pub struct Deck {
     min: [i32; 2],
@@ -1014,6 +1022,121 @@ impl Deck {
             let t = i as f32 / n as f32;
             ok(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
         })
+    }
+
+    /// The quickest ways on foot to a point from everywhere, keeping to the middle of corridors
+    /// and lanes, and off what `avoid` says (as well as what stands on the deck).
+    pub fn guide(&self, to: [f32; 2], avoid: impl Fn([f32; 2]) -> bool) -> Guide {
+        let count = self.cells.len();
+        let at = |i: usize| {
+            let (x, z) = (i as i32 % self.size[0], i as i32 / self.size[0]);
+            [x + self.min[0], z + self.min[1]]
+        };
+        let open: Vec<bool> = (0..count)
+            .map(|i| {
+                let p = center(at(i));
+                matches!(self.cells[i], Cell::Floor(_))
+                    && self.walkable(p[0], p[1], BODY)
+                    && !avoid(p)
+            })
+            .collect();
+        const AROUND: [[i32; 2]; 8] = [
+            [0, 1],
+            [0, -1],
+            [1, 0],
+            [-1, 0],
+            [1, 1],
+            [1, -1],
+            [-1, 1],
+            [-1, -1],
+        ];
+        let near = |c: [i32; 2], d: [i32; 2]| self.index(c[0] + d[0], c[1] + d[1]);
+        // Beside something, a step counts for half as much again.
+        let tight: Vec<bool> = (0..count)
+            .map(|i| {
+                let c = at(i);
+                AROUND.iter().any(|d| near(c, *d).is_none_or(|n| !open[n]))
+            })
+            .collect();
+        let mut next = vec![None; count];
+        let mut left = vec![f32::INFINITY; count];
+        let mut cost = vec![u32::MAX; count];
+        let mut queue = std::collections::BinaryHeap::new();
+        let goal = cell_of(to);
+        if let Some(g) = self.index(goal[0], goal[1]) {
+            next[g] = Some(g as u32);
+            left[g] = 0.0;
+            cost[g] = 0;
+            queue.push(std::cmp::Reverse((0u32, g)));
+        }
+        while let Some(std::cmp::Reverse((so_far, i))) = queue.pop() {
+            if so_far > cost[i] {
+                continue;
+            }
+            let c = at(i);
+            for d in AROUND {
+                let Some(n) = near(c, d).filter(|n| open[*n]) else {
+                    continue;
+                };
+                let slant = d[0] != 0 && d[1] != 0;
+                // Never across a corner, nor through something between two cells.
+                let clear = |d| near(c, d).is_some_and(|n| open[n]);
+                if slant && !(clear([d[0], 0]) && clear([0, d[1]])) {
+                    continue;
+                }
+                let (a, b) = (center(c), center(at(n)));
+                let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                if open[i] && !self.walkable(mid[0], mid[1], BODY) {
+                    continue;
+                }
+                let (step, length) = if slant {
+                    (14, CELL * std::f32::consts::SQRT_2)
+                } else {
+                    (10, CELL)
+                };
+                let total = so_far + if tight[n] { step * 3 / 2 } else { step };
+                if total < cost[n] {
+                    cost[n] = total;
+                    next[n] = Some(i as u32);
+                    left[n] = left[i] + length;
+                    queue.push(std::cmp::Reverse((total, n)));
+                }
+            }
+        }
+        Guide { next, left }
+    }
+
+    /// The way ahead by a guide from where one is, for a number of steps: points at the cells'
+    /// middles, each with how far there is still to walk from it. Empty when there is none.
+    pub fn ahead(&self, guide: &Guide, from: [f32; 2], steps: usize) -> Vec<([f32; 2], f32)> {
+        let c = cell_of(from);
+        // Standing beside something, the nearest cell that has a way.
+        let start = (-2i32..=2)
+            .flat_map(|z| (-2i32..=2).map(move |x| [x, z]))
+            .map(|d| [c[0].saturating_add(d[0]), c[1].saturating_add(d[1])])
+            .filter_map(|n| Some((n, self.index(n[0], n[1])?)))
+            .filter(|(n, i)| guide.next[*i].is_some() && (*n == c || self.sees(from, center(*n))))
+            .min_by(|a, b| {
+                let far = |n: [i32; 2]| {
+                    let p = center(n);
+                    (p[0] - from[0]).hypot(p[1] - from[1])
+                };
+                far(a.0).total_cmp(&far(b.0))
+            });
+        let Some((_, mut i)) = start else {
+            return Vec::new();
+        };
+        let mut way = Vec::new();
+        for _ in 0..steps {
+            let x = i as i32 % self.size[0] + self.min[0];
+            let z = i as i32 / self.size[0] + self.min[1];
+            way.push((center([x, z]), guide.left[i]));
+            match guide.next[i] {
+                Some(n) if n as usize != i => i = n as usize,
+                _ => break,
+            }
+        }
+        way
     }
 
     /// Each cell's next step toward `to` (breadth first, from it back, round what stands on the
@@ -2102,6 +2225,43 @@ mod tests {
                 room.fr
             );
         }
+    }
+
+    #[test]
+    fn the_guide_leads_to_a_ship_from_every_room() {
+        let deck = deck();
+        let pad = crate::rules::pads()[40];
+        let spot = crate::rules::boarding_spot(pad);
+        let goal = [spot[0], spot[2]];
+        // Round the ships on their pads, not through them.
+        let on_a_pad = |p: [f32; 2]| {
+            crate::rules::pads()
+                .iter()
+                .any(|pad| (p[0] - pad[0]).abs() < 4.0 && (p[1] - pad[2]).abs() < 5.0)
+        };
+        let guide = deck.guide(goal, on_a_pad);
+        let mut rng = Rng::new(7);
+        for (k, room) in rooms().iter().enumerate() {
+            if k == PASSAGE {
+                continue;
+            }
+            let from = deck.somewhere(k, &mut rng).unwrap();
+            if on_a_pad(from) {
+                continue;
+            }
+            let way = deck.ahead(&guide, from, 2_000);
+            let (end, left) = *way.last().unwrap();
+            assert!(left == 0.0, "{}", room.en);
+            assert!((end[0] - goal[0]).hypot(end[1] - goal[1]) < 2.0);
+            for pair in way.windows(2) {
+                assert!(pair[1].1 < pair[0].1);
+                assert!(!on_a_pad(pair[0].0));
+            }
+            // About as short as the shortest there is.
+            let shortest = deck.path(from, goal).len() as f32 * CELL;
+            assert!(way[0].1 < shortest * 1.15 + 6.0, "{} {shortest}", way[0].1);
+        }
+        assert!(deck.ahead(&guide, [1.0e12, 0.0], 10).is_empty());
     }
 
     #[test]
