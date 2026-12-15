@@ -68,12 +68,12 @@ const NAMES: [&str; 40] = [
     "Hamal",
 ];
 
-/// A bot's name: `Bot-<star>`.
+/// A bot's name: a star's (everyone is told it is a bot: see `ServerMessage::Joined`).
 pub fn name(index: usize) -> String {
     let star = NAMES[index % NAMES.len()];
     match index / NAMES.len() {
-        0 => format!("Bot-{star}"),
-        n => format!("Bot-{star}{}", n + 1),
+        0 => star.to_string(),
+        n => format!("{star}-{}", n + 1),
     }
 }
 
@@ -100,11 +100,18 @@ pub async fn fleet(url: String, count: usize) {
             let mut rng = Rng::new(0xB07 ^ (index as u64 * 7919));
             let first = rng.range(0.0, 60.0);
             tokio::time::sleep(Duration::from_secs_f32(first)).await;
-            let name = name(index);
+            let (mut index, mut name) = (index, name(index));
             loop {
                 match play(&url, &name, &mut rng).await {
                     Ok(()) => {}
-                    Err(error) => println!("{name}: {error:#}"),
+                    Err(error) => {
+                        println!("{name}: {error:#}");
+                        if error.is::<Refused>() {
+                            // A player has that name: another one, no other bot's.
+                            index += count;
+                            name = self::name(index);
+                        }
+                    }
                 }
                 // Away a while, then back.
                 tokio::time::sleep(Duration::from_secs_f32(rng.range(15.0, 70.0))).await;
@@ -112,6 +119,18 @@ pub async fn fleet(url: String, count: usize) {
         });
     }
 }
+
+/// The server would not have a bot of that name.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "refused: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// What a bot is doing.
 enum Doing {
@@ -179,7 +198,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
         if let Message::Text(text) = frame {
             match decode::<ServerMessage>(&text)? {
                 ServerMessage::Welcome(welcome) => break welcome,
-                ServerMessage::Rejected { reason } => bail!("rejected: {reason}"),
+                ServerMessage::Rejected { reason } => return Err(Refused(reason).into()),
                 _ => {}
             }
         }

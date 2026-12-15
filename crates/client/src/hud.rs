@@ -290,7 +290,7 @@ fn spawn_hud(mut commands: Commands, session: Res<Session>) {
             ..default()
         },
         Visibility::Hidden,
-        children![text("◆", 22.0, DONE), (WaypointLabel, text("", 13.0, DONE)),],
+        children![text("◆", 30.0, DONE), (WaypointLabel, text("", 16.0, DONE)),],
     ));
 }
 
@@ -424,7 +424,8 @@ fn quest_done_message(
     shadow.color = SHADOW.with_alpha(0.9 * alpha);
 }
 
-/// The marker on where the active quest leads, with its distance; kept at the screen's edge when
+/// The marker on the player's own ship while they are on foot, whatever the quest, then on where
+/// the active quest leads while they fly, with its distance; kept at the screen's edge when
 /// the place is off screen or behind.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn waypoint(
@@ -436,6 +437,9 @@ fn waypoint(
     players: Query<&Transform, With<Player>>,
     mut markers: Query<(&mut Node, &mut Visibility), With<Waypoint>>,
     mut labels: Query<&mut Text, With<WaypointLabel>>,
+    session: Res<Session>,
+    helm: Option<Res<crate::ship::Helm>>,
+    ships: Query<(&crate::ship::Ship, &Transform), Without<Player>>,
     flown: Query<&crate::ship::Ship, With<crate::ship::Helmed>>,
 ) {
     let (Ok((mut node, mut visibility)), Ok(mut label)) =
@@ -443,10 +447,19 @@ fn waypoint(
     else {
         return;
     };
-    let target = journal
-        .as_ref()
-        .and_then(|j| j.active())
-        .and_then(|q| q.target);
+    let on_foot = helm.is_none_or(|h| h.ship.is_none());
+    let target = if on_foot {
+        ships
+            .iter()
+            .find(|(ship, _)| ship.waits_for(&session.name))
+            .map(|(_, at)| at.translation)
+    } else {
+        journal
+            .as_ref()
+            .and_then(|j| j.active())
+            .filter(|q| q.id == crate::journal::FIRST_ORE)
+            .and_then(|q| q.target)
+    };
     // Only in the station's own frame: the quests' places are aboard or near it.
     let away = flown
         .single()
@@ -483,15 +496,16 @@ fn waypoint(
         at = Vec2::new(size.x - at.x, size.y);
     }
     // Kept inside the screen, clear of the lines along its top and bottom.
-    at = at.clamp(Vec2::new(85.0, 170.0), size - Vec2::new(85.0, 70.0));
+    at = at.clamp(Vec2::new(85.0, 170.0), size - Vec2::new(85.0, 105.0));
     node.left = Val::Px(at.x - 120.0);
-    node.top = Val::Px(at.y - 14.0);
+    node.top = Val::Px(at.y - 18.0);
     node.width = Val::Px(240.0);
     let _ = player;
     let distance = eye.translation().distance(world);
-    let what = match journal.as_ref().and_then(|j| j.active()) {
-        Some(q) if q.id == crate::journal::FIRST_ORE => t("Great asteroid", "Gros astéroïde"),
-        _ => t("Your ship", "Votre vaisseau"),
+    let what = if on_foot {
+        t("Your ship", "Votre vaisseau")
+    } else {
+        t("Great asteroid", "Gros astéroïde")
     };
     let wanted = if distance >= 10_000.0 {
         format!("{what}  {:.1} km", distance / 1000.0)

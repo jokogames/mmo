@@ -79,11 +79,11 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
                 title: t("Reach your ship", "Rejoindre votre vaisseau"),
                 description: t(
                     "Your shuttle is waiting for you on its pad, in the hangar of the Eternal \
-                     Encounter: follow the marker on the screen. Behind you is the whole station to \
-                     visit; from anywhere in it, the glowing chevrons on the ground lead back here.",
+                     Encounter: follow the marker on the screen, to the beam of green light. Behind \
+                     you is the whole station to visit.",
                     "Votre navette vous attend sur son pad, dans le hangar de l'Éternelle \
-                     Rencontre : suivez le repère à l'écran. Derrière vous, toute la station se \
-                     visite ; d'où que vous soyez, les chevrons lumineux au sol ramènent ici.",
+                     Rencontre : suivez le repère à l'écran, jusqu'au faisceau de lumière verte. \
+                     Derrière vous, toute la station se visite.",
                 ),
                 target: Some(own_boarding_spot(&session)),
                 reached_there: true,

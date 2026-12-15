@@ -97,6 +97,9 @@ The project will be renamed (probably "Big Rip").
   rooms and corridors (lounges, technical and scientific centres, cabins) that can all be visited.
   It is peopled with NPCs that do nothing for now, and the bots stroll in it, without aim for now.
   On reconnecting, one is where one was last.
+- 2026-12-15: No arrows on the ground: the player's own ship is what is well marked, always (a
+  marker on the screen while on foot, a beam of light over the ship). Bots have no "Bot-" in their
+  names: the "bot" tag beside it says it.
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status
@@ -198,8 +201,8 @@ Capture scenarios `tunnel`, `stop`, `stopped`.
 Then (protocol 12, 2026-12-15): the station's plan moved to `mmo_protocol::deck`, shared by the
 game, the server and the bots: a hangar of 232 by 140 m with 84 pads, the gate, then thirty rooms
 and fourteen cabins along corridors that all loop. The light along a corridor's edges tells the
-quarter (green: science, amber: the works, magenta: living quarters, white: the middle), chevrons
-on the ground lead back to the hangar from everywhere, the rooms' names are over their doors. Its
+quarter (green: science, amber: the works, magenta: living quarters, white: the middle), the
+rooms' names are over their doors. Its
 tests check that every room can be reached and left; change `deck::PLAN` when rooms move (the
 server then sets the old save aside, places and voxel changes of the old plan being lost). The
 furniture is in `station/furniture.rs`; the people (`Npc`, placed by the plan), the lights and what

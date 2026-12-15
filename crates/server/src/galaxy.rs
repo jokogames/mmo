@@ -213,6 +213,7 @@ impl Galaxy {
                             record.place = None;
                         }
                     }
+                    let renamed = rename_bots(&mut saved);
                     return Ok(Self {
                         info: galaxy_info(&saved.id, saved.seed),
                         path,
@@ -245,7 +246,7 @@ impl Galaxy {
                         flights: HashMap::new(),
                         homes: HashMap::new(),
                         nav: Nav::new(),
-                        dirty: replanned,
+                        dirty: replanned || renamed,
                     });
                 }
                 _ => {
@@ -284,6 +285,11 @@ impl Galaxy {
     /// The universe clock: seconds since the galaxy was created.
     pub fn time(&self) -> f64 {
         now() - self.epoch
+    }
+
+    /// Whether that name is someone else's: a bot's for a player, a player's for a bot.
+    pub fn name_taken(&self, name: &str, bot: bool) -> bool {
+        self.players.get(name).is_some_and(|r| r.bot != bot)
     }
 
     /// A player connects: a known one finds where they were, on foot or at the controls of the ship
@@ -963,6 +969,28 @@ impl Galaxy {
     }
 }
 
+/// Bots were once called `Bot-<star>`: they keep their records and their ships under the star's
+/// name alone, unless a player has it. Whether any was renamed.
+fn rename_bots(saved: &mut Saved) -> bool {
+    let names: Vec<(String, String)> = saved
+        .players
+        .iter()
+        .filter(|(_, record)| record.bot)
+        .filter_map(|(old, _)| Some((old.clone(), old.strip_prefix("Bot-")?.to_string())))
+        .filter(|(_, new)| !saved.players.contains_key(new))
+        .collect();
+    for (old, new) in &names {
+        if let Some(record) = saved.players.remove(old) {
+            saved.players.insert(new.clone(), record);
+        }
+        for ship in saved.ships.values_mut().filter(|s| s.owner == *old) {
+            ship.owner = new.clone();
+            ship.name = ship.name.replace(old, new);
+        }
+    }
+    !names.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1474,6 +1502,27 @@ mod tests {
         assert_eq!(welcome.quests_done, vec!["reach-ship".to_string()]);
         let aside = std::fs::read_to_string(dir.join("test.plan-1.json")).unwrap();
         assert_eq!(aside, older);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn bots_lose_their_prefix_and_keep_their_ships() {
+        let dir = temp("bot-names-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let vega = galaxy.arrive("Bot-Vega", true).1.unwrap();
+        galaxy.arrive("Bot-Rigel", true);
+        galaxy.arrive("Rigel", false);
+        galaxy.save().unwrap();
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        assert!(!galaxy.players.contains_key("Bot-Vega"));
+        let ship = galaxy.arrive("Vega", true).1.unwrap();
+        assert_eq!((ship.id, ship.owner.as_str()), (vega.id, "Vega"));
+        assert_eq!(ship.name, "Navette de Vega");
+        // A player and a bot never share a name.
+        assert!(galaxy.players.contains_key("Bot-Rigel"));
+        assert!(galaxy.name_taken("Rigel", true) && !galaxy.name_taken("Rigel", false));
+        assert!(galaxy.name_taken("Vega", false) && !galaxy.name_taken("Vega", true));
+        assert!(!galaxy.name_taken("Altair", true));
         std::fs::remove_dir_all(dir).ok();
     }
 

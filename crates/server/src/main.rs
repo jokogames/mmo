@@ -176,6 +176,8 @@ async fn serve(
                 ))
             } else if !is_valid_name(&name) {
                 Some("names are 3 to 24 letters, digits, - or _".to_string())
+            } else if galaxy.lock().await.name_taken(&name, bot) {
+                Some(format!("{name} is someone else's name here: pick another"))
             } else {
                 None
             };

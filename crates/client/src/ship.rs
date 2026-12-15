@@ -86,7 +86,10 @@ impl Plugin for ShipPlugin {
             .init_resource::<Autopilot>()
             .add_systems(
                 OnEnter(Screen::Playing),
-                (start.after(crate::station::spawn_station), spawn_hud),
+                (
+                    (start, spawn_beam).after(crate::station::spawn_station),
+                    spawn_hud,
+                ),
             )
             .add_systems(
                 Update,
@@ -99,6 +102,7 @@ impl Plugin for ShipPlugin {
                     warp_along,
                     place_in_frames,
                     lasers,
+                    place_beam,
                     show_hud,
                 )
                     .chain()
@@ -139,6 +143,69 @@ pub struct Ship {
     pub frame: Frame,
     /// Its ultra-boost under way.
     pub warp: Option<Warp>,
+}
+
+impl Ship {
+    /// Whether it is this player's own ship, waiting for them at the station.
+    pub fn waits_for(&self, name: &str) -> bool {
+        self.starter && self.owner == name && self.frame == Frame::Station && self.warp.is_none()
+    }
+}
+
+/// The beam of light over the player's own ship, seen from across the hangar.
+#[derive(Component)]
+struct OwnBeam;
+const BEAM_HEIGHT: f32 = 34.0;
+
+fn spawn_beam(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    stations: Query<Entity, With<Station>>,
+) {
+    let Ok(station) = stations.single() else {
+        return;
+    };
+    // A thin bright core in a wider glow.
+    for (radius, alpha) in [(0.12, 0.85), (0.55, 0.22)] {
+        commands.spawn((
+            InGame,
+            OwnBeam,
+            Mesh3d(meshes.add(Cylinder::new(radius, BEAM_HEIGHT).mesh().resolution(12))),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: Color::srgba(0.3, 1.0, 0.5, alpha),
+                alpha_mode: AlphaMode::Add,
+                unlit: true,
+                ..default()
+            })),
+            Transform::default(),
+            Visibility::Hidden,
+            bevy::light::NotShadowCaster,
+            ChildOf(station),
+        ));
+    }
+}
+
+/// The beam stands over the ship while the player is on foot.
+fn place_beam(
+    session: Res<Session>,
+    helm: Res<Helm>,
+    ships: Query<(&Ship, &Transform), Without<OwnBeam>>,
+    mut beams: Query<(&mut Transform, &mut Visibility), With<OwnBeam>>,
+) {
+    let own = ships
+        .iter()
+        .find(|(ship, _)| helm.ship.is_none() && ship.waits_for(&session.name));
+    for (mut at, mut seen) in &mut beams {
+        seen.set_if_neq(if own.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+        if let Some((_, ship)) = own {
+            at.translation = ship.translation + Vec3::Y * (2.0 + BEAM_HEIGHT / 2.0);
+        }
+    }
 }
 
 /// The ore the player has brought back, all told.

@@ -65,42 +65,7 @@ pub fn station(deck: &Deck) -> Grid {
     ] {
         futurist::chandelier(&mut grid, &p, ROSE + Vec2::new(x, z), ceiling);
     }
-    guide(&mut grid, &p, deck);
     grid
-}
-
-/// The way back to the hangar from anywhere, inlaid in the deck: chevrons of cyan light every few
-/// steps along the corridors, from every door to the hangar's entrance, all the ways joining into
-/// one tree (each player's own ship waits on a pad of its own there; the journal points to it).
-fn guide(grid: &mut Grid, p: &Paints, deck: &Deck) {
-    let end = [rules::ENTRANCE[0], rules::ENTRANCE[2]];
-    let mut chevrons: Vec<([f32; 2], [f32; 2])> = Vec::new();
-    for door in &deck.doors {
-        for pair in deck.path(door.at, end).windows(2) {
-            let [x, z] = pair[0].map(|v| (v / CELL).floor() as i32);
-            let open = deck
-                .room_at(pair[0][0], pair[0][1])
-                .is_some_and(|r| matches!(r.kind, Kind::Corridor | Kind::Promenade | Kind::Gate));
-            if open && (x + z).rem_euclid(3) == 0 && !chevrons.iter().any(|c| c.0 == pair[0]) {
-                chevrons.push((pair[0], pair[1]));
-            }
-        }
-    }
-    for (a, b) in chevrons {
-        let (a, b) = (Vec3::new(a[0], 0.0, a[1]), Vec3::new(b[0], 0.0, b[1]));
-        let along = (b - a).normalize_or(Vec3::NEG_Z);
-        let side = along.cross(Vec3::Y);
-        grid.shape(
-            a - Vec3::new(1.0, 0.5, 1.0),
-            a + Vec3::new(1.0, 0.0, 1.0),
-            |c| {
-                let d = (c - a).with_y(0.0);
-                let (t, s) = (d.dot(along), d.dot(side));
-                let v = t + 0.6 * s.abs();
-                (c.y > -0.25 && (-0.1..0.3).contains(&v) && s.abs() < 0.85).then_some(p.neon_cyan)
-            },
-        );
-    }
 }
 
 /// The middle of the promenade: the compass rose, under the middle chandelier.
