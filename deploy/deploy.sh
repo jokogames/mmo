@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Project MMO and puts it online, in one run: the galaxy server for Linux (static, musl),
+# Builds MMO and puts it online, in one run: the galaxy server for Linux (static, musl),
 # the game for the browser (wasm), then the upload and the install, on the model of star-racer's.
 # The machine must have been set up once with deploy/setup.sh (docs/deploy.md).
 #
@@ -127,4 +127,4 @@ echo "    page $page, module ${module_type:-?}, websocket $ws"
 old=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "https://$host/project-mmo/play/")
 echo "    old address: $old"
 [[ "$old" == "301 $url"play/ ]] || die "/project-mmo/play/ does not redirect to $web_path/play/"
-printf '\033[32mProject MMO is live at %s\033[0m\n' "$url"
+printf '\033[32mMMO is live at %s\033[0m\n' "$url"

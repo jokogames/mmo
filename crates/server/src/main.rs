@@ -11,7 +11,7 @@
 //! connecting to it over its WebSocket like anyone else and held to the same rules (`mmo-bots`).
 //!
 //! Deployed, it listens on the loopback only (`--host 127.0.0.1`), behind Apache, which carries
-//! `wss://<host>/project-mmo/ws` to it (docs/deploy.md).
+//! `wss://<host>/mmo/play/ws` to it (docs/deploy.md).
 
 mod galaxy;
 

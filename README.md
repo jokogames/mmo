@@ -1,4 +1,4 @@
-# Project MMO
+# MMO
 
 A block-building space sandbox: you wake up as a probe in a star system of your own.
 
@@ -14,7 +14,7 @@ This builds in release, starts a local galaxy server and opens the game. `-Debug
 `-Clients 2`, `-ServerOnly`, `-Online`, `-Web` and the rest are listed by `./run.ps1 -Help`
 (`./run.sh --help`, where they are written `--debug`, `--server-only`...).
 
-Landing page: https://jokogames.com/project-mmo/, the game in the browser at
-https://jokogames.com/project-mmo/play/
+Landing page: https://jokogames.com/mmo/, the game in the browser at
+https://jokogames.com/mmo/play/
 
 See [docs/](docs/README.md).

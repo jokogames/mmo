@@ -1,4 +1,4 @@
-# Project MMO
+# MMO
 
 A space MMO in our own universe, a "small Star Citizen" or "small EVE Online": real sizes, real
 distances, real gravity, the cosmos to be generated as in No Man's Sky. The player is a person,
@@ -45,8 +45,8 @@ The project will be renamed (probably "Big Rip").
   options are the same in every Joko Games project: keep them so.
 - 2026-12-03: Online in the browser, its server on the same machine behind Apache, deployed by
   GitHub Actions.
-- 2026-12-08: The publisher is Joko Games: the repository is `jokogames/project-mmo` on GitHub and
-  the game is at https://jokogames.com/project-mmo/ (it was at primo-ideas.xyz before). The deploy
+- 2026-12-08: The publisher is Joko Games: the repository is `jokogames/mmo` on GitHub and
+  the game is at https://jokogames.com/mmo/ (it was at primo-ideas.xyz before). The deploy
   target comes only from the `DEPLOY_HOST`, `DEPLOY_USER` and `DEPLOY_SSH_KEY` secrets.
 - 2026-12-08: CI and deployment run only on a version tag (`v*`, matching the version in
   `Cargo.toml`), as in the user's other repositories: `.github/workflows/ci.yml`, a Build job
@@ -140,7 +140,7 @@ gallery, a 132 m spaceport with four ships, lofted hulls, and the giant station 
 rings, lit spires, solar arrays); glitches fixed (walls flickering at their foot, holes over
 doorways, the Sun lighting the deck from beneath, the camera going through ceilings, the marker
 over the HUD and the arrival message). Then the web: the server and the game speak WebSocket,
-the client builds for wasm (WebGL2), and the game is online at https://primo-ideas.xyz/project-mmo/,
+the client builds for wasm (WebGL2), and the game is online at https://jokogames.com/mmo/,
 deployed by GitHub Actions on every push to `main`. The menu and the HUD fit narrow windows; on a
 phone or a tablet the page says the game is played on a computer.
 

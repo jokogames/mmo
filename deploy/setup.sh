@@ -1,5 +1,5 @@
 #!/bin/sh
-# Sets a machine up for Project MMO, once, as root, beside whatever else it serves. Idempotent: run it again and it changes nothing that is
+# Sets a machine up for MMO, once, as root, beside whatever else it serves. Idempotent: run it again and it changes nothing that is
 # already right. `--dry-run` says what it would do and does nothing.
 #
 # It makes, if missing:
@@ -67,7 +67,7 @@ if [ ! -d "$OLD_DIR" ]; then
 fi
 
 unit_text="[Unit]
-Description=Project MMO galaxy server
+Description=MMO galaxy server
 After=network.target
 
 [Service]
@@ -95,7 +95,7 @@ if [ ! -f "$UNIT" ] || [ "$(cat "$UNIT")" != "$(printf '%s' "$unit_text")" ]; th
     fi
 fi
 
-conf_text="# Project MMO, at /$SLUG/: its landing page, and the game at /$SLUG/play/, served from
+conf_text="# MMO, at /$SLUG/: its landing page, and the game at /$SLUG/play/, served from
 # $WEB_DIR; its server's WebSocket beside the game, at /$SLUG/play/ws. The old address /$NAME/
 # redirects there, but its WebSockets (play/ws, and ws from before the game moved to play/) still
 # reach the server, for the games already installed or open. Included from the :443 virtual host

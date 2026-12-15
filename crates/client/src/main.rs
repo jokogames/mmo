@@ -30,6 +30,8 @@ mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod update;
 mod voxel;
+#[cfg(not(target_arch = "wasm32"))]
+mod window_icon;
 
 use bevy::prelude::*;
 use mmo_protocol::Welcome;
@@ -135,7 +137,7 @@ fn main() {
     }
 
     let mut window = Window {
-        title: format!("Project MMO v{}", env!("CARGO_PKG_VERSION")),
+        title: format!("MMO v{}", env!("CARGO_PKG_VERSION")),
         // In the browser: the canvas fills the page.
         fit_canvas_to_parent: true,
         ..default()
@@ -152,6 +154,8 @@ fn main() {
 
     let auto_connect = auto_connect || capture.is_some();
     let mut app = App::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    app.add_plugins(window_icon::WindowIconPlugin);
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {

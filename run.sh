@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Project MMO: builds and runs it, in release unless told otherwise. Windows: run.ps1.
+# MMO: builds and runs it, in release unless told otherwise. Windows: run.ps1.
 #
 #   ./run.sh                            build, start a local server, play
 #   ./run.sh --skip-build --clients 2   two windows on the same galaxy, already built

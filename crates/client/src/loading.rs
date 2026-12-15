@@ -136,10 +136,7 @@ fn start(mut commands: Commands, time: Res<Time>, mut budget: ResMut<MeshBudget>
             GlobalZIndex(20),
         ))
         .with_children(|root| {
-            root.spawn((
-                label("PROJECT MMO", 58.0, TEXT),
-                bevy::text::LetterSpacing::Px(9.0),
-            ));
+            root.spawn((label("MMO", 58.0, TEXT), bevy::text::LetterSpacing::Px(9.0)));
             root.spawn(label(
                 t(
                     "Docking at the Eternal Encounter",

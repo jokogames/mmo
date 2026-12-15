@@ -52,6 +52,9 @@ bevy = { version = "0.19.1", default-features = false, features = ["png"] }
 tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
 # Installers and updates (src/update.rs); vpk in the CI is pinned to the same version.
 velopack = "=1.3.39-g8d2844f"
+# The window's icon (src/window_icon.rs): Bevy has no setting for it, so it is given to winit, in the
+# version Bevy uses, adding none of its features.
+winit = { version = "0.30.13", default-features = false }
 # The system's language (src/lang.rs).
 sys-locale = "0.3"
 
@@ -73,3 +76,7 @@ web-sys = { version = "0.3.107", features = [
     "WebSocket",
     "Window",
 ] }
+
+# The program's icon on Windows (build.rs).
+[build-dependencies]
+winresource = "0.1"

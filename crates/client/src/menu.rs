@@ -155,7 +155,7 @@ fn spawn_menu(
         ))
         .with_children(|root| {
             root.spawn((
-                label("PROJECT MMO", 58.0, TEXT),
+                label("MMO", 58.0, TEXT),
                 bevy::text::LetterSpacing::Px(9.0),
                 TextLayout::justify(Justify::Center),
             ));

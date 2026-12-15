@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs a new Project MMO build on a machine already set up for it (deploy/setup.sh, once). It
+# Installs a new MMO build on a machine already set up for it (deploy/setup.sh, once). It
 # runs as root, from the directory the archive was unpacked into, called by deploy/deploy.sh.
 #
 # It replaces two things and nothing else: the server binary and the web client, then restarts

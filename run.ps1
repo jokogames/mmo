@@ -1,4 +1,4 @@
-# Project MMO: builds and runs it, in release unless told otherwise. Linux and macOS: run.sh.
+# MMO: builds and runs it, in release unless told otherwise. Linux and macOS: run.sh.
 #
 #   ./run.ps1                         build, start a local server, play
 #   ./run.ps1 -SkipBuild -Clients 2   two windows on the same galaxy, already built
