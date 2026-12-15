@@ -40,8 +40,9 @@ The project will be renamed (probably "Big Rip").
 - 2026-11-25: Whatever can sensibly be written in Rust is written in Rust.
 - 2026-11-25: One server instance is one galaxy. Galaxies will be linked, so a player must be able
   to move from one server to another.
-- 2026-11-25: The game must be playable with `./scripts/run-release.ps1`, or
-  `./scripts/run-release.sh` on Linux (it builds, starts a local server and opens the game).
+- 2026-12-15: The game must be playable with `./run.ps1`, or `./run.sh` on Linux (it builds, starts
+  a local server and opens the game), in release unless given `-Debug`; `-Test` runs the tests. The
+  options are the same in every Joko Games project: keep them so.
 - 2026-12-03: Online in the browser, its server on the same machine behind Apache, deployed by
   GitHub Actions.
 - 2026-12-08: The publisher is Joko Games: the repository is `jokogames/project-mmo` on GitHub and
