@@ -207,10 +207,24 @@ async fn serve(
             },
         ))
         .ok();
-        // Their ship out on its pad, for the others (it is in their own welcome).
+        // Their ship out, for the others (it is in their own welcome).
         if let Some(ship) = out {
             let ship = Box::new(ship);
             news.send((presence, ServerMessage::ShipAdded { ship }))
+                .ok();
+        }
+        // Back at the controls they held.
+        for ship in welcome
+            .ships
+            .iter()
+            .filter(|s| s.pilot.as_deref() == Some(name.as_str()))
+        {
+            println!(
+                "{address}: {name}: back at the controls of ship {}",
+                ship.id
+            );
+            let (ship, pilot) = (ship.id, ship.pilot.clone());
+            news.send((presence, ServerMessage::Piloted { ship, pilot }))
                 .ok();
         }
         (heard, presence, welcome, others)
@@ -232,8 +246,8 @@ async fn serve(
     // However the connection ended, the others see them go.
     {
         let mut galaxy = galaxy.lock().await;
-        // Whatever ship they piloted, they leave.
-        for (ship, pilot) in galaxy.pilot(presence, &name, None) {
+        // Whatever ship they piloted, they leave, until they return.
+        for (ship, pilot) in galaxy.let_go(presence, &name) {
             news.send((EVERYONE, ServerMessage::Piloted { ship, pilot }))
                 .ok();
         }
@@ -466,7 +480,7 @@ mod tests {
         let mut alpha = connect(port, "Alpha").await;
         assert!(matches!(next(&mut alpha).await, ServerMessage::Welcome(_)));
         let place = Place {
-            position: [5.0, 0.0, 4.0],
+            position: [5.0, 0.0, -78.0],
             heading: 1.0,
         };
         alpha
@@ -502,7 +516,7 @@ mod tests {
         );
 
         let moved = Place {
-            position: [6.0, 0.0, 5.0],
+            position: [6.0, 0.0, -79.0],
             heading: 2.0,
         };
         beta.send(Message::text(encode(&ClientMessage::Moved {
@@ -561,9 +575,9 @@ mod tests {
             ServerMessage::ShipAdded { .. }
         ));
 
-        // Started by the cabin's door, within Alpha's reach.
+        // Started by where one arrives, within Alpha's reach.
         let place = mmo_protocol::ShipPlace {
-            position: [6.125, 0.875, 4.125],
+            position: [6.125, 0.875, -80.125],
             rotation: [0.0, 0.0, 0.0, 1.0],
             frame: mmo_protocol::nav::Frame::Station,
         };
@@ -598,7 +612,7 @@ mod tests {
         assert_eq!(next(&mut alpha).await, piloted);
 
         let moved = mmo_protocol::ShipPlace {
-            position: [6.0, 12.0, 0.0],
+            position: [6.0, 12.0, -84.0],
             ..place
         };
         alpha

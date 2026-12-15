@@ -92,7 +92,12 @@ The project will be renamed (probably "Big Rip").
 - 2026-12-15: The names of the bodies are shown in flight. Ultra-boost (speed: the ship flies
   there) and the portal (a warp: the view fades, an effect, and one is there) must look nothing
   alike. The pilot can stop whenever they want, in ultra-boost too (X).
-- The user writes in French; the game's texts are in French.
+- 2026-12-15: One starts at the entrance of the hangar (no longer in a cabin), facing the ships and
+  space. Behind it, the rest of the station is a large maze, pleasant and well thought out: many
+  rooms and corridors (lounges, technical and scientific centres, cabins) that can all be visited.
+  It is peopled with NPCs that do nothing for now, and the bots stroll in it, without aim for now.
+  On reconnecting, one is where one was last.
+- The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status
 
@@ -190,4 +195,17 @@ portal's passage (`travel::Passage`: white, a tunnel of light, white, the other 
 (`names.rs`); the client's universe clock no longer lags after long frames (`space::keep_time`).
 Capture scenarios `tunnel`, `stop`, `stopped`.
 
-Next: NPCs; more systems; the project's name (probably "Big Rip").
+Then (protocol 12, 2026-12-15): the station's plan moved to `mmo_protocol::deck`, shared by the
+game, the server and the bots: a hangar of 232 by 140 m with 84 pads, the gate, then thirty rooms
+and fourteen cabins along corridors that all loop. The light along a corridor's edges tells the
+quarter (green: science, amber: the works, magenta: living quarters, white: the middle), chevrons
+on the ground lead back to the hangar from everywhere, the rooms' names are over their doors. Its
+tests check that every room can be reached and left; change `deck::PLAN` when rooms move (the
+server then sets the old save aside, places and voxel changes of the old plan being lost). The
+furniture is in `station/furniture.rs`; the people (`Npc`, placed by the plan), the lights and what
+walls hide (`life::Sight`: neither drawn nor lit) in `station/life.rs`. Bots stroll
+(`mmo-bots`). A player comes back where they were, at the controls of the ship they flew if they
+were in flight (`PlayerRecord::helm`); the game remembers their name (`memory.rs`), by which the
+server knows them. `--name` gives one, for tests.
+
+Next: what NPCs and strolling bots do; more systems; the project's name (probably "Big Rip").

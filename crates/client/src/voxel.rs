@@ -7,7 +7,10 @@
 //! A grid has its own size of voxel: a quarter of a metre aboard, a sixteenth for a person, metres
 //! for the giant station seen from afar.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+
+// (Faster to hash than the standard ones: the station is millions of voxels.)
+use bevy::platform::collections::{HashMap, HashSet};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};

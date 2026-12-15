@@ -12,7 +12,8 @@ use std::f32::consts::TAU;
 
 use bevy::prelude::*;
 
-use super::deck::{ARRIVAL, CELL, Cell, Deck, Prop, ROOMS, Roof, Style, TOWER, props};
+use super::deck::{self, CELL, Cell, Deck, HANGAR, Kind, Prop, Roof, Room, Style, TOWER, rooms};
+use super::furniture;
 use super::futurist::{self, Paints};
 use crate::voxel::{AIR, Grid, Voxel, hash};
 use mmo_protocol::rules;
@@ -36,32 +37,57 @@ fn in_tower(x: i32, z: i32) -> bool {
 pub fn station(deck: &Deck) -> Grid {
     let mut grid = Grid::new(1.0 / PER_M);
     let p = Paints::new(&mut grid);
+    // The containers' lacquers, in the order ships already built know them by.
+    for color in [
+        [0.375, 0.16, 0.05],
+        [0.3, 0.3, 0.31],
+        [0.075, 0.175, 0.275],
+        [0.1, 0.225, 0.125],
+    ] {
+        grid.paint(color, crate::voxel::Finish::Polished);
+    }
     floors(&mut grid, &p, deck);
     walls(&mut grid, &p, deck);
     overhead(&mut grid, &p, deck);
-    for prop in props() {
-        prop_voxels(&mut grid, &p, &prop);
+    for prop in &deck.props {
+        prop_voxels(&mut grid, &p, prop);
     }
-    for at in [
-        Vec2::new(4.0, -38.0),
-        Vec2::new(4.0, -50.0),
-        Vec2::new(4.0, -62.0),
-        Vec2::new(-10.0, -50.0),
-        Vec2::new(18.0, -50.0),
+    let ceiling = rooms()
+        .iter()
+        .find(|r| r.kind == Kind::Promenade)
+        .map_or(14.0, |r| r.ceiling);
+    for (x, z) in [
+        (0.0, 0.0),
+        (0.0, 12.0),
+        (0.0, -12.0),
+        (16.0, 0.0),
+        (-16.0, 0.0),
     ] {
-        futurist::chandelier(&mut grid, &p, at, ROOMS[2].ceiling);
+        futurist::chandelier(&mut grid, &p, ROSE + Vec2::new(x, z), ceiling);
     }
     guide(&mut grid, &p, deck);
     grid
 }
 
-/// The way to the hangar, inlaid in the deck: a chevron of cyan light in every cell (each
-/// player's own ship waits on a pad of its own there; the journal points to it).
+/// The way back to the hangar from anywhere, inlaid in the deck: chevrons of cyan light every few
+/// steps along the corridors, from every door to the hangar's entrance, all the ways joining into
+/// one tree (each player's own ship waits on a pad of its own there; the journal points to it).
 fn guide(grid: &mut Grid, p: &Paints, deck: &Deck) {
-    let end = Vec3::from_array(rules::GALLERY_END);
-    let path = deck.path(ARRIVAL, end);
-    for pair in path.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
+    let end = [rules::ENTRANCE[0], rules::ENTRANCE[2]];
+    let mut chevrons: Vec<([f32; 2], [f32; 2])> = Vec::new();
+    for door in &deck.doors {
+        for pair in deck.path(door.at, end).windows(2) {
+            let [x, z] = pair[0].map(|v| (v / CELL).floor() as i32);
+            let open = deck
+                .room_at(pair[0][0], pair[0][1])
+                .is_some_and(|r| matches!(r.kind, Kind::Corridor | Kind::Promenade | Kind::Gate));
+            if open && (x + z).rem_euclid(3) == 0 && !chevrons.iter().any(|c| c.0 == pair[0]) {
+                chevrons.push((pair[0], pair[1]));
+            }
+        }
+    }
+    for (a, b) in chevrons {
+        let (a, b) = (Vec3::new(a[0], 0.0, a[1]), Vec3::new(b[0], 0.0, b[1]));
         let along = (b - a).normalize_or(Vec3::NEG_Z);
         let side = along.cross(Vec3::Y);
         grid.shape(
@@ -77,14 +103,42 @@ fn guide(grid: &mut Grid, p: &Paints, deck: &Deck) {
     }
 }
 
+/// The middle of the promenade: the compass rose, under the middle chandelier.
+const ROSE: Vec2 = Vec2::new(6.0, -38.0);
+
+/// The light along the corridors' edges tells the quarters apart: living quarters to the south,
+/// science to the west, the works to the east, white in the middle.
+fn quarter(p: &Paints, x: i32, z: i32) -> Voxel {
+    if z >= 14 {
+        p.neon_magenta
+    } else if x < -10 {
+        p.neon_green
+    } else if x >= 17 {
+        p.neon_amber
+    } else {
+        p.light
+    }
+}
+
 fn floors(grid: &mut Grid, p: &Paints, deck: &Deck) {
     for (x, z, room) in deck.floor_cells() {
-        let style = ROOMS[room as usize].style;
+        let info = &rooms()[room as usize];
+        let hull = |dx: i32, dz: i32| deck.cell(x + dx, z + dz) == Cell::Hull;
+        let corridor = info.kind == Kind::Corridor;
+        let sides = [hull(-1, 0), hull(1, 0), hull(0, -1), hull(0, 1)];
         for k in 0..PER_CELL {
             for i in 0..PER_CELL {
                 let (gx, gz) = (x * PER_CELL + i, z * PER_CELL + k);
                 let c = Vec2::new(gx as f32 + 0.5, gz as f32 + 0.5) / PER_M;
-                let top = floor_top(p, style, gx, gz, c);
+                let edge = (sides[0] && i == 1)
+                    || (sides[1] && i == 6)
+                    || (sides[2] && k == 1)
+                    || (sides[3] && k == 6);
+                let top = if corridor && edge {
+                    quarter(p, x, z)
+                } else {
+                    floor_top(p, info, gx, gz, c)
+                };
                 grid.set(IVec3::new(gx, -1, gz), top);
                 grid.set(IVec3::new(gx, -2, gz), p.grout);
             }
@@ -92,12 +146,14 @@ fn floors(grid: &mut Grid, p: &Paints, deck: &Deck) {
     }
 }
 
-fn floor_top(p: &Paints, style: Style, gx: i32, gz: i32, c: Vec2) -> Voxel {
-    match style {
+fn floor_top(p: &Paints, room: &Room, gx: i32, gz: i32, c: Vec2) -> Voxel {
+    match room.style {
         Style::Cabin => {
             // A crimson rug with a gilded border, on a parquet of dark planks.
-            if (3.5..8.5).contains(&c.x) && (2.5..8.0).contains(&c.y) {
-                let edge = (c.x - 3.5).min(8.5 - c.x).min(c.y - 2.5).min(8.0 - c.y);
+            let (min, _) = deck::bounds(room);
+            let d = c - min;
+            if (3.0..7.5).contains(&d.x) && (2.5..8.0).contains(&d.y) {
+                let edge = (d.x - 3.0).min(7.5 - d.x).min(d.y - 2.5).min(8.0 - d.y);
                 let (q, r) = (gx.rem_euclid(6), gz.rem_euclid(6));
                 return if edge < 0.3 || q == r || q == 5 - r {
                     p.trim
@@ -122,8 +178,7 @@ fn floor_top(p: &Paints, style: Style, gx: i32, gz: i32, c: Vec2) -> Voxel {
         }
         Style::Promenade => {
             // A compass rose under the middle chandelier.
-            let rose = Vec2::new(4.0, -50.0);
-            let d = c - rose;
+            let d = c - ROSE;
             let r = d.length();
             if r < 8.4 {
                 if r > 8.0 {
@@ -174,8 +229,18 @@ fn floor_top(p: &Paints, style: Style, gx: i32, gz: i32, c: Vec2) -> Voxel {
                 return p.neon_cyan;
             }
             // Each pad: a ring of light, a white disc with a magenta cross, amber lamps round it.
-            for at in rules::pads() {
-                let d = c - Vec2::new(at[0], at[2]);
+            // (The nearest one only: they stand apart.)
+            let nearest = |all: &[f32], v: f32| {
+                all.iter()
+                    .copied()
+                    .min_by(|a, b| (a - v).abs().total_cmp(&(b - v).abs()))
+                    .unwrap_or(f32::MAX)
+            };
+            {
+                let d = c - Vec2::new(
+                    nearest(&rules::PAD_COLUMNS, c.x),
+                    nearest(&rules::PAD_ROWS, c.y),
+                );
                 let r = d.length();
                 if (4.6..4.85).contains(&r) {
                     return p.neon_cyan;
@@ -203,6 +268,72 @@ fn floor_top(p: &Paints, style: Style, gx: i32, gz: i32, c: Vec2) -> Voxel {
                 p.plate
             } else {
                 p.plate2
+            }
+        }
+        Style::Lounge => {
+            // A deep carpet, a fine lozenge woven in it.
+            let (q, r) = (gx.rem_euclid(12), gz.rem_euclid(12));
+            if q == r || q == 11 - r {
+                p.trim
+            } else if (q - 6).abs() + (r - 6).abs() <= 1 {
+                p.chrome
+            } else {
+                p.plum
+            }
+        }
+        Style::Lab => {
+            // White tiles, thin dark joints, a screen's glow where a few of them meet.
+            let (q, r) = (gx.rem_euclid(8), gz.rem_euclid(8));
+            let tile = IVec3::new(gx.div_euclid(8), gz.div_euclid(8), 0);
+            if q == 0 && r == 0 && hash(tile, 4).is_multiple_of(4) {
+                p.screen
+            } else if q == 0 || r == 0 {
+                p.steel
+            } else if hash(tile, 3).is_multiple_of(5) {
+                p.pale
+            } else {
+                p.panel
+            }
+        }
+        Style::Works => {
+            // Steel gratings between plates, hazard stripes round the room.
+            let (min, max) = deck::bounds(room);
+            let edge = (c.x - min.x)
+                .min(max.x - c.x)
+                .min(c.y - min.y)
+                .min(max.y - c.y);
+            if (0.5..1.0).contains(&edge) && max.y - min.y > 4.0 {
+                return if (gx + gz).rem_euclid(8) < 4 {
+                    p.neon_amber
+                } else {
+                    p.onyx
+                };
+            }
+            let grating = (gx.div_euclid(8) + gz.div_euclid(8)).rem_euclid(3) == 0;
+            if gx.rem_euclid(8) == 0 || gz.rem_euclid(8) == 0 {
+                p.grout
+            } else if grating && (gx.rem_euclid(2) == 0 || gz.rem_euclid(2) == 0) {
+                p.dark_steel
+            } else if grating {
+                p.onyx
+            } else {
+                p.plate2
+            }
+        }
+        Style::Garden => {
+            // Lawns between paths of pale stone.
+            let (u, w) = ((c.x + 1.0).rem_euclid(10.0), (c.y + 1.0).rem_euclid(10.0));
+            if u < 2.0 || w < 2.0 {
+                return if gx.rem_euclid(4) == 0 || gz.rem_euclid(4) == 0 {
+                    p.steel
+                } else {
+                    p.pale
+                };
+            }
+            if hash(IVec3::new(gx, gz, 0), 8).is_multiple_of(3) {
+                p.leaf2
+            } else {
+                p.leaf
             }
         }
     }
@@ -387,7 +518,7 @@ fn facade(p: &Paints, style: Style, a: i32, j: i32, c: i32) -> Face {
                 });
             }
             let dx = bay as f32 - 13.5;
-            let spring = 96.0;
+            let spring = (c - 32) as f32;
             let arch = |radius: f32| {
                 let jf = j as f32;
                 (dx.abs() <= radius && jf >= 12.0 && jf <= spring)
@@ -405,6 +536,73 @@ fn facade(p: &Paints, style: Style, a: i32, j: i32, c: i32) -> Face {
                 return face(p.chrome);
             }
             face(p.plate)
+        }
+        Style::Lounge => {
+            // Dark slats up to a line of magenta light, plum over it, a chrome cornice.
+            let band = c * 3 / 5;
+            match j {
+                0..2 => face(p.onyx),
+                _ if j >= c - 1 => proud(p.chrome),
+                _ if j == band => recess(p.neon_magenta),
+                _ if j == band - 1 || j == band + 1 => face(p.chrome),
+                _ if j > band => face(p.plum),
+                _ if a.rem_euclid(3) == 0 => recess(p.onyx),
+                _ => face(p.carbon),
+            }
+        }
+        Style::Lab => {
+            // White panels with fine joints, a line of cyan light, screens now and then.
+            let bay = a.rem_euclid(24);
+            match j {
+                0 => face(p.gunmetal),
+                1 => recess(p.neon_cyan),
+                _ if j >= c - 1 => proud(p.chrome),
+                5..=9 if (9..=14).contains(&bay) => {
+                    if j == 5 || j == 9 || bay == 9 || bay == 14 {
+                        face(p.chrome)
+                    } else {
+                        recess(p.screen)
+                    }
+                }
+                _ if a.rem_euclid(8) == 0 || j.rem_euclid(8) == 2 => face(p.seam),
+                _ => face(p.panel),
+            }
+        }
+        Style::Works => {
+            // Dark plates behind pipes running along, uprights of steel, a lamp on some.
+            let bay = a.rem_euclid(16);
+            match j {
+                0..2 => face(p.onyx),
+                _ if j >= c - 1 => proud(p.dark_steel),
+                _ if bay < 2 => proud(if j == 10 { p.neon_amber } else { p.steel }),
+                _ if j == 2 => face(p.neon_amber),
+                _ if j == c - 4 => proud(p.chrome),
+                _ if j == c - 6 => proud(p.dark_steel),
+                _ if (j / 4 + bay / 5) % 3 == 0 => face(p.plate2),
+                _ => face(p.graphite),
+            }
+        }
+        Style::Garden => {
+            // Leaves climbing between white pillars, thinner the higher.
+            let bay = a.rem_euclid(16);
+            match j {
+                0..2 => face(p.gunmetal),
+                _ if j >= c - 1 => proud(p.chrome),
+                _ if bay < 2 => proud(p.panel),
+                _ if j == c - 3 => face(p.neon_green),
+                _ => {
+                    let k = hash(IVec3::new(a, j, 0), 12) % (c as u32);
+                    if (k as i32) < c - j {
+                        if k.is_multiple_of(3) {
+                            proud(p.leaf2)
+                        } else {
+                            face(p.leaf)
+                        }
+                    } else {
+                        face(p.pale)
+                    }
+                }
+            }
         }
     }
 }
@@ -426,12 +624,12 @@ fn tower_facade(p: &Paints, a: i32, j: i32) -> Face {
 
 fn walls(grid: &mut Grid, p: &Paints, deck: &Deck) {
     let (min, max) = deck.grid_bounds();
-    let port_ceiling = ROOMS[4].ceiling;
+    let port_ceiling = rooms()[HANGAR].ceiling;
     // Beyond the force field is open space: no hull there, nothing to hide the view.
-    let open_from = ROOMS[4].z.0 - 2;
+    let open_from = rooms()[HANGAR].z.0 - 2;
     // The hull's cells along the rooms, solid to above the highest ceiling beside them.
-    for z in open_from.max(min.y - 1)..=max.y {
-        for x in min.x - 1..=max.x {
+    for z in open_from.max(min[1] - 1)..=max[1] {
+        for x in min[0] - 1..=max[0] {
             if deck.cell(x, z) != Cell::Hull {
                 continue;
             }
@@ -443,7 +641,7 @@ fn walls(grid: &mut Grid, p: &Paints, deck: &Deck) {
             for dz in -1..=1 {
                 for dx in -1..=1 {
                     let near = match deck.cell(x + dx, z + dz) {
-                        Cell::Floor(room) => ROOMS[room as usize].ceiling,
+                        Cell::Floor(room) => rooms()[room as usize].ceiling,
                         Cell::Field => port_ceiling,
                         Cell::Hull => continue,
                     };
@@ -466,16 +664,16 @@ fn walls(grid: &mut Grid, p: &Paints, deck: &Deck) {
     }
     // The faces toward the rooms.
     for (x, z, room) in deck.floor_cells() {
-        let info = &ROOMS[room as usize];
+        let info = &rooms()[room as usize];
         let c = vj(info.ceiling);
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let neighbour = deck.cell(x + dx, z + dz);
             let (from, to) = match neighbour {
                 Cell::Hull => (0, c),
                 Cell::Floor(other)
-                    if other != room && ROOMS[other as usize].ceiling < info.ceiling =>
+                    if other != room && rooms()[other as usize].ceiling < info.ceiling =>
                 {
-                    (vj(ROOMS[other as usize].ceiling), c)
+                    (vj(rooms()[other as usize].ceiling), c)
                 }
                 Cell::Field => {
                     balustrade(grid, p, x, z, dx, dz);
@@ -563,7 +761,7 @@ fn balustrade(grid: &mut Grid, p: &Paints, x: i32, z: i32, dx: i32, dz: i32) {
 
 fn overhead(grid: &mut Grid, p: &Paints, deck: &Deck) {
     for (x, z, room) in deck.floor_cells() {
-        let info = &ROOMS[room as usize];
+        let info = &rooms()[room as usize];
         let c = vj(info.ceiling);
         for k in 0..PER_CELL {
             for i in 0..PER_CELL {
@@ -582,7 +780,7 @@ fn overhead(grid: &mut Grid, p: &Paints, deck: &Deck) {
                             grid,
                             c + 2,
                             if heart {
-                                if info.style == Style::Corridor {
+                                if !matches!(info.style, Style::Promenade | Style::Cabin) {
                                     p.light
                                 } else {
                                     p.chrome
@@ -619,7 +817,7 @@ fn overhead(grid: &mut Grid, p: &Paints, deck: &Deck) {
         }
         // Over the spaceport, great gilded ribs across, deep at the walls, thin in the middle.
         if info.style == Style::Hangar && z.rem_euclid(6) == 0 {
-            let (min, max) = info.bounds();
+            let (min, max) = deck::bounds(info);
             let middle = (min.x + max.x) / 2.0;
             let half = (max.x - min.x) / 2.0;
             for i in 0..PER_CELL {
@@ -676,14 +874,36 @@ fn rose_window(p: &Paints, x: i32, z: i32, gx: i32, gz: i32) -> Option<Voxel> {
 
 fn prop_voxels(grid: &mut Grid, p: &Paints, prop: &Prop) {
     let v = Vec3::new;
+    let d2 = Vec2::from_array;
     match *prop {
-        Prop::Planter { at, radius } => futurist::urn(grid, p, at, radius),
-        Prop::Bench { at, along_x } => futurist::bench(grid, p, at, along_x),
-        Prop::Kiosk { min, max, facing } => futurist::kiosk(grid, p, min, max, facing),
-        Prop::Pillar { at } => futurist::armillary(grid, p, at),
+        Prop::Planter { at, radius } => futurist::urn(grid, p, d2(at), radius),
+        Prop::Bench { at, along_x } => futurist::bench(grid, p, d2(at), along_x),
+        Prop::Kiosk { min, max, facing } => futurist::kiosk(grid, p, d2(min), d2(max), d2(facing)),
+        Prop::Pillar { at } => futurist::armillary(grid, p, d2(at)),
         Prop::Statue { at, scale, facing } => {
-            futurist::statue(grid, p, at, scale, 1.2 * scale.sqrt(), facing)
+            futurist::statue(grid, p, d2(at), scale, 1.2 * scale.sqrt(), d2(facing))
         }
+        Prop::Sofa { at, facing } => furniture::sofa(grid, p, d2(at), d2(facing)),
+        Prop::Table { min, max, height } => furniture::table(grid, p, d2(min), d2(max), height),
+        Prop::Console { at, facing } => furniture::console(grid, p, d2(at), d2(facing)),
+        Prop::Rack {
+            min,
+            max,
+            height,
+            lit,
+        } => furniture::rack(grid, p, d2(min), d2(max), height, lit),
+        Prop::Tank {
+            at,
+            radius,
+            height,
+            tint,
+        } => furniture::tank(grid, p, d2(at), radius, height, tint),
+        Prop::Holo { at, radius } => furniture::holo(grid, p, d2(at), radius),
+        Prop::Plot { min, max } => furniture::plot(grid, p, d2(min), d2(max)),
+        Prop::Machine { min, max, height } => furniture::machine(grid, p, d2(min), d2(max), height),
+        Prop::Screen { min, max, height } => furniture::screen(grid, p, d2(min), d2(max), height),
+        Prop::Cot { min, max } => furniture::cot(grid, p, d2(min), d2(max)),
+        Prop::Telescope { at } => furniture::telescope(grid, p, d2(at)),
         Prop::Container {
             min,
             max,
@@ -691,10 +911,8 @@ fn prop_voxels(grid: &mut Grid, p: &Paints, prop: &Prop) {
             color,
         } => {
             // A chest of lacquer bound in gold.
-            let body = grid.paint(
-                [color[0] * 0.5, color[1] * 0.5, color[2] * 0.5],
-                crate::voxel::Finish::Polished,
-            );
+            let body = grid.paint(color, crate::voxel::Finish::Polished);
+            let (min, max) = (d2(min), d2(max));
             let (lo, hi) = (v(min.x, 0.0, min.y), v(max.x, height, max.y));
             grid.shape(lo, hi, |c| {
                 let near = |a: f32, l: f32, h: f32| (a - l).min(h - a) < 0.25;
@@ -713,6 +931,7 @@ fn prop_voxels(grid: &mut Grid, p: &Paints, prop: &Prop) {
         }
         Prop::Bed { min, max } => {
             // A four-poster: an ebony frame, linen, a crimson coverlet, a velvet canopy.
+            let (min, max) = (d2(min), d2(max));
             grid.shape(v(min.x, 0.0, min.y), v(max.x, 2.5, max.y), |c| {
                 let edge_x = (c.x - min.x).min(max.x - c.x);
                 let edge_z = (c.z - min.y).min(max.y - c.z);
@@ -752,6 +971,7 @@ fn prop_voxels(grid: &mut Grid, p: &Paints, prop: &Prop) {
         }
         Prop::Desk { min, max } => {
             // A carved desk, its legs gilded, its screen in a golden frame.
+            let (min, max) = (d2(min), d2(max));
             grid.shape(v(min.x, 0.0, min.y), v(max.x, 1.0, max.y), |c| {
                 let edge_x = (c.x - min.x).min(max.x - c.x);
                 let edge_z = (c.z - min.y).min(max.y - c.z);

@@ -1,4 +1,4 @@
-//! The first screen: the player's name, filled in at random, and a button to come aboard.
+//! The first screen: the player's name (the one they last used, or one at random), and a button to come aboard.
 
 use crate::lang::t;
 use bevy::input_focus::{FocusCause, InputFocus};
@@ -128,7 +128,10 @@ fn spawn_menu(
     server: Res<ServerAddress>,
     status: Res<MenuStatus>,
 ) {
-    let name = previous.map(|n| n.0.clone()).unwrap_or_else(random_name);
+    let name = previous
+        .map(|n| n.0.clone())
+        .or_else(crate::memory::name)
+        .unwrap_or_else(random_name);
     let mut field = Entity::PLACEHOLDER;
     commands
         .spawn((
@@ -233,9 +236,9 @@ fn despawn_menu(
     status.connecting = false;
 }
 
-/// The name last used, offered again after a disconnection.
+/// The name last used (or given with `--name`), offered again after a disconnection.
 #[derive(Resource)]
-struct LastName(String);
+pub struct LastName(pub String);
 
 fn connect(commands: &mut Commands, status: &mut MenuStatus, server: &ServerAddress, name: &str) {
     if status.connecting {
@@ -254,6 +257,7 @@ fn connect(commands: &mut Commands, status: &mut MenuStatus, server: &ServerAddr
     status.text = format!("{} {name}...", t("Boarding", "Embarquement de"));
     status.error = false;
     status.connecting = true;
+    crate::memory::keep_name(&name);
     commands.insert_resource(LastName(name.clone()));
     commands.insert_resource(Connection::open(server.0.clone(), name));
 }
@@ -286,7 +290,7 @@ fn buttons(
     }
 }
 
-/// `--connect`: the menu connects with its random name as soon as it is up, once.
+/// `--connect`: the menu connects with the name it shows as soon as it is up, once.
 #[derive(Resource)]
 pub struct AutoConnect(pub bool);
 

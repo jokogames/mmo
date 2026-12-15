@@ -302,6 +302,12 @@ fn walk(
             player.velocity[axis] = 0.0;
             continue;
         }
+        // Nor into the station's people (but out of one, if ever in).
+        let met = |p: Vec3| p.y < HEIGHT && deck.met([p.x, p.z], RADIUS);
+        if met(moved) && !met(next) {
+            player.velocity[axis] = 0.0;
+            continue;
+        }
         if !hits(moved) {
             next = moved;
             continue;
@@ -465,6 +471,7 @@ pub fn follow_camera(
             Without<Station>,
         ),
     >,
+    insides: Query<&VoxelBody, With<Insides>>,
     mut cameras: Query<&mut Transform, With<MainCamera>>,
 ) {
     let (Some(rig), Ok(station), Ok(player), Ok(mut camera)) = (
@@ -501,19 +508,25 @@ pub fn follow_camera(
     let target = player.translation + Vec3::Y * EYE;
     // Pulled in when a wall stands between the player and the camera.
     let back = look * Vec3::Z;
-    let mut distance = rig.distance;
-    while distance > 0.6 {
-        let at = target + back * distance;
-        // In a room, under its ceiling, above its floor: not inside a wall, a roof or the deck.
+    // (From the player outward: never to the far side of a wall.)
+    let mut distance = 0.6;
+    while distance < rig.distance {
+        let at = target + back * (distance + 0.25);
+        // In a room, under its ceiling, above its floor: not inside a wall, a roof, the deck or
+        // something standing on it.
         let inside = deck
             .room_at(at.x, at.z)
             .is_some_and(|room| at.y < room.ceiling - 0.25 && at.y > 0.15)
-            && deck.on_deck(at.x, at.z, 0.25);
-        if inside {
+            && deck.on_deck(at.x, at.z, 0.25)
+            && insides
+                .single()
+                .is_ok_and(|body| body.grid.at_point(at) == crate::voxel::AIR);
+        if !inside {
             break;
         }
-        distance -= 0.25;
+        distance += 0.25;
     }
+    let distance = distance.min(rig.distance.max(0.6));
     let local = Transform::from_translation(target + back * distance).with_rotation(look);
     camera.translation = station.translation + station.rotation * local.translation;
     camera.rotation = station.rotation * local.rotation;

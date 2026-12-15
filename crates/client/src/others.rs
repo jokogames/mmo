@@ -15,7 +15,7 @@ use mmo_protocol::{Place, ServerMessage};
 
 use crate::avatar::{Gait, Stride, spawn_avatar};
 use crate::sky::MainCamera;
-use crate::station::{ARRIVAL, ARRIVAL_HEADING, Station};
+use crate::station::{ARRIVAL, ARRIVAL_HEADING, Deck, Station};
 use crate::{InGame, Screen};
 
 /// How quickly a body closes on where it was last said to stand (per second): about the time
@@ -245,21 +245,32 @@ fn turn_toward(current: f32, wanted: f32, share: f32) -> f32 {
     current + turn * share
 }
 
-/// The names over the heads, near enough and in front of the view.
+/// The names over the heads, near enough, in front of the view and not behind a wall.
+#[allow(clippy::type_complexity)]
 fn place_names(
+    deck: Res<Deck>,
+    stations: Query<&GlobalTransform, With<Station>>,
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
-    bodies: Query<(&GlobalTransform, &Visibility), With<Other>>,
+    bodies: Query<(&GlobalTransform, &Transform, &Visibility), With<Other>>,
     mut tags: Query<(&NameTag, &mut Node, &mut Visibility, &ComputedNode), Without<Other>>,
 ) {
-    let Ok((camera, eye)) = camera.single() else {
+    let (Ok((camera, eye)), Ok(station)) = (camera.single(), stations.single()) else {
         return;
     };
+    let from = station
+        .affine()
+        .inverse()
+        .transform_point3(eye.translation());
+    let aboard = deck
+        .room_at(from.x, from.z)
+        .is_some_and(|r| from.y < r.ceiling);
     for (tag, mut node, mut visibility, computed) in &mut tags {
-        let Ok((body, seen)) = bodies.get(tag.0) else {
+        let Ok((body, at, seen)) = bodies.get(tag.0) else {
             *visibility = Visibility::Hidden;
             continue;
         };
-        if *seen == Visibility::Hidden {
+        let hidden = aboard && !deck.sees([from.x, from.z], [at.translation.x, at.translation.z]);
+        if hidden || *seen == Visibility::Hidden {
             *visibility = Visibility::Hidden;
             continue;
         }

@@ -3,7 +3,8 @@
 //! scene:
 //!
 //! - `arrival`: the picture at 1.6 s, with the objective's message and the journal's notice.
-//! - `port`: the player at the spaceport's entrance, looking at their ship.
+//! - `port`: the player further in the hangar, looking along the ships.
+//! - `resume`: nothing done: wherever the player of that name was left.
 //! - `sky`: the view tilted up, at the night sky over the deck.
 //! - `journal`: the journal open.
 //! - `build`: build mode, the Compas over the promenade, a small column of gold set before it.
@@ -20,7 +21,7 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 
 use crate::journal::Journal;
 use crate::player::{Autopilot, CameraRig, Player};
-use crate::station::{ARRIVAL, Deck};
+use crate::station::Deck;
 use crate::{Screen, Session};
 
 #[derive(Resource)]
@@ -181,6 +182,18 @@ pub fn little_ship(grid: &crate::voxel::Grid) -> Vec<(IVec3, crate::voxel::Voxel
     voxels
 }
 
+/// The way on foot from where the player stands to the hangar's entrance (none from the hangar).
+fn to_entrance(deck: &Deck, from: Vec3) -> Vec<Vec3> {
+    if mmo_protocol::rules::in_hangar(from.to_array()) {
+        return Vec::new();
+    }
+    let entrance = mmo_protocol::rules::ENTRANCE;
+    deck.walk([from.x, from.z], [entrance[0], entrance[2]])
+        .into_iter()
+        .map(|p| Vec3::new(p[0], 0.0, p[1]))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scenario(
     time: Res<Time>,
@@ -207,7 +220,7 @@ fn scenario(
     };
     match (wanted.name.as_deref(), wanted.step) {
         (Some("port"), 0) if elapsed > 1.0 => {
-            transform.translation = Vec3::new(4.0, 0.0, -114.0);
+            transform.translation = Vec3::new(-20.0, 0.0, -100.0);
             player.heading = 0.0;
             rig.yaw = 0.25;
             rig.pitch = -0.12;
@@ -215,7 +228,7 @@ fn scenario(
             wanted.step = 1;
         }
         (Some("sky"), 0) if elapsed > 1.0 => {
-            transform.translation = Vec3::new(6.0, 0.0, -50.0);
+            transform.translation = Vec3::new(10.0, 0.0, -32.0);
             rig.pitch = 0.85;
             rig.distance = 3.0;
             wanted.step = 1;
@@ -303,8 +316,7 @@ fn scenario(
                 .iter()
                 .find(|s| s.starter && s.owner == session.name)
                 .and_then(|s| s.home);
-            let gallery = Vec3::from_array(mmo_protocol::rules::GALLERY_END);
-            *route = deck.path(ARRIVAL, gallery);
+            *route = to_entrance(&deck, transform.translation);
             if let Some(pad) = pad {
                 route.extend(
                     mmo_protocol::rules::walk_to_pad(pad)
@@ -533,8 +545,13 @@ fn scenario(
         }
         (Some("board"), 0) if elapsed > 1.0 => {
             let boarding = crate::journal::own_boarding_spot(&session);
-            *route = deck.path(ARRIVAL, boarding);
-            route.push(boarding);
+            let pad = boarding - Vec3::X * 5.5;
+            *route = to_entrance(&deck, transform.translation);
+            route.extend(
+                mmo_protocol::rules::walk_to_pad(pad.to_array())
+                    .into_iter()
+                    .map(Vec3::from_array),
+            );
             *started = elapsed;
             wanted.step = 1;
         }

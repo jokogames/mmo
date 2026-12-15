@@ -8,15 +8,16 @@
 //! Everything is in the station's frame: metres from its origin, the deck at y = 0, its up along
 //! +y, the hangar's mouth toward -z.
 
-/// Where a new arrival wakes, in their cabin, and which way they face (radians about the
-/// station's up; 0 looks along -z, toward the hangar).
-pub const ARRIVAL: [f32; 3] = [6.0, 0.0, 6.5];
+/// Where a new arrival stands: at the hangar's entrance, the gate behind them, the ships and open
+/// space ahead; and which way they face (radians about the station's up; 0 looks along -z, toward
+/// the hangar's mouth).
+pub const ARRIVAL: [f32; 3] = [6.0, 0.0, -78.0];
 pub const ARRIVAL_HEADING: f32 = 0.0;
 
 /// The hangar (the spaceport): its floor's corners (x, then z) and how high its roof is.
-pub const HANGAR_X: (f32, f32) = (-60.0, 72.0);
-pub const HANGAR_Z: (f32, f32) = (-210.0, -110.0);
-pub const HANGAR_HEIGHT: f32 = 32.0;
+pub const HANGAR_X: (f32, f32) = (-110.0, 122.0);
+pub const HANGAR_Z: (f32, f32) = (-210.0, -70.0);
+pub const HANGAR_HEIGHT: f32 = 40.0;
 /// The hangar's mouth, open on space: its whole far wall, at this z.
 pub const MOUTH_Z: f32 = -210.0;
 
@@ -28,41 +29,43 @@ pub fn in_hangar(p: [f32; 3]) -> bool {
 }
 
 /// The pads' columns (x) and rows (z): a ship waits on each, its nose toward the mouth.
-pub const PAD_COLUMNS: [f32; 8] = [-42.0, -28.0, -14.0, 0.0, 14.0, 28.0, 42.0, 56.0];
-pub const PAD_ROWS: [f32; 5] = [-132.0, -149.0, -166.0, -183.0, -200.0];
+pub const PAD_COLUMNS: [f32; 14] = [
+    -84.0, -70.0, -56.0, -42.0, -28.0, -14.0, 0.0, 14.0, 28.0, 42.0, 56.0, 70.0, 84.0, 98.0,
+];
+pub const PAD_ROWS: [f32; 6] = [-115.0, -132.0, -149.0, -166.0, -183.0, -200.0];
 /// How high a ship's core rests over its pad (its skids just clear of the deck).
 pub const PAD_HEIGHT: f32 = 2.0;
 
-/// The pads, nearest the gallery's end first (the first given out): where each ship's core rests.
+/// The pads, nearest the entrance first (the first given out): where each ship's core rests.
 pub fn pads() -> Vec<[f32; 3]> {
     let mut pads: Vec<[f32; 3]> = PAD_ROWS
         .iter()
         .flat_map(|&z| PAD_COLUMNS.iter().map(move |&x| [x, PAD_HEIGHT, z]))
         .collect();
-    let walk = |p: &[f32; 3]| (p[0] + LANE_OFFSET - GALLERY_END[0]).abs() + (CROSS_LANE_Z - p[2]);
+    let walk = |p: &[f32; 3]| (p[0] + LANE_OFFSET - ENTRANCE[0]).abs() + (CROSS_LANE_Z - p[2]);
     pads.sort_by(|a, b| walk(a).total_cmp(&walk(b)));
     pads
 }
 
 /// The lane walked along to reach a pad (between its column and the next one), and the cross
-/// lane at the hangar's entrance that leads to every lane.
+/// lane at the far side of the entrance's esplanade, that leads to every lane.
 pub const LANE_OFFSET: f32 = 7.0;
-pub const CROSS_LANE_Z: f32 = -124.0;
-/// Where the gallery opens into the hangar.
-pub const GALLERY_END: [f32; 3] = [6.0, 0.0, -112.0];
+pub const CROSS_LANE_Z: f32 = -104.0;
+/// The hangar's entrance, just in from the gate: every way of the station leads there.
+pub const ENTRANCE: [f32; 3] = [7.0, 0.0, -75.0];
 
 /// Where one stands to board the ship of a pad: beside it, on its lane.
 pub fn boarding_spot(pad: [f32; 3]) -> [f32; 3] {
     [pad[0] + 5.5, 0.0, pad[2]]
 }
 
-/// The way on foot from the cabin to a pad's boarding spot: straight along the deck's axis (x = 6:
-/// cabin, corridor, promenade, gallery), then the cross lane, then the pad's lane.
+/// The way on foot from the hangar's entrance to a pad's boarding spot: straight across the
+/// esplanade, then the cross lane, then the pad's lane.
 pub fn walk_to_pad(pad: [f32; 3]) -> Vec<[f32; 3]> {
     let lane = pad[0] + LANE_OFFSET;
     vec![
-        GALLERY_END,
-        [GALLERY_END[0], 0.0, CROSS_LANE_Z],
+        ENTRANCE,
+        [ENTRANCE[0], 0.0, CROSS_LANE_Z],
         [lane, 0.0, CROSS_LANE_Z],
         [lane, 0.0, pad[2]],
         boarding_spot(pad),
@@ -203,7 +206,7 @@ mod tests {
     #[test]
     fn every_pad_is_in_the_hangar_and_apart() {
         let pads = pads();
-        assert_eq!(pads.len(), 40);
+        assert_eq!(pads.len(), 84);
         for (i, a) in pads.iter().enumerate() {
             assert!(in_hangar(*a));
             // A ship is 11 m long and 8 m wide: room to spare round each.

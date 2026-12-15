@@ -11,6 +11,7 @@ mod hud;
 mod journal;
 mod lang;
 mod loading;
+mod memory;
 mod menu;
 mod names;
 mod net;
@@ -100,6 +101,7 @@ fn main() {
     #[cfg(target_arch = "wasm32")]
     let mut server = page_server();
     let mut auto_connect = false;
+    let mut name = None;
     let mut capture = None;
     let mut scenario = None;
     let mut args = std::env::args().skip(1);
@@ -119,6 +121,11 @@ fn main() {
         {
             scenario = Some(value);
         }
+        if arg == "--name"
+            && let Some(value) = args.next()
+        {
+            name = Some(value);
+        }
         if arg == "--connect" {
             auto_connect = true;
         }
@@ -133,6 +140,7 @@ fn main() {
     // A capture runs out of sight: off every screen and without taking the focus, so it never
     // pops up over what the player is doing. Not minimized: a minimized window draws nothing.
     if capture.is_some() {
+        memory::turn_off();
         window.focused = false;
         window.position = bevy::window::WindowPosition::At(IVec2::new(-20_000, -20_000));
         // Unthrottled, so the frame rate it reports is what the machine can draw.
@@ -174,6 +182,9 @@ fn main() {
         .add_plugins(capture::CapturePlugin);
     #[cfg(target_arch = "wasm32")]
     let _ = (capture, scenario);
+    if let Some(name) = name {
+        app.insert_resource(menu::LastName(name));
+    }
     app.insert_resource(ClearColor(Color::BLACK))
         .insert_resource(ServerAddress(server))
         .insert_resource(menu::AutoConnect(auto_connect))

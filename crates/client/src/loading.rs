@@ -24,7 +24,7 @@ const SWEEP_SECONDS: f32 = 2.4;
 /// Frames in a row with nothing left to compile nor to send before the screen goes.
 const CALM_FRAMES: u32 = 10;
 /// Past this, the screen goes whatever is left: never stuck on a driver that keeps compiling.
-const GIVE_UP_SECONDS: f64 = 45.0;
+const GIVE_UP_SECONDS: f64 = 90.0;
 const FADE_SECONDS: f64 = 0.8;
 /// Shares of the bar: building, then the turn, then the last pipelines.
 const BUILD_SHARE: f32 = 0.7;

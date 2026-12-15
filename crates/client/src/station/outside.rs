@@ -40,7 +40,17 @@ const ARCH_RADIUS: f32 = 2600.0;
 const NAVE: Vec2 = Vec2::new(HUB.x, -4000.0);
 const NAVE_FRONT: f32 = 560.0;
 
+/// All of the giant station outside: out of sight from the rooms with no window on it.
+#[derive(Component)]
+pub struct Outside;
+
 pub fn spawn_outside(aboard: &mut ChildSpawnerCommands, queue: &mut MeshQueue) {
+    aboard
+        .spawn((Outside, Transform::default(), Visibility::default()))
+        .with_children(|aboard| spawn_parts(aboard, queue));
+}
+
+fn spawn_parts(aboard: &mut ChildSpawnerCommands, queue: &mut MeshQueue) {
     // The hull hides the Sun from the deck: it alone casts shadows.
     spawn_grid(aboard, hull(), queue, true);
     for grid in [near(), middle(), grand(), far()] {
@@ -84,7 +94,7 @@ fn under_the_arch(at: Vec2, half: f32) -> bool {
 }
 
 /// The apron's corners, x then z.
-const APRON: (f32, f32, f32, f32) = (-170.0, 190.0, -430.0, 40.0);
+const APRON: (f32, f32, f32, f32) = (-170.0, 190.0, -430.0, 100.0);
 
 /// The hull the deck is set in, reaching out past the spaceport's mouth as an apron, gilded at its
 /// edge, lanes of old gold running out to its prow: voxels of 2 m.

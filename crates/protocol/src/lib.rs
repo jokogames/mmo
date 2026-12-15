@@ -4,6 +4,7 @@
 //! The wire format of v0.1 is one JSON object per line over TCP: easy to read in a log, easy to
 //! change while the game takes shape. It will move to a binary encoding once the messages settle.
 
+pub mod deck;
 pub mod nav;
 pub mod orbit;
 pub mod procgen;
@@ -16,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;

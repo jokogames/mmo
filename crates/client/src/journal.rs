@@ -63,7 +63,7 @@ pub fn own_boarding_spot(session: &Session) -> Vec3 {
         .iter()
         .find(|s| s.starter && s.owner == session.name)
         .and_then(|s| s.home)
-        .map_or(Vec3::from_array(rules::GALLERY_END), |pad| {
+        .map_or(Vec3::from_array(rules::ENTRANCE), |pad| {
             Vec3::from_array(rules::boarding_spot(pad))
         })
 }
@@ -79,10 +79,11 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
                 title: t("Reach your ship", "Rejoindre votre vaisseau"),
                 description: t(
                     "Your shuttle is waiting for you on its pad, in the hangar of the Eternal \
-                     Encounter. Follow the glowing chevrons on the ground, then the marker on the \
-                     screen.",
+                     Encounter: follow the marker on the screen. Behind you is the whole station to \
+                     visit; from anywhere in it, the glowing chevrons on the ground lead back here.",
                     "Votre navette vous attend sur son pad, dans le hangar de l'Éternelle \
-                     Rencontre. Suivez les chevrons lumineux au sol, puis le repère à l'écran.",
+                     Rencontre : suivez le repère à l'écran. Derrière vous, toute la station se \
+                     visite ; d'où que vous soyez, les chevrons lumineux au sol ramènent ici.",
                 ),
                 target: Some(own_boarding_spot(&session)),
                 reached_there: true,

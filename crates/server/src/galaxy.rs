@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use mmo_protocol::deck;
 use mmo_protocol::nav::{self, Anchor, Frame, Nav, Warp};
 use mmo_protocol::procgen::galaxy_info;
 use mmo_protocol::rules::{self, distance};
@@ -115,6 +116,10 @@ pub struct PlayerRecord {
     /// A bot, playing by itself.
     #[serde(default)]
     pub bot: bool,
+    /// The ship whose controls they hold, or held when they went: they find them again on their
+    /// return.
+    #[serde(default)]
+    pub helm: Option<u64>,
 }
 
 /// What is written to disk. The solar system is not: it is the same for everyone.
@@ -127,6 +132,9 @@ struct Saved {
     /// When the universe clock read zero, in seconds since 1970.
     epoch: f64,
     players: BTreeMap<String, PlayerRecord>,
+    /// The plan of the station's deck the places and the changed voxels are of.
+    #[serde(default)]
+    plan: u32,
     /// The station's changed voxels.
     #[serde(default)]
     station_edits: Vec<VoxelEdit>,
@@ -187,7 +195,24 @@ impl Galaxy {
         if path.exists() {
             let text = std::fs::read_to_string(&path)?;
             match serde_json::from_str::<Saved>(&text) {
-                Ok(saved) if saved.format == FORMAT => {
+                Ok(mut saved) if saved.format == FORMAT => {
+                    let replanned = saved.plan != deck::PLAN;
+                    if replanned {
+                        // The station was rebuilt: where people stood and what they changed of it
+                        // would be in its new walls. The file as it was is kept aside.
+                        let aside = path.with_extension(format!("plan-{}.json", saved.plan));
+                        std::fs::copy(&path, &aside)?;
+                        println!(
+                            "the station was rebuilt: everyone starts again at the hangar's entrance, \
+                             {} changed voxel(s) set aside in {}",
+                            saved.station_edits.len(),
+                            aside.display()
+                        );
+                        saved.station_edits.clear();
+                        for record in saved.players.values_mut() {
+                            record.place = None;
+                        }
+                    }
                     return Ok(Self {
                         info: galaxy_info(&saved.id, saved.seed),
                         path,
@@ -220,7 +245,7 @@ impl Galaxy {
                         flights: HashMap::new(),
                         homes: HashMap::new(),
                         nav: Nav::new(),
-                        dirty: false,
+                        dirty: replanned,
                     });
                 }
                 _ => {
@@ -261,9 +286,10 @@ impl Galaxy {
         now() - self.epoch
     }
 
-    /// A player connects: a known one finds where they stood, a new one is registered and will
-    /// start at the station's arrival point. Their ship comes out onto a free pad: it is given
-    /// too, when it was stowed (to tell everyone of it).
+    /// A player connects: a known one finds where they were, on foot or at the controls of the ship
+    /// they flew, a new one is registered and will start at the station's arrival point. Their
+    /// ship comes out onto a free pad, or where they left it: it is given too, when it was stowed
+    /// (to tell everyone of it).
     pub fn arrive(&mut self, name: &str, bot: bool) -> (Welcome, Option<Ship>) {
         if !self.players.contains_key(name) {
             let record = PlayerRecord {
@@ -273,12 +299,20 @@ impl Galaxy {
                 ore: 0,
                 starter: None,
                 bot,
+                helm: None,
             };
             self.players.insert(name.to_string(), record);
             self.dirty = true;
         }
         let starter = self.starter_of(name);
-        let out = starter.and_then(|id| self.unstow(id));
+        let helm = self.resume(name);
+        let out = starter.and_then(|id| self.unstow(id, helm == Some(id)));
+        if let Some(record) = self.players.get_mut(name) {
+            // Never inside a wall.
+            record.place = record
+                .place
+                .filter(|p| deck::deck().on_deck(p.position[0], p.position[2], 0.2));
+        }
         let record = &self.players[name];
         let welcome = Welcome {
             player_id: record.player_id,
@@ -340,9 +374,33 @@ impl Galaxy {
             .is_some_and(|s| !s.starter || self.homes.contains_key(&id))
     }
 
-    /// A stowed starter out onto a free pad, nose to the mouth: the ship as it is now. None when it
-    /// was out already.
-    fn unstow(&mut self, id: u64) -> Option<Ship> {
+    /// The controls a player held when they went, theirs again: the ship. Not in the hangar, where
+    /// another may wait on the pad by now: they then find themselves beside their ship, on foot.
+    fn resume(&mut self, name: &str) -> Option<u64> {
+        let record = self.players.get_mut(name)?;
+        let id = record.helm?;
+        let ship = self.ships.get(&id);
+        let docked = ship
+            .is_some_and(|s| s.place.frame == Frame::Station && rules::in_hangar(s.place.position));
+        let theirs = ship.is_some_and(|s| !s.starter || s.owner == name);
+        let free = self.pilots.get(&id).is_none_or(|p| p == name);
+        if docked || record.bot || !theirs || !free {
+            record.helm = None;
+            self.dirty = true;
+            return None;
+        }
+        let place = ship?.place;
+        self.pilots.insert(id, name.to_string());
+        let now = self.time();
+        self.flights
+            .entry(id)
+            .or_insert_with(|| Flight::from(&place, now));
+        Some(id)
+    }
+
+    /// A stowed starter out: onto a free pad, nose to the mouth, or where it was left if it is
+    /// `flown`: the ship as it is now. None when it was out already.
+    fn unstow(&mut self, id: u64, flown: bool) -> Option<Ship> {
         if self.homes.contains_key(&id) {
             return None;
         }
@@ -355,11 +413,13 @@ impl Galaxy {
             // Every pad taken: it waits over the first, out of reach for now.
             .unwrap_or([pads[0][0], rules::HANGAR_HEIGHT - 5.0, pads[0][2]]);
         let ship = self.ships.get_mut(&id)?;
-        ship.place = ShipPlace {
-            position: pad,
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            frame: mmo_protocol::nav::Frame::Station,
-        };
+        if !flown {
+            ship.place = ShipPlace {
+                position: pad,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                frame: mmo_protocol::nav::Frame::Station,
+            };
+        }
         self.homes.insert(id, pad);
         self.dirty = true;
         self.ship(id)
@@ -393,6 +453,24 @@ impl Galaxy {
             },
         );
         (presence, others)
+    }
+
+    /// A connection ends: the ships whose pilot changed. Whoever held controls leaves them, to
+    /// find them again on their return, unless they are still here on another connection.
+    pub fn let_go(&mut self, presence: u64, name: &str) -> Vec<(u64, Option<String>)> {
+        let elsewhere = self
+            .present
+            .iter()
+            .any(|(id, p)| *id != presence && p.name == name);
+        if elsewhere {
+            return Vec::new();
+        }
+        let helm = self.players.get(name).and_then(|r| r.helm);
+        let changed = self.pilot(presence, name, None);
+        if let Some(record) = self.players.get_mut(name) {
+            record.helm = helm;
+        }
+        changed
     }
 
     /// A connection is gone. When it was its owner's last, their starter ship is stowed: its id,
@@ -578,6 +656,12 @@ impl Galaxy {
             if self.pilots.insert(id, name.to_string()).is_none() {
                 changed.push((id, Some(name.to_string())));
             }
+        }
+        if let Some(record) = self.players.get_mut(name)
+            && record.helm != ship
+        {
+            record.helm = ship;
+            self.dirty = true;
         }
         changed
     }
@@ -850,6 +934,7 @@ impl Galaxy {
             id: self.info.id.clone(),
             seed: self.info.seed,
             epoch: self.epoch,
+            plan: deck::PLAN,
             players: self.players.clone(),
             station_edits: self.edits(),
             ships: self
@@ -897,7 +982,7 @@ mod tests {
         assert_eq!(a.system.planets[2].name, "Earth");
         let (pa, _) = galaxy.come_aboard("Alpha", false);
         let place = Place {
-            position: [5.0, 0.0, 5.0],
+            position: [5.0, 0.0, -78.0],
             heading: 1.5,
         };
         assert!(galaxy.moved(pa, "Alpha", place));
@@ -906,7 +991,7 @@ mod tests {
             pa,
             "Alpha",
             Place {
-                position: [5.0, 0.0, -60.0],
+                position: [5.0, 0.0, -10.0],
                 heading: 0.0,
             },
         ));
@@ -939,7 +1024,7 @@ mod tests {
         let (a, others) = galaxy.come_aboard("Alpha", false);
         assert!(others.is_empty());
         let place = Place {
-            position: [5.5, 0.0, 5.0],
+            position: [5.5, 0.0, -78.0],
             heading: 0.5,
         };
         assert!(galaxy.moved(a, "Alpha", place));
@@ -1174,7 +1259,7 @@ mod tests {
             galaxy.edit_ship(ship_edit(ship.id, [0, 3, 0], 7)),
             ShipEdit::Refused
         );
-        // From the cabin it is out of reach; from its boarding spot it is taken.
+        // From the entrance it is out of reach; from its boarding spot it is taken.
         assert_eq!(
             galaxy.pilot(alpha, "Alpha", Some(ship.id)),
             vec![(ship.id, None)]
@@ -1312,6 +1397,83 @@ mod tests {
         assert!(!galaxy.ship_moved("Alpha", ship.id, elsewhere));
         // Neither mining nor unloading out there, whatever the numbers say.
         assert_eq!(galaxy.mine("Alpha", ship.id), Some((0, false)));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn one_comes_back_where_one_was_even_in_flight() {
+        let dir = temp("return-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let ship = galaxy.arrive("Alpha", false).1.unwrap();
+        let (alpha, _) = galaxy.come_aboard("Alpha", false);
+        galaxy.present.get_mut(&alpha).unwrap().from = rules::boarding_spot(ship.home.unwrap());
+        galaxy.pilot(alpha, "Alpha", Some(ship.id));
+        // Far out, at a beacon (the way there skipped).
+        let mut far = galaxy.ships[&ship.id].place;
+        far.position = [1_200.0, 40.0, -900.0];
+        far.frame = Frame::Beacon(3);
+        galaxy.ships.get_mut(&ship.id).unwrap().place = far;
+        // A second connection of theirs going does not take the controls away.
+        galaxy.arrive("Alpha", false);
+        let (twice, _) = galaxy.come_aboard("Alpha", false);
+        assert!(galaxy.let_go(twice, "Alpha").is_empty());
+        galaxy.leave(twice);
+        assert_eq!(galaxy.let_go(alpha, "Alpha"), vec![(ship.id, None)]);
+        assert_eq!(galaxy.leave(alpha), Some(ship.id));
+        galaxy.save().unwrap();
+
+        // The server restarted meanwhile: at the controls again, out there.
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let (welcome, out) = galaxy.arrive("Alpha", false);
+        let out = out.unwrap();
+        assert_eq!((out.place, out.pilot.as_deref()), (far, Some("Alpha")));
+        assert!(welcome.ships.contains(&out));
+        let (alpha, _) = galaxy.come_aboard("Alpha", false);
+        let mut on = far;
+        on.position[2] -= 5.0;
+        assert!(galaxy.ship_moved("Alpha", ship.id, on));
+
+        // Gone from inside the hangar: on foot, the ship on a pad.
+        let dock = galaxy.ships.get_mut(&ship.id).unwrap();
+        dock.place.frame = Frame::Station;
+        dock.place.position = [0.0, 20.0, -150.0];
+        galaxy.let_go(alpha, "Alpha");
+        galaxy.leave(alpha);
+        let out = galaxy.arrive("Alpha", false).1.unwrap();
+        assert_eq!((out.pilot, Some(out.place.position)), (None, out.home));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_rebuilt_station_puts_everyone_back_at_its_entrance() {
+        let dir = temp("plan-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        galaxy.arrive("Alpha", false);
+        let (alpha, _) = galaxy.come_aboard("Alpha", false);
+        let place = Place {
+            position: [5.0, 0.0, -80.0],
+            heading: 0.0,
+        };
+        assert!(galaxy.moved(alpha, "Alpha", place));
+        galaxy.quest_done("Alpha", "reach-ship");
+        galaxy.edit(VoxelEdit {
+            at: [1, 2, 3],
+            voxel: 4,
+            ship: None,
+        });
+        galaxy.save().unwrap();
+        // As a server of the older plan would have written it.
+        let path = dir.join("test.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let older = text.replace(&format!("\"plan\": {}", deck::PLAN), "\"plan\": 1");
+        assert_ne!(text, older);
+        std::fs::write(&path, &older).unwrap();
+        let mut again = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let welcome = again.arrive("Alpha", false).0;
+        assert!(welcome.place.is_none() && welcome.station_edits.is_empty());
+        assert_eq!(welcome.quests_done, vec!["reach-ship".to_string()]);
+        let aside = std::fs::read_to_string(dir.join("test.plan-1.json")).unwrap();
+        assert_eq!(aside, older);
         std::fs::remove_dir_all(dir).ok();
     }
 

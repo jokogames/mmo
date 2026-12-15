@@ -67,6 +67,7 @@ web-sys = { version = "0.3.107", features = [
     "HtmlDocument",
     "Location",
     "MessageEvent",
+    "Storage",
     "Navigator",
     "UrlSearchParams",
     "WebSocket",

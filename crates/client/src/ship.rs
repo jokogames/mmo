@@ -243,6 +243,7 @@ fn start(
     session: Res<Session>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cosmos: ResMut<Cosmos>,
     stations: Query<Entity, With<Station>>,
     insides: Query<&VoxelBody, With<Insides>>,
 ) {
@@ -271,11 +272,18 @@ fn start(
         laser_material,
     };
     commands.insert_resource(Ore(session.welcome.ore));
+    let mut helm = Helm::default();
+    cosmos.shown = nav::SOL;
     for ship in &session.welcome.ships {
-        spawn_ship(&mut commands, station, &paints, ship);
+        let entity = spawn_ship(&mut commands, station, &paints, ship);
+        // Back at the controls they held when they went, wherever that was.
+        if ship.pilot.as_deref() == Some(session.name.as_str()) {
+            helm.ship = Some(entity);
+            cosmos.shown = cosmos.nav.system_of(ship.place.frame);
+        }
     }
     commands.insert_resource(paints);
-    commands.insert_resource(Helm::default());
+    commands.insert_resource(helm);
 }
 
 fn spawn_ship(
@@ -283,7 +291,7 @@ fn spawn_ship(
     station: Entity,
     paints: &ShipGrid,
     ship: &mmo_protocol::Ship,
-) {
+) -> Entity {
     let mut grid = paints.new_grid();
     let starter = ship.starter.then(mmo_protocol::starter::starter_ship);
     for &(at, voxel) in starter.as_ref().unwrap_or(&ship.voxels) {
@@ -291,7 +299,7 @@ fn spawn_ship(
             grid.set(IVec3::from_array(at), voxel);
         }
     }
-    commands.spawn((
+    let spawned = commands.spawn((
         InGame,
         Ship {
             id: ship.id,
@@ -322,6 +330,7 @@ fn spawn_ship(
             bevy::light::NotShadowCaster,
         )],
     ));
+    spawned.id()
 }
 
 /// The server's news of ships: new ones, gone ones, moved ones, who pilots which.

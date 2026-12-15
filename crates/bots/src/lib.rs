@@ -1,12 +1,14 @@
 //! Bots: players that play by themselves. Each connects to the galaxy server over WebSocket as a
 //! person would, says it is a bot (so it is shown as one), and plays by the very same rules and
-//! messages: it walks from its cabin to its ship at a runner's pace, takes the controls from beside
-//! it, flies out of the hangar no faster than a ship flies, mines the great asteroid from within
+//! messages: it walks from where it was to its ship at a runner's pace, takes the controls from
+//! beside it, flies out of the hangar no faster than a ship flies, mines the great asteroid from within
 //! the laser's range, brings the ore back and unloads it in the hangar, and does it again. The
 //! server checks it all as it checks anyone's (`mmo_protocol::rules`).
 //!
-//! After a few trips a bot lands, steps off, walks back to the gallery and goes; it comes back a
-//! little later. So bots are always arriving and leaving, in the hangar and on the deck.
+//! Between trips, and before and after them, a bot strolls through the station: it walks to rooms
+//! picked at random, with no aim for now, and stops a while in each. After a few trips it goes,
+//! from wherever its last stroll took it, and comes back there a little later. So bots are always
+//! coming and going, in the hangar and all over the deck.
 //!
 //! They are not the game's characters (NPCs, to come): those will be the world's own people.
 
@@ -14,6 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
+use mmo_protocol::deck::{self, deck};
 use mmo_protocol::procgen::Rng;
 use mmo_protocol::rules::{self, distance};
 use mmo_protocol::{
@@ -77,8 +80,10 @@ pub fn name(index: usize) -> String {
 /// How often a bot thinks, and how often it says where its ship is.
 const TICK: Duration = Duration::from_millis(100);
 const SHIP_REPORT: f32 = 0.2;
-/// How fast it walks (a jog, under the runner's pace the server allows).
-const WALK: f32 = 6.0;
+/// How fast it walks: a jog to its ship (under the runner's pace the server allows), and at ease
+/// when it strolls.
+const JOG: f32 = 5.0;
+const STROLL: f32 = 2.4;
 /// How fast it flies: across the hangar, and out in space (a little under a ship's cruising
 /// speed, and under its top speed while its boost lasts, as for anyone).
 const HANGAR_SPEED: f32 = 14.0;
@@ -110,10 +115,19 @@ pub async fn fleet(url: String, count: usize) {
 
 /// What a bot is doing.
 enum Doing {
-    /// Walking along a path, then (if `then_board`) taking its ship's controls, else going.
-    Walking {
+    /// Walking along a path to its ship, then taking its controls.
+    ToShip { path: Vec<[f32; 3]> },
+    /// Strolling: along a path to somewhere, so many other places to see after it, then `then`.
+    Strolling {
         path: Vec<[f32; 3]>,
-        then_board: bool,
+        left: u32,
+        then: AfterStroll,
+    },
+    /// Stopped somewhere on its stroll, until a moment.
+    Looking {
+        until: f32,
+        left: u32,
+        then: AfterStroll,
     },
     /// Waiting for the server to give it the controls.
     Boarding { since: f32 },
@@ -123,6 +137,12 @@ enum Doing {
     Mining { since: f32 },
     /// On its pad, its hold unloaded, until a moment.
     Parked { until: f32 },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum AfterStroll {
+    Board,
+    Go,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -173,17 +193,20 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
     };
     let mut ship_place = ship.place;
     let mut feet = welcome.place.map_or(rules::ARRIVAL, |p| p.position);
-    let trips = 2 + (rng.next_u64() % 4) as u32;
+    let trips = 1 + (rng.next_u64() % 4) as u32;
     let mut done = 0;
 
-    let mut path = rules::walk_to_pad(pad);
-    // From wherever it stood: from the cabin, along the deck's axis first.
-    if feet[2] > rules::GALLERY_END[2] + 1.0 {
-        path.insert(0, [rules::GALLERY_END[0], 0.0, feet[2]]);
-    }
-    let mut doing = Doing::Walking {
-        path,
-        then_board: true,
+    // Half of the time, a look round first.
+    let mut doing = if rng.unit() < 0.5 {
+        Doing::Looking {
+            until: rng.range(1.0, 5.0),
+            left: 1 + (rng.next_u64() % 3) as u32,
+            then: AfterStroll::Board,
+        }
+    } else {
+        Doing::ToShip {
+            path: way_to_ship(feet, pad),
+        }
     };
     let mut clock = 0.0f32;
     let mut speed = 0.0f32;
@@ -235,30 +258,42 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
         clock += dt;
 
         match &mut doing {
-            Doing::Walking { path, then_board } => {
-                let target = path[0];
-                let (next, arrived) = step_toward(feet, target, WALK * dt);
-                let heading = heading_of(feet, next).unwrap_or(0.0);
-                feet = next;
-                said.push(ClientMessage::Moved {
-                    place: Place {
-                        position: feet,
-                        heading,
-                    },
-                });
-                if arrived {
-                    path.remove(0);
-                    if path.is_empty() {
-                        if *then_board {
-                            said.push(ClientMessage::Pilot {
-                                ship: Some(ship_id),
-                            });
-                            doing = Doing::Boarding { since: clock };
-                        } else {
-                            send_all(&mut write, said).await?;
-                            write.send(Message::Close(None)).await.ok();
-                            return Ok(());
-                        }
+            Doing::ToShip { path } => {
+                if walk_on(&mut feet, path, JOG * dt, &mut said) {
+                    said.push(ClientMessage::Pilot {
+                        ship: Some(ship_id),
+                    });
+                    doing = Doing::Boarding { since: clock };
+                }
+            }
+            Doing::Strolling { path, left, then } => {
+                if walk_on(&mut feet, path, STROLL * dt, &mut said) {
+                    doing = Doing::Looking {
+                        until: clock + rng.range(4.0, 20.0),
+                        left: *left,
+                        then: *then,
+                    };
+                }
+            }
+            Doing::Looking { until, left, then } => {
+                if clock > *until {
+                    if *left > 0 {
+                        let (path, room) = stroll(feet, rng);
+                        trace(name, format!("strolling to {room}"));
+                        doing = Doing::Strolling {
+                            path,
+                            left: *left - 1,
+                            then: *then,
+                        };
+                    } else if *then == AfterStroll::Board {
+                        doing = Doing::ToShip {
+                            path: way_to_ship(feet, pad),
+                        };
+                    } else {
+                        trace(name, "going");
+                        send_all(&mut write, said).await?;
+                        write.send(Message::Close(None)).await.ok();
+                        return Ok(());
                     }
                 }
             }
@@ -354,16 +389,24 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
             }
             Doing::Parked { until } => {
                 if clock > *until {
-                    if done >= trips {
-                        // Off the ship, back along the lanes to the gallery, and gone.
-                        trace(name, "stepping off, going");
+                    let over = done >= trips;
+                    if over || rng.unit() < 0.5 {
+                        // Off the ship, back along the lanes to the entrance, then a stroll.
+                        trace(name, "stepping off");
                         said.push(ClientMessage::Pilot { ship: None });
                         let mut path: Vec<[f32; 3]> =
                             rules::walk_to_pad(pad).into_iter().rev().collect();
                         feet = path.remove(0);
-                        doing = Doing::Walking {
+                        let (on, _) = stroll(rules::ENTRANCE, rng);
+                        path.extend(on);
+                        doing = Doing::Strolling {
                             path,
-                            then_board: false,
+                            left: 1 + (rng.next_u64() % 4) as u32,
+                            then: if over {
+                                AfterStroll::Go
+                            } else {
+                                AfterStroll::Board
+                            },
                         };
                     } else {
                         let mut path = rules::launch_path(pad);
@@ -400,6 +443,77 @@ async fn send_all(
         write.send(Message::text(encode(&message))).await?;
     }
     Ok(())
+}
+
+/// A step along a path, told to the server; whether its end was reached.
+fn walk_on(
+    feet: &mut [f32; 3],
+    path: &mut Vec<[f32; 3]>,
+    mut reach: f32,
+    said: &mut Vec<ClientMessage>,
+) -> bool {
+    let from = *feet;
+    while let Some(&target) = path.first() {
+        let left = distance(*feet, target);
+        let (next, arrived) = step_toward(*feet, target, reach);
+        *feet = next;
+        if !arrived {
+            break;
+        }
+        path.remove(0);
+        reach -= left;
+    }
+    if let Some(heading) = heading_of(from, *feet) {
+        said.push(ClientMessage::Moved {
+            place: Place {
+                position: *feet,
+                heading,
+            },
+        });
+    }
+    path.is_empty()
+}
+
+fn on_foot(walk: Vec<[f32; 2]>) -> Vec<[f32; 3]> {
+    walk.into_iter().map(|p| [p[0], 0.0, p[1]]).collect()
+}
+
+/// The way from where a bot stands to its ship: through the station to the hangar's entrance, then
+/// along the hangar's lanes.
+fn way_to_ship(feet: [f32; 3], pad: [f32; 3]) -> Vec<[f32; 3]> {
+    let lanes = rules::walk_to_pad(pad);
+    if rules::in_hangar(feet) {
+        // Straight to the cross lane, if it is among the ships.
+        let among = feet[2] < rules::CROSS_LANE_Z;
+        let mut path = if among {
+            Vec::new()
+        } else {
+            on_foot(deck().walk([feet[0], feet[2]], [lanes[1][0], lanes[1][2]]))
+        };
+        path.extend(&lanes[if among { 2 } else { 1 }..]);
+        return path;
+    }
+    let mut path = on_foot(deck().walk([feet[0], feet[2]], [lanes[0][0], lanes[0][2]]));
+    path.extend(&lanes);
+    path
+}
+
+/// The way from a point to somewhere picked at random in the station, and the room it is in.
+fn stroll(from: [f32; 3], rng: &mut Rng) -> (Vec<[f32; 3]>, &'static str) {
+    for _ in 0..20 {
+        let room = (rng.next_u64() % deck::rooms().len() as u64) as usize;
+        if room == deck::PASSAGE {
+            continue;
+        }
+        let Some(to) = deck().somewhere(room, rng) else {
+            continue;
+        };
+        let walk = deck().walk([from[0], from[2]], to);
+        if !walk.is_empty() {
+            return (on_foot(walk), &deck::rooms()[room].fr);
+        }
+    }
+    (Vec::new(), "nowhere")
 }
 
 /// Where a bot mines from: on the asteroid's side that faces the station, within the laser's
@@ -536,6 +650,39 @@ mod tests {
             let d = distance(spot, rules::ASTEROID_CENTER);
             assert!(d > rules::ASTEROID_RADIUS * (1.0 + rules::ASTEROID_RELIEF) + 30.0);
         }
+    }
+
+    #[test]
+    fn strolls_go_all_over_and_lead_back_to_the_ship() {
+        let mut rng = Rng::new(5);
+        let pad = rules::pads()[9];
+        let mut feet = rules::ARRIVAL;
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..60 {
+            let (path, room) = stroll(feet, &mut rng);
+            seen.insert(room);
+            feet = *path.last().expect("somewhere to go");
+            let back = way_to_ship(feet, pad);
+            assert_eq!(*back.last().unwrap(), rules::boarding_spot(pad));
+            // Never through a wall.
+            let mut at = feet;
+            for p in back {
+                assert!(deck().sees([at[0], at[2]], [p[0], p[2]]), "{at:?} {p:?}");
+                at = p;
+            }
+        }
+        assert!(seen.len() > 20, "{}", seen.len());
+    }
+
+    #[test]
+    fn a_walker_turns_corners_without_stopping() {
+        let mut feet = [0.0; 3];
+        let mut path = vec![[1.0, 0.0, 0.0], [1.0, 0.0, 3.0]];
+        let mut said = Vec::new();
+        assert!(!walk_on(&mut feet, &mut path, 2.0, &mut said));
+        assert!(distance(feet, [1.0, 0.0, 1.0]) < 1e-4);
+        assert!(walk_on(&mut feet, &mut path, 2.5, &mut said));
+        assert_eq!(said.len(), 2);
     }
 
     #[test]
