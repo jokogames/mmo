@@ -313,7 +313,6 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>) {
                 position_type: PositionType::Absolute,
                 right: Val::Px(14.0),
                 top: Val::Px(150.0),
-                width: Val::Px(330.0),
                 flex_direction: FlexDirection::Column,
                 padding: UiRect::all(Val::Px(8.0)),
                 row_gap: Val::Px(1.0),
@@ -322,7 +321,7 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>) {
                 ..default()
             },
             BorderColor::all(ACCENT.with_alpha(0.6)),
-            BackgroundColor(Color::srgba(0.01, 0.04, 0.07, 0.82)),
+            BackgroundColor(Color::srgba(0.01, 0.04, 0.07, 0.94)),
         ))
         .id();
     commands.entity(root).with_children(|panel| {
@@ -331,45 +330,78 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>) {
             font(13.0),
             TextColor(ACCENT),
         ));
-        let mut system = usize::MAX;
-        for (id, beacon) in cosmos.nav.beacons.iter().enumerate() {
-            if beacon.system != system {
-                system = beacon.system;
-                panel.spawn((
-                    Text::new(if system == nav::SOL {
-                        t("— Solar system", "— Système solaire")
-                    } else {
-                        t(
-                            "— Proxima Centauri (by Jupiter's portal)",
-                            "— Proxima du Centaure (par le portail de Jupiter)",
-                        )
-                    }),
-                    font(11.0),
-                    TextColor(FAINT),
-                    Node {
-                        margin: UiRect::top(Val::Px(4.0)),
-                        ..default()
-                    },
-                ));
-            }
-            let id = id as u16;
-            panel.spawn((
-                Row(id),
-                Button,
-                Node {
-                    padding: UiRect::axes(Val::Px(6.0), Val::Px(0.0)),
-                    border_radius: BorderRadius::all(Val::Px(3.0)),
-                    ..default()
-                },
-                BackgroundColor(Color::NONE),
-                children![(
-                    RowText(id),
-                    Text::new(beacon.name(french())),
-                    font(12.0),
-                    TextColor(TEXT)
-                )],
-            ));
-        }
+        // Two columns, for the whole list to hold on a 720-pixel-high screen: the places of the
+        // solar system, then its moons and Proxima Centauri.
+        let is_moon = |b: &nav::Beacon| matches!(b.anchor, nav::Anchor::Moon(_));
+        let group = |wanted: &dyn Fn(&nav::Beacon) -> bool| -> Vec<(u16, &'static str)> {
+            (0u16..)
+                .zip(cosmos.nav.beacons.iter())
+                .filter(|(_, b)| wanted(b))
+                .map(|(id, b)| (id, b.name(french())))
+                .collect()
+        };
+        let columns = [
+            vec![(
+                t("Solar system", "Système solaire"),
+                group(&|b| b.system == nav::SOL && !is_moon(b)),
+            )],
+            vec![
+                (t("Moons", "Satellites"), group(&|b| is_moon(b))),
+                (
+                    t(
+                        "Proxima Centauri (by the portal)",
+                        "Proxima du Centaure (par le portail)",
+                    ),
+                    group(&|b| b.system != nav::SOL),
+                ),
+            ],
+        ];
+        panel
+            .spawn(Node {
+                column_gap: Val::Px(10.0),
+                ..default()
+            })
+            .with_children(|sides| {
+                for groups in columns {
+                    sides
+                        .spawn(Node {
+                            flex_direction: FlexDirection::Column,
+                            width: Val::Px(250.0),
+                            ..default()
+                        })
+                        .with_children(|side| {
+                            for (title, rows) in groups {
+                                side.spawn((
+                                    Text::new(title),
+                                    font(11.0),
+                                    TextColor(FAINT),
+                                    Node {
+                                        margin: UiRect::vertical(Val::Px(4.0)),
+                                        ..default()
+                                    },
+                                ));
+                                for (id, name) in rows {
+                                    side.spawn((
+                                        Row(id),
+                                        Button,
+                                        Node {
+                                            padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
+                                            border_radius: BorderRadius::all(Val::Px(3.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(Color::NONE),
+                                        children![(
+                                            RowText(id),
+                                            Text::new(name),
+                                            font(12.0),
+                                            TextColor(TEXT)
+                                        )],
+                                    ));
+                                }
+                            }
+                        });
+                }
+            });
         panel
             .spawn(Node {
                 margin: UiRect::top(Val::Px(6.0)),
@@ -378,8 +410,8 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>) {
             })
             .with_children(|buttons| {
                 for (label, primary) in [
-                    (t("Autopilot  ⏎", "Pilote auto  ⏎"), true),
-                    (t("Stop  X", "Annuler  X"), false),
+                    (t("Autopilot (Enter)", "Pilote auto (Entrée)"), true),
+                    (t("Stop (X)", "Annuler (X)"), false),
                 ] {
                     let mut button = buttons.spawn((
                         Button,

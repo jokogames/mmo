@@ -178,6 +178,6 @@ the station or of a beacon; ultra-boost (`Warp`, checked and timed by the server
 the portal (`Jump`, from within its ring); the boost gauge; collisions (`ship.rs`); the system
 drawn (`system.rs`: rings, moons, belts as points and rocks at their beacons, the portals, the
 stars of the neighbouring systems); the navigation list and the autopilot (`travel.rs`). Capture
-scenarios `warp`, `portal`, `saturn`, `proxima`, `proxima-end`.
+scenarios `warp`, `portal`, `saturn`, `proxima`, `proxima-end`, `return`, `panel`.
 
 Next: NPCs; more systems; the project's name (probably "Big Rip").

@@ -227,7 +227,11 @@ pub fn distance_text(metres: f64) -> String {
         let km = (metres / 1_000.0).round() as u64;
         format!("{} km", thousands(km))
     } else {
-        format!("{:.2} AU", metres / mmo_protocol::orbit::AU)
+        format!(
+            "{:.2} {}",
+            metres / mmo_protocol::orbit::AU,
+            crate::lang::t("AU", "UA")
+        )
     }
 }
 
@@ -281,7 +285,10 @@ mod tests {
     fn units_read_well() {
         assert_eq!(distance_text(420.0), "420 m");
         assert_eq!(distance_text(6_371_000.0), "6,371 km");
-        assert_eq!(distance_text(1.495_978_707e11), "1.00 AU");
+        assert!(matches!(
+            distance_text(1.495_978_707e11).as_str(),
+            "1.00 AU" | "1.00 UA"
+        ));
         assert_eq!(speed_text(7_660.0), "7.66 km/s");
         assert_eq!(speed_text(299_792_458.0), "1.00 c");
         assert_eq!(duration_text(5_544.0), "92 min");

@@ -1468,6 +1468,48 @@ mod tests {
     }
 
     #[test]
+    fn a_ship_is_kept_out_of_rocks_and_of_the_portal_s_ring() {
+        let rocks = Obstacles {
+            spheres: vec![(Vec3::ZERO, 100.0)],
+            ring: None,
+        };
+        // Into the rock at a slant: put back on it, only what went inward lost.
+        let mut velocity = Vec3::new(-50.0, 20.0, 0.0);
+        let at = keep_out(&rocks, 10.0, Vec3::new(90.0, 0.0, 0.0), &mut velocity);
+        assert!((at.x - 110.0).abs() < 1e-3);
+        assert!(velocity.distance(Vec3::new(0.0, 20.0, 0.0)) < 1e-3);
+        let portal = Obstacles {
+            spheres: Vec::new(),
+            ring: Some((nav::PORTAL_RADIUS, nav::PORTAL_TUBE)),
+        };
+        // Through its middle freely, not through its ring.
+        let mut velocity = Vec3::NEG_Z * 100.0;
+        assert_eq!(
+            keep_out(&portal, 10.0, Vec3::ZERO, &mut velocity),
+            Vec3::ZERO
+        );
+        let on_ring = Vec3::new(nav::PORTAL_RADIUS, 0.0, 500.0);
+        let out = keep_out(&portal, 10.0, on_ring, &mut velocity);
+        assert!(out.z > nav::PORTAL_TUBE && velocity.length() < 1.0);
+    }
+
+    #[test]
+    fn two_ships_meet_by_their_voxels() {
+        let mut other = Grid::new(0.25);
+        let steel = other.paint([0.5, 0.5, 0.5], Finish::Matte);
+        other.set(IVec3::ZERO, steel);
+        let place = Transform::from_xyz(40.0, 5.0, -8.0);
+        let against = Against {
+            grid: &other,
+            into: place.compute_affine().inverse(),
+        };
+        let probes = [other.center(IVec3::ZERO)];
+        assert!(collides_with(&place, &probes, &against));
+        let beside = Transform::from_xyz(40.6, 5.0, -8.0);
+        assert!(!collides_with(&beside, &probes, &against));
+    }
+
+    #[test]
     fn the_view_is_behind_and_above() {
         let at = Transform::from_xyz(0.0, 10.0, 0.0);
         let view = pilot_view(&at, 4.0);

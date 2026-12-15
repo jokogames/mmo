@@ -96,6 +96,7 @@ fn switch_system(
     cosmos: Res<Cosmos>,
     frames: Res<Frames>,
     things: Query<Entity, With<SystemThing>>,
+    ships: Query<Entity, (With<crate::ship::Ship>, With<ChildOf>)>,
     session: Res<Session>,
     time: Res<Time>,
     meshes: ResMut<Assets<Mesh>>,
@@ -104,6 +105,10 @@ fn switch_system(
 ) {
     if frames.drawn.is_none_or(|d| d == cosmos.shown) {
         return;
+    }
+    // The ships at its beacons are not taken down with them (they are hung again elsewhere).
+    for ship in &ships {
+        commands.entity(ship).remove::<ChildOf>();
     }
     for thing in &things {
         commands.entity(thing).despawn();
