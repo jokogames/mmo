@@ -238,9 +238,10 @@ pub enum Icon {
     Arrow,
     Keys,
     Build,
+    Star,
 }
 
-const ICONS: [Icon; 12] = [
+const ICONS: [Icon; 13] = [
     Icon::Journal,
     Icon::Compass,
     Icon::Ship,
@@ -253,6 +254,7 @@ const ICONS: [Icon; 12] = [
     Icon::Arrow,
     Icon::Keys,
     Icon::Build,
+    Icon::Star,
 ];
 
 /// The icons, white on nothing, tinted where they are used.
@@ -351,6 +353,18 @@ fn inside(icon: Icon, p: Vec2) -> bool {
         Icon::Compass => {
             p.x.abs().powf(0.62) + p.y.abs().powf(0.62) < 0.76 || ring([0.0, 0.0], 0.82, 0.07)
         }
+        Icon::Star => shape(&[
+            [0.00, 0.89],
+            [-0.25, 0.28],
+            [-0.90, 0.23],
+            [-0.40, -0.19],
+            [-0.56, -0.83],
+            [-0.00, -0.48],
+            [0.56, -0.83],
+            [0.40, -0.19],
+            [0.90, 0.23],
+            [0.25, 0.28],
+        ]),
         // A shuttle from above, nose up.
         Icon::Ship => shape(&[
             [0.0, 0.88],

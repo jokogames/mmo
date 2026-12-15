@@ -487,6 +487,7 @@ fn walk_on(
             place: Place {
                 position: *feet,
                 heading,
+                frame: mmo_protocol::nav::Frame::Station,
             },
         });
     }

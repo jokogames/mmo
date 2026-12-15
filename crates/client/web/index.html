@@ -72,6 +72,20 @@
     // A right click turns the view: the browser's own menu must not open over the game.
     document.addEventListener("contextmenu", (event) => event.preventDefault());
 
+    // Browsers keep a page silent until it is clicked or a key is pressed: the sound then starts.
+    const Native = window.AudioContext || window.webkitAudioContext;
+    if (Native) {
+      const heard = [];
+      window.AudioContext = class extends Native {
+        constructor(...options) {
+          super(...options);
+          heard.push(this);
+        }
+      };
+      const wake = () => heard.forEach((c) => { if (c.state === "suspended") c.resume(); });
+      for (const event of ["pointerdown", "keydown"]) addEventListener(event, wake, true);
+    }
+
     if (!phone) init().catch((error) => {
       // winit leaves the event loop by throwing; that is not a failure.
       if (!String(error).includes("Using exceptions for control flow")) throw error;

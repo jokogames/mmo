@@ -1,12 +1,25 @@
-//! The ground of a planet: its height in every direction, from the planet's seed alone, the same
-//! on every machine. The client draws it; later the server will land probes on it.
+//! The ground of a planet or a moon: its height in every direction, from the seed alone, the same
+//! on every machine: nothing of it is stored or sent. The client draws it, the server lands ships
+//! on it.
 //!
 //! Heights come from gradient noise summed over octaves (fractal noise): broad continents, ridged
-//! mountain ranges where the land rises, hills and finer relief on top. A viable world has seas:
-//! below the sea's level the ground shown is the water's surface.
+//! mountain ranges where the land rises, hills and finer relief on top, down to boulders. A viable
+//! world has seas: below the sea's level the ground shown is the water's surface.
+//!
+//! It is made of voxels: the body is a cube blown up into a sphere, each face a square grid of
+//! columns, [`CHUNK`] times a power of two along a side. At the finest level a block is about
+//! [`BLOCK`] wide and exactly that high: what one walks on ([`Terrain::top`]). Each level above
+//! has blocks twice as big, for what is seen from farther: from space a whole world is a few
+//! thousand blocks.
 
+use crate::nav::Moon;
 use crate::orbit::V3;
 use crate::{Planet, PlanetKind};
+
+/// A block's height at the finest level, metres (its width is about the same).
+pub const BLOCK: f64 = 0.5;
+/// Columns along a chunk's side.
+pub const CHUNK: u32 = 32;
 
 /// The ground of one planet.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -18,25 +31,129 @@ pub struct Terrain {
     /// How high the ground can rise above the mean radius, metres; seas are at zero.
     pub relief: f64,
     pub ocean: bool,
+    /// Its mean colour, linear RGB.
+    pub tint: [f32; 3],
+}
+
+/// The faces of the cube: outward normal, then the two axes across it (their cross product is the
+/// normal, so triangles laid along them face out).
+const FACES: [(V3, V3, V3); 6] = [
+    ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+    ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
+    ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+    ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+    ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+    ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+];
+
+/// The direction from a body's centre through a point of a face, `s` and `t` from -1 to 1 across
+/// it (they may stray a little past its edges). Warped so that the blocks are of about the same
+/// size all over the sphere, not crowded at the cube's corners.
+pub fn face_direction(face: u8, s: f64, t: f64) -> V3 {
+    let (n, u, v) = FACES[face as usize % 6];
+    let warp = |a: f64| (a * std::f64::consts::FRAC_PI_4).tan();
+    let (a, b) = (warp(s), warp(t));
+    unit([0, 1, 2].map(|k| n[k] + u[k] * a + v[k] * b))
+}
+
+/// The face a direction goes through, and where across it, from -1 to 1.
+pub fn face_of(dir: V3) -> (u8, f64, f64) {
+    let dot = |a: V3| a[0] * dir[0] + a[1] * dir[1] + a[2] * dir[2];
+    let (face, (n, u, v)) = (0u8..)
+        .zip(FACES)
+        .max_by(|a, b| dot(a.1.0).total_cmp(&dot(b.1.0)))
+        .expect("a cube has six faces");
+    let across = |axis| (dot(axis) / dot(n)).atan() / std::f64::consts::FRAC_PI_4;
+    (face, across(u), across(v))
+}
+
+fn unit(v: V3) -> V3 {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    v.map(|c| c / l)
 }
 
 impl Terrain {
-    /// The ground of a planet that has one: a gas giant has none.
-    pub fn of(planet: &Planet) -> Option<Self> {
+    /// The ground of a planet. A gas giant's is its clouds, smooth: nobody lands there.
+    pub fn of(planet: &Planet) -> Self {
         let (relief, ocean) = match planet.kind {
-            PlanetKind::GasGiant => return None,
+            PlanetKind::GasGiant => (0.0, false),
             PlanetKind::Viable => (8_000.0, true),
             PlanetKind::Rocky => (9_000.0, false),
             PlanetKind::Molten => (5_000.0, false),
             PlanetKind::Ice => (4_000.0, false),
         };
-        Some(Self {
+        Self {
             seed: planet.seed,
             kind: planet.kind,
             radius: planet.radius,
             relief,
             ocean,
-        })
+            tint: planet.color,
+        }
+    }
+
+    /// The ground of a moon.
+    pub fn of_moon(index: usize, moon: &Moon) -> Self {
+        Self {
+            seed: 0x3007_0000 + index as u64 * 977,
+            kind: PlanetKind::Rocky,
+            radius: moon.radius,
+            relief: (moon.radius * 0.004).clamp(400.0, 6_000.0),
+            ocean: false,
+            tint: moon.color,
+        }
+    }
+
+    /// Whether one can land there: on solid ground, and wide enough to look flat underfoot.
+    pub fn landable(&self) -> bool {
+        self.kind != PlanetKind::GasGiant && self.radius >= 200_000.0
+    }
+
+    /// The finest level of its blocks: level 0 is [`CHUNK`] columns across a whole face, each
+    /// level has twice as many.
+    pub fn deepest(&self) -> u8 {
+        let face = self.radius * std::f64::consts::FRAC_PI_2;
+        (face / (f64::from(CHUNK) * BLOCK))
+            .log2()
+            .round()
+            .clamp(0.0, 24.0) as u8
+    }
+
+    /// Columns along a face's side at a level.
+    pub fn columns(level: u8) -> u32 {
+        CHUNK << level
+    }
+
+    /// How high a block is at a level, metres.
+    pub fn block(&self, level: u8) -> f64 {
+        BLOCK * (1u64 << (self.deepest() - level.min(self.deepest()))) as f64
+    }
+
+    /// A column of a level: the direction of its middle, how high its top is above the mean
+    /// radius, and the height of the ground it was made from (below zero under a sea).
+    pub fn column(&self, level: u8, face: u8, i: i64, j: i64) -> (V3, f64, f64) {
+        let n = f64::from(Self::columns(level));
+        let across = |k: i64| (k as f64 + 0.5) / n * 2.0 - 1.0;
+        let dir = face_direction(face, across(i), across(j));
+        let block = self.block(level);
+        let ground = self.elevation_at(dir, block);
+        let top = (ground / block).round() * block;
+        (dir, if self.ocean { top.max(0.0) } else { top }, ground)
+    }
+
+    /// The column of the finest level under a direction.
+    pub fn cell_of(&self, dir: V3) -> (u8, [u32; 2]) {
+        let n = Self::columns(self.deepest());
+        let (face, s, t) = face_of(dir);
+        let cell = |a: f64| (((a + 1.0) * 0.5 * f64::from(n)) as u32).min(n - 1);
+        (face, [cell(s), cell(t)])
+    }
+
+    /// How high what one stands on is there, above the mean radius: the top of the block.
+    pub fn top(&self, dir: V3) -> f64 {
+        let (face, [i, j]) = self.cell_of(dir);
+        self.column(self.deepest(), face, i64::from(i), i64::from(j))
+            .1
     }
 
     /// The height above the mean radius of what is underfoot in direction `dir` (a unit vector in
@@ -48,13 +165,26 @@ impl Terrain {
 
     /// The height of the rock itself, under the sea too, metres above the mean radius.
     pub fn elevation(&self, dir: V3) -> f64 {
+        self.elevation_at(dir, 0.0)
+    }
+
+    /// The same, leaving out what is too fine to show in blocks `cell` metres wide.
+    pub fn elevation_at(&self, dir: V3, cell: f64) -> f64 {
+        if self.kind == PlanetKind::GasGiant {
+            return 0.0;
+        }
         let s = self.seed;
         let p = [dir[0] * 1.6, dir[1] * 1.6, dir[2] * 1.6];
         let at = |k: f64| [p[0] * k, p[1] * k, p[2] * k];
-        let continents = fbm(s, p, 7);
-        let ridges = ridged(s.wrapping_add(101), at(2.5), 12);
-        let hills = fbm(s.wrapping_add(202), at(12.0), 8);
-        let detail = fbm(s.wrapping_add(303), at(60.0), 7);
+        // The octaves of a noise, its first one `k` waves to the radius or so, that show.
+        let keep = |k: f64, octaves: u32| {
+            let waves = self.radius / (1.6 * k * cell.max(1e-3));
+            ((waves.max(1.0).ln() / 2.03f64.ln()) as u32 + 1).min(octaves)
+        };
+        let continents = fbm(s, p, 7, keep(1.0, 7));
+        let ridges = ridged(s.wrapping_add(101), at(2.5), 12, keep(2.5, 12));
+        let hills = fbm(s.wrapping_add(202), at(12.0), 8, keep(12.0, 8));
+        let detail = fbm(s.wrapping_add(303), at(60.0), 7, keep(60.0, 7));
         let e = match self.kind {
             PlanetKind::Viable => {
                 let land = continents + 0.04;
@@ -71,12 +201,48 @@ impl Terrain {
             PlanetKind::Ice => continents * 0.5 + hills * 0.25 + detail * 0.05,
             PlanetKind::GasGiant => 0.0,
         };
-        e.clamp(-1.0, 1.0) * self.relief
+        let e = e.clamp(-1.0, 1.0) * self.relief;
+        e + self.underfoot(dir, e, cell)
+    }
+
+    /// What a person sees of the ground around them: rises of a few metres over tens or hundreds
+    /// of them, and boulders; gentle in places, rough in others.
+    fn underfoot(&self, dir: V3, elevation: f64, cell: f64) -> f64 {
+        if cell > 200.0 {
+            return 0.0;
+        }
+        let s = self.seed;
+        let at = |wave: f64| dir.map(|c| c * self.radius / wave);
+        let rough = smoothstep(-0.25, 0.35, noise(s.wrapping_add(404), at(7_000.0)));
+        let mut sum = 0.0;
+        for (k, (wave, high)) in [(430.0, 13.0), (190.0, 5.5), (84.0, 2.2), (37.0, 0.9)]
+            .into_iter()
+            .enumerate()
+        {
+            if wave > cell * 2.0 {
+                sum += noise(s.wrapping_add(410 + k as u64), at(wave)) * high;
+            }
+        }
+        sum *= 0.3 + 0.9 * rough;
+        if cell < 8.0 {
+            let boulder = noise(s.wrapping_add(420), at(15.0)) - 0.52 + 0.08 * rough;
+            sum += (boulder * 16.0).max(0.0);
+        }
+        if self.ocean {
+            // Down to the beaches, and none under the sea.
+            sum * smoothstep(2.0, 40.0, elevation)
+        } else {
+            sum
+        }
     }
 
     /// No ground rises higher than this above the mean radius, metres.
     pub fn max_height(&self) -> f64 {
-        self.relief
+        if self.kind == PlanetKind::GasGiant {
+            0.0
+        } else {
+            self.relief + 45.0
+        }
     }
 }
 
@@ -153,12 +319,15 @@ pub fn noise(seed: u64, p: V3) -> f64 {
     )
 }
 
-/// Octaves of noise, each twice as fine and half as strong: about -1 to 1.
-fn fbm(seed: u64, p: V3, octaves: u32) -> f64 {
+/// Octaves of noise, each twice as fine and half as strong: about -1 to 1. Only the first `keep`
+/// of them are added.
+fn fbm(seed: u64, p: V3, octaves: u32, keep: u32) -> f64 {
     let (mut sum, mut amplitude, mut frequency, mut total) = (0.0, 1.0, 1.0, 0.0);
     for octave in 0..octaves {
         let q = [p[0] * frequency, p[1] * frequency, p[2] * frequency];
-        sum += noise(seed.wrapping_add(octave as u64), q) * amplitude;
+        if octave < keep {
+            sum += noise(seed.wrapping_add(octave as u64), q) * amplitude;
+        }
         total += amplitude;
         amplitude *= 0.5;
         frequency *= 2.03;
@@ -168,15 +337,21 @@ fn fbm(seed: u64, p: V3, octaves: u32) -> f64 {
 
 /// Ridged noise: sharp crests where the noise crosses zero, each octave weighted by the one
 /// before so the ridges carry their own finer ridges. 0 to 1.
-fn ridged(seed: u64, p: V3, octaves: u32) -> f64 {
+fn ridged(seed: u64, p: V3, octaves: u32, keep: u32) -> f64 {
     let (mut sum, mut amplitude, mut frequency, mut total, mut weight) =
         (0.0, 1.0, 1.0, 0.0, 1.0_f64);
     for octave in 0..octaves {
         let q = [p[0] * frequency, p[1] * frequency, p[2] * frequency];
-        let crest = 1.0 - noise(seed.wrapping_add(octave as u64), q).abs();
-        let crest = crest * crest * weight;
-        weight = (crest * 1.6).clamp(0.0, 1.0);
-        sum += crest * amplitude;
+        if octave < keep {
+            let crest = 1.0 - noise(seed.wrapping_add(octave as u64), q).abs();
+            let crest = crest * crest * weight;
+            weight = (crest * 1.6).clamp(0.0, 1.0);
+            sum += crest * amplitude;
+        } else {
+            // About what it would have added.
+            sum += 0.45 * weight * amplitude;
+            weight *= 0.7;
+        }
         total += amplitude;
         amplitude *= 0.5;
         frequency *= 2.03;
@@ -205,9 +380,7 @@ mod tests {
         let system = home_system(1234, 0);
         let again = home_system(1234, 0);
         for (planet, twin) in system.planets.iter().zip(&again.planets) {
-            let (Some(a), Some(b)) = (Terrain::of(planet), Terrain::of(twin)) else {
-                continue;
-            };
+            let (a, b) = (Terrain::of(planet), Terrain::of(twin));
             for dir in directions(50) {
                 assert_eq!(a.height(dir), b.height(dir));
             }
@@ -219,10 +392,7 @@ mod tests {
     fn the_ground_stays_within_its_relief_and_is_smooth() {
         let system = home_system(1234, 0);
         for planet in &system.planets {
-            let Some(terrain) = Terrain::of(planet) else {
-                assert_eq!(planet.kind, PlanetKind::GasGiant);
-                continue;
-            };
+            let terrain = Terrain::of(planet);
             for dir in directions(2_000) {
                 let h = terrain.height(dir);
                 assert!(h.abs() <= terrain.max_height(), "{h}");
@@ -238,6 +408,52 @@ mod tests {
     }
 
     #[test]
+    fn a_direction_finds_its_column_again() {
+        for dir in directions(500) {
+            let (face, s, t) = face_of(dir);
+            let back = face_direction(face, s, t);
+            assert!((0..3).all(|k| (back[k] - dir[k]).abs() < 1e-12));
+        }
+        let terrain = Terrain::of(&crate::nav::proxima().planets[1]);
+        let deepest = terrain.deepest();
+        for dir in directions(200) {
+            let (face, [i, j]) = terrain.cell_of(dir);
+            let (middle, top, _) = terrain.column(deepest, face, i.into(), j.into());
+            assert_eq!(terrain.cell_of(middle), (face, [i, j]));
+            assert_eq!(terrain.top(dir), top);
+            // Whole blocks, each about as wide as it is high.
+            assert_eq!((top / BLOCK).fract(), 0.0);
+            let (next, _, _) = terrain.column(deepest, face, i64::from(i) + 1, j.into());
+            let wide = (0..3)
+                .map(|k| (next[k] - middle[k]).powi(2))
+                .sum::<f64>()
+                .sqrt()
+                * terrain.radius;
+            assert!((0.3..0.95).contains(&wide), "{wide}");
+        }
+    }
+
+    #[test]
+    fn coarse_blocks_follow_the_ground() {
+        let terrain = Terrain::of(&crate::nav::proxima().planets[1]);
+        let deepest = terrain.deepest();
+        for dir in directions(300) {
+            let fine = terrain.top(dir);
+            for level in [deepest - 2, deepest - 6] {
+                let n = f64::from(Terrain::columns(level));
+                let (face, s, t) = face_of(dir);
+                let cell = |a: f64| ((a + 1.0) * 0.5 * n) as i64;
+                let (_, top, _) = terrain.column(level, face, cell(s), cell(t));
+                let block = terrain.block(level);
+                assert!(
+                    (top - fine).abs() < block * 2.0 + 12.0,
+                    "{level} {top} {fine}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_viable_world_has_seas_and_land_and_mountains() {
         for index in 0..6 {
             let system = home_system(99, index);
@@ -246,7 +462,7 @@ mod tests {
                 .iter()
                 .find(|p| p.kind == PlanetKind::Viable)
                 .unwrap();
-            let terrain = Terrain::of(planet).unwrap();
+            let terrain = Terrain::of(planet);
             let heights: Vec<f64> = directions(4_000).map(|d| terrain.elevation(d)).collect();
             let land = heights.iter().filter(|h| **h > 0.0).count() as f64 / heights.len() as f64;
             let high = heights.iter().cloned().fold(f64::MIN, f64::max);

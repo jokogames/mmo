@@ -4,22 +4,34 @@
 //! the ship toward it, gathers speed up to cruising, then asks the server for ultra-boost; out of
 //! the warp, it flies through the portal when the way goes on beyond, and warps again.
 //!
+//! It works on foot as well: the player runs to their ship by the quickest way, takes its controls,
+//! and the trip begins. When the place is a world one can land on, the trip ends on its ground: the
+//! ship goes down through the air, its pilot steps out, and the autopilot is off. A right click on
+//! a place goes there at once. X stops it all at any time, but leaving the hangar and crossing an
+//! atmosphere. The places the player keeps (their bookmarks) are at the top of the list.
+//!
 //! The two ways to go far look nothing alike. Ultra-boost is speed: the ship flies there, streaks
 //! of light rushing past, the bodies growing, and X stops it anywhere on the way. A portal is a
 //! passage: the view fades to white, a tunnel of light turns around the ship, and after another
 //! fade it is there, in the other system (see [`Passage`]).
 
+use std::cell::Cell;
+
 use bevy::math::DVec3;
 use bevy::mesh::TorusMeshBuilder;
+
 use bevy::prelude::*;
 use mmo_protocol::nav::{self, Frame, Leg};
 use mmo_protocol::rules;
 use mmo_protocol::{ClientMessage, ShipPlace};
 
 use crate::lang::{french, t};
+use crate::net::Connection;
+use crate::player::{self, CameraRig, Footing, Player, keys_direction};
 use crate::ship::{Helm, Helmed, Ship};
 use crate::space::{Cosmos, Origin, dquat, speed_text};
-use crate::ui::{self, ACCENT, BRIGHT, Icon, Icons, SOFT};
+use crate::trail::Trail;
+use crate::ui::{self, ACCENT, BRIGHT, Icon, Icons, SOFT, WARM};
 use crate::{InGame, Screen, Session};
 
 pub struct TravelPlugin;
@@ -34,9 +46,13 @@ impl Plugin for TravelPlugin {
             )
             .add_systems(
                 Update,
-                (show_panel, pick, refresh_panel, fade)
+                (show_panel, bookmark, pick, refresh_panel, fade)
                     .chain()
                     .run_if(in_state(Screen::Playing)),
+            )
+            .add_systems(
+                Update,
+                walk_to_ship.run_if(in_state(Screen::Playing).and_then(crate::loading::loaded)),
             )
             .add_systems(
                 PostUpdate,
@@ -53,6 +69,15 @@ impl Plugin for TravelPlugin {
 pub enum Phase {
     #[default]
     Idle,
+    /// On foot, running to the ship.
+    Walking,
+    /// Beside it: its controls asked for, then the hangar left.
+    Boarding,
+    /// Down to the ground asked for, and up from it: then flown as a warp is.
+    Landing,
+    Climbing,
+    /// Landed: out of the ship.
+    StepOut,
     /// Out of the station's neighbourhood first, up over its deck.
     Leaving,
     /// Turning to where the warp goes.
@@ -77,6 +102,11 @@ pub struct Autopilot {
     waypoints: Vec<Vec3>,
     asked_at: f64,
     tries: u32,
+    /// How fast the ship is being turned, radians a second.
+    turning: f32,
+    /// On foot: the nearest to the ship so far, and since when no nearer.
+    nearest: f32,
+    stuck_since: f64,
     /// A line said for a moment (arrived, refused), and until when.
     pub notice: Option<(String, f64)>,
 }
@@ -197,11 +227,63 @@ impl Autopilot {
         self.waypoints.clear();
     }
 
+    /// Whether it is the player it moves, not their ship.
+    pub fn on_foot(&self) -> bool {
+        matches!(self.phase, Phase::Walking | Phase::Boarding)
+    }
+
+    /// Off to a beacon, from where the player stands: to their ship first.
+    pub fn engage_on_foot(&mut self, cosmos: &Cosmos, to: u16, from: Frame, now: f64) {
+        self.cancel();
+        self.target = Some(to);
+        if from != Frame::Station && cosmos.nav.route_down(from, to).is_empty() {
+            self.notice = Some((t("You are there", "Vous y êtes").into(), now + 3.0));
+            return;
+        }
+        self.phase = Phase::Walking;
+        self.nearest = f32::INFINITY;
+        self.stuck_since = now;
+        self.tries = 0;
+    }
+
+    /// At the controls, out of the hangar: the trip begun on foot goes on.
+    pub fn depart(&mut self, cosmos: &Cosmos, frame: Frame, at: Vec3, now: f64) {
+        match self.target {
+            Some(to) => self.engage(cosmos, to, frame, at, now),
+            None => self.cancel(),
+        }
+    }
+
+    /// Up from the ground to the world's beacon, and no farther.
+    pub fn climb(&mut self, body: u16) {
+        self.cancel();
+        self.target = Some(body);
+        self.legs = vec![Leg::Climb(body)];
+        self.start_leg(Frame::Beacon(body), Vec3::splat(1.0e6));
+    }
+
+    /// Out of the ship, on the ground of where it was going: done.
+    pub fn landed(&mut self, now: f64) {
+        if self.phase == Phase::StepOut {
+            let name = self.name().unwrap_or_default();
+            self.notice = Some((
+                format!("{name} : {}", t("the ground is yours", "à vous d'explorer")),
+                now + 6.0,
+            ));
+        }
+        self.cancel();
+    }
+
+    fn name(&self) -> Option<&'static str> {
+        let all = nav::beacons();
+        Some(all.get(self.target? as usize)?.name(french()))
+    }
+
     /// Off to a beacon, from where the ship is.
     pub fn engage(&mut self, cosmos: &Cosmos, to: u16, frame: Frame, at: Vec3, now: f64) {
         self.cancel();
         self.target = Some(to);
-        self.legs = cosmos.nav.route(frame, to);
+        self.legs = cosmos.nav.route_down(frame, to);
         self.tries = 0;
         if self.legs.is_empty() {
             self.notice = Some((t("You are there", "Vous y êtes").into(), now + 3.0));
@@ -212,8 +294,11 @@ impl Autopilot {
 
     fn start_leg(&mut self, frame: Frame, at: Vec3) {
         self.tries = 0;
+        self.asked_at = f64::NEG_INFINITY;
         self.phase = match self.legs.first() {
             None => Phase::Idle,
+            Some(Leg::Land(_)) => Phase::Landing,
+            Some(Leg::Climb(_)) => Phase::Climbing,
             Some(Leg::Jump(_)) => Phase::Approach,
             Some(Leg::Warp(_))
                 if frame == Frame::Station && at.length() < rules::WARP_CLEARANCE + 400.0 =>
@@ -233,15 +318,14 @@ impl Autopilot {
 
     /// A leg done (out of the warp, or through the portal): on to the next, or there.
     pub fn leg_done(&mut self, now: f64) {
-        if !self.legs.is_empty() {
-            self.legs.remove(0);
-        }
+        let done = (!self.legs.is_empty()).then(|| self.legs.remove(0));
         if self.legs.is_empty() {
+            if matches!(done, Some(Leg::Land(_))) {
+                self.phase = Phase::StepOut;
+                return;
+            }
             self.phase = Phase::Idle;
-            let name = self
-                .target
-                .and_then(|id| nav::beacons().get(id as usize).map(|b| b.name(french())));
-            if let Some(name) = name {
+            if let Some(name) = self.name() {
                 self.notice = Some((format!("{} {name}", t("Arrived:", "Arrivée :")), now + 5.0));
             }
         } else {
@@ -253,7 +337,7 @@ impl Autopilot {
     /// The place of the leg under way, while it flies the ship.
     pub fn heading_to(&self) -> Option<u16> {
         match self.legs.first().filter(|_| self.engaged())? {
-            Leg::Warp(id) | Leg::Jump(id) => Some(*id),
+            Leg::Warp(id) | Leg::Jump(id) | Leg::Land(id) | Leg::Climb(id) => Some(*id),
         }
     }
 
@@ -261,6 +345,13 @@ impl Autopilot {
     pub fn doing(&self) -> &'static str {
         match self.phase {
             Phase::Idle => "",
+            Phase::Walking => t(
+                "AUTOPILOT: TO YOUR SHIP",
+                "PILOTE AUTO : VERS VOTRE VAISSEAU",
+            ),
+            Phase::Boarding => t("AUTOPILOT: DEPARTURE", "PILOTE AUTO : DÉPART"),
+            Phase::Landing | Phase::StepOut => t("LANDING", "ATTERRISSAGE"),
+            Phase::Climbing => t("TAKE-OFF", "DÉCOLLAGE"),
             Phase::Leaving => t("LEAVING THE STATION", "SORTIE DE LA STATION"),
             Phase::Align => t("AUTOPILOT: ALIGNING", "PILOTE AUTO : ALIGNEMENT"),
             Phase::Accelerate | Phase::Asked => t(
@@ -290,14 +381,42 @@ impl Autopilot {
         send: &mut dyn FnMut(ClientMessage),
         ship: u64,
     ) -> Option<(Vec3, Quat, bool)> {
+        // (Straight on, its turning dies down.)
+        let turning = Cell::new(self.turning * (1.0 - (3.0 * dt).min(1.0)));
+        let was = self.turning;
+        let way = self.steered(
+            cosmos, frame, at, velocity, universe, now, dt, send, ship, was, &turning,
+        );
+        self.turning = turning.get();
+        way
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn steered(
+        &mut self,
+        cosmos: &Cosmos,
+        frame: Frame,
+        at: &Transform,
+        velocity: Vec3,
+        universe: f64,
+        now: f64,
+        dt: f32,
+        send: &mut dyn FnMut(ClientMessage),
+        ship: u64,
+        was: f32,
+        turning: &Cell<f32>,
+    ) -> Option<(Vec3, Quat, bool)> {
         let ahead = Vec3::NEG_Z;
         let face = |dir: Vec3| {
             let wanted = Transform::default()
                 .looking_to(dir.normalize_or(Vec3::NEG_Z), Vec3::Y)
                 .rotation;
             let angle = at.rotation.angle_between(wanted);
+            // Into the turn little by little, and out of it as the way comes ahead.
+            let rate = was + (TURN.min(angle * 2.0) - was) * (1.0 - (-3.5 * dt).exp());
+            turning.set(rate);
             let k = if angle > 1e-4 {
-                (TURN * dt / angle).min(1.0)
+                (rate * dt / angle).min(1.0)
             } else {
                 1.0
             };
@@ -369,7 +488,24 @@ impl Autopilot {
                 }
                 Some((ahead, turned, true))
             }
-            (Phase::Warping, _) => None,
+            (Phase::Landing | Phase::Climbing, Some(leg)) => {
+                if now - self.asked_at > 1.5 {
+                    self.tries += 1;
+                    if self.tries > 6 {
+                        self.cancel();
+                        self.notice =
+                            Some((t("Landing refused", "Manœuvre refusée").into(), now + 4.0));
+                        return None;
+                    }
+                    self.asked_at = now;
+                    send(match leg {
+                        Leg::Land(body) => ClientMessage::Land { ship, body },
+                        _ => ClientMessage::Climb { ship },
+                    });
+                }
+                Some((Vec3::ZERO, at.rotation, false))
+            }
+            (Phase::Warping | Phase::StepOut, _) => None,
             _ => {
                 self.cancel();
                 None
@@ -383,8 +519,13 @@ impl Autopilot {
 pub struct NavPanel {
     pub open: bool,
     pub picked: Option<u16>,
+    /// The places the player keeps, in the order they were added.
+    pub bookmarks: Vec<u16>,
     since_refresh: f32,
 }
+
+/// How many places are kept at most: what the list shows.
+const BOOKMARKS: usize = 10;
 
 #[derive(Component)]
 struct PanelRoot;
@@ -392,6 +533,15 @@ struct PanelRoot;
 struct Row(u16);
 #[derive(Component)]
 struct RowText(u16);
+/// The star beside a place's name: kept or not.
+#[derive(Component)]
+struct Star(u16);
+/// A place's row among the bookmarks, shown while it is one.
+#[derive(Component)]
+struct Kept(u16);
+/// Said when there is no bookmark.
+#[derive(Component)]
+struct NoneKept;
 #[derive(Component)]
 struct Engage;
 #[derive(Component)]
@@ -405,7 +555,14 @@ struct EngageText;
 #[derive(Component)]
 struct Flash;
 
-fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>, icons: Res<Icons>) {
+fn spawn_panel(
+    mut commands: Commands,
+    mut places: ResMut<NavPanel>,
+    session: Res<Session>,
+    cosmos: Res<Cosmos>,
+    icons: Res<Icons>,
+) {
+    places.bookmarks.clone_from(&session.welcome.bookmarks);
     let root = commands
         .spawn((
             InGame,
@@ -435,8 +592,54 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>, icons: Res<Icons>) {
             children![
                 ui::icon(&icons, Icon::Compass, 24.0, ACCENT),
                 ui::label("Navigation", 21.0, 700, BRIGHT),
+                (
+                    ui::label(
+                        t(
+                            "Right click on a place: go there by itself",
+                            "Clic droit sur un lieu : y aller tout seul",
+                        ),
+                        13.0,
+                        500,
+                        SOFT,
+                    ),
+                    Node {
+                        margin: UiRect::left(Val::Auto),
+                        ..default()
+                    },
+                ),
             ],
         ));
+        // The bookmarks, two on a line: a row for every place, shown when it is kept.
+        panel.spawn(ui::kicker(t("BOOKMARKS", "FAVORIS"), WARM));
+        panel
+            .spawn(Node {
+                width: Val::Px(552.0),
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: Val::Px(16.0),
+                ..default()
+            })
+            .with_children(|kept| {
+                kept.spawn((
+                    NoneKept,
+                    ui::label(
+                        t(
+                            "None: a click on a place's star keeps it here",
+                            "Aucun : un clic sur l'étoile d'un lieu le garde ici",
+                        ),
+                        13.0,
+                        400,
+                        SOFT,
+                    ),
+                ));
+                for (id, beacon) in (0u16..).zip(cosmos.nav.beacons.iter()) {
+                    let name = match beacon.en == "Proxima b" {
+                        true => t("Proxima b (exoplanet)", "Proxima b (exoplanète)"),
+                        false => beacon.name(french()),
+                    };
+                    kept.spawn(place_row(id, name, &icons, Val::Px(268.0)))
+                        .insert(Kept(id));
+                }
+            });
         // Two columns, for the whole list to hold on a 720-pixel-high screen: the places of the
         // solar system, then its moons and Proxima Centauri.
         let is_moon = |b: &nav::Beacon| matches!(b.anchor, nav::Anchor::Moon(_));
@@ -483,7 +686,7 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>, icons: Res<Icons>) {
                                     },
                                 ));
                                 for (id, name) in rows {
-                                    side.spawn(place_row(id, name));
+                                    side.spawn(place_row(id, name, &icons, Val::Auto));
                                 }
                             }
                         });
@@ -538,14 +741,16 @@ fn spawn_panel(mut commands: Commands, cosmos: Res<Cosmos>, icons: Res<Icons>) {
     });
 }
 
-/// A place of the list: its name, and how far it is.
-fn place_row(id: u16, name: &str) -> impl Bundle {
+/// A place of the list: its star, its name, and how far it is.
+fn place_row(id: u16, name: &str, icons: &Icons, width: Val) -> impl Bundle {
     (
         Row(id),
         Button,
         Node {
-            justify_content: JustifyContent::SpaceBetween,
-            padding: UiRect::axes(Val::Px(9.0), Val::Px(1.0)),
+            width,
+            align_items: AlignItems::Center,
+            column_gap: Val::Px(7.0),
+            padding: UiRect::new(Val::Px(4.0), Val::Px(9.0), Val::Px(1.0), Val::Px(1.0)),
             border: UiRect::left(Val::Px(3.0)),
             border_radius: BorderRadius::all(Val::Px(3.0)),
             ..default()
@@ -553,8 +758,25 @@ fn place_row(id: u16, name: &str) -> impl Bundle {
         BackgroundColor(Color::NONE),
         BorderColor::all(Color::NONE),
         children![
+            (
+                Star(id),
+                Button,
+                Node {
+                    width: Val::Px(16.0),
+                    height: Val::Px(16.0),
+                    ..default()
+                },
+                ImageNode::new(icons.get(Icon::Star)).with_color(SOFT.with_alpha(0.3)),
+            ),
             (RowText(id), ui::label(name, 13.0, 600, BRIGHT)),
-            (RowFar(id), ui::label("", 13.0, 400, SOFT)),
+            (
+                RowFar(id),
+                ui::label("", 13.0, 400, SOFT),
+                Node {
+                    margin: UiRect::left(Val::Auto),
+                    ..default()
+                },
+            ),
         ],
     )
 }
@@ -583,65 +805,218 @@ fn show_panel(panel: Res<NavPanel>, mut roots: Query<&mut Visibility, With<Panel
     }
 }
 
-/// A row picks its beacon; the buttons (or Enter, or X) start the autopilot and stop the ship.
+/// A click on a place's star keeps it among the bookmarks, another takes it out.
+fn bookmark(
+    time: Res<Time>,
+    connection: Option<Res<Connection>>,
+    mut places: ResMut<NavPanel>,
+    mut autopilot: ResMut<Autopilot>,
+    stars: Query<(&Interaction, &Star), Changed<Interaction>>,
+) {
+    for (interaction, star) in &stars {
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        let kept = !places.bookmarks.contains(&star.0);
+        if !kept {
+            places.bookmarks.retain(|b| *b != star.0);
+        } else if places.bookmarks.len() < BOOKMARKS {
+            places.bookmarks.push(star.0);
+        } else {
+            let full = t("Ten bookmarks at most", "Dix favoris au plus");
+            autopilot.notice = Some((full.into(), time.elapsed_secs_f64() + 3.0));
+            continue;
+        }
+        if let Some(connection) = &connection {
+            connection.send(ClientMessage::Bookmark {
+                beacon: star.0,
+                kept,
+            });
+        }
+    }
+}
+
+/// A row picks its beacon, a right click on it goes there; the buttons (or Enter, or X) start the
+/// autopilot and stop it.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn pick(
     keys: Res<ButtonInput<KeyCode>>,
+    buttons: Res<ButtonInput<MouseButton>>,
     time: Res<Time>,
     cosmos: Res<Cosmos>,
     helm: Option<ResMut<Helm>>,
     passage: Res<Passage>,
     mut panel: ResMut<NavPanel>,
     mut autopilot: ResMut<Autopilot>,
-    rows: Query<(&Interaction, &Row), Changed<Interaction>>,
+    rows: Query<(Ref<Interaction>, &Row)>,
     engage: Query<&Interaction, (Changed<Interaction>, With<Engage>)>,
     cancel: Query<&Interaction, (Changed<Interaction>, With<Cancel>)>,
     ships: Query<(&Ship, &Transform), With<Helmed>>,
+    players: Query<&Footing, With<Player>>,
 ) {
     let now = time.elapsed_secs_f64();
+    let mut go = engage.iter().any(|i| *i == Interaction::Pressed)
+        || (panel.open && keys.just_pressed(KeyCode::Enter));
     for (interaction, row) in &rows {
-        if *interaction == Interaction::Pressed {
+        if interaction.is_changed() && *interaction == Interaction::Pressed {
             panel.picked = Some(row.0);
         }
-    }
-    let go = engage.iter().any(|i| *i == Interaction::Pressed)
-        || (panel.open && keys.just_pressed(KeyCode::Enter));
-    let (Some(mut helm), Ok((ship, at))) = (helm.filter(|h| h.ship.is_some()), ships.single())
-    else {
-        if go {
-            autopilot.notice = Some((
-                t(
-                    "Take your ship's controls first",
-                    "Prenez d'abord les commandes de votre vaisseau",
-                )
-                .into(),
-                now + 3.0,
-            ));
+        let right = panel.open && buttons.just_pressed(MouseButton::Right);
+        if right && *interaction != Interaction::None {
+            panel.picked = Some(row.0);
+            go = true;
         }
+    }
+    let Some(mut helm) = helm else {
         return;
     };
-    if go && ship.warp.is_none() && !passage.holds(now) {
-        match panel.picked {
-            Some(to) => {
-                autopilot.engage(&cosmos, to, ship.frame, at.translation, now);
-                // Off: the view is the pilot's again.
-                panel.open = false;
-            }
-            None => {
-                autopilot.notice = Some((
-                    t(
-                        "Pick a place in the list",
-                        "Choisissez un lieu dans la liste",
-                    )
-                    .into(),
-                    now + 3.0,
-                ));
-            }
-        }
-    }
     if cancel.iter().any(|i| *i == Interaction::Pressed) {
         helm.stop = true;
     }
+    if !go {
+        return;
+    }
+    let Some(to) = panel.picked else {
+        let pick = t(
+            "Pick a place in the list",
+            "Choisissez un lieu dans la liste",
+        );
+        autopilot.notice = Some((pick.into(), now + 3.0));
+        return;
+    };
+    if helm.ship.is_none() {
+        let from = players.single().map_or(Frame::Station, |f| f.frame);
+        autopilot.engage_on_foot(&cosmos, to, from, now);
+        panel.open = false;
+    } else if let Ok((ship, at)) = ships.single()
+        && !passage.holds(now)
+    {
+        if ship.warp.is_some() {
+            let busy = t("Stop first (X)", "Arrêtez d'abord le vaisseau (X)");
+            autopilot.notice = Some((busy.into(), now + 3.0));
+            return;
+        }
+        autopilot.engage(&cosmos, to, ship.frame, at.translation, now);
+        // Off: the view is the pilot's again.
+        panel.open = false;
+    }
+}
+
+/// How near its ship the player asks for its controls, a little short of what the server allows.
+const BOARD: f32 = rules::BOARD_REACH - 0.8;
+/// Without getting any nearer for so long, the player jumps; then gives up.
+const HOP: f64 = 0.7;
+const GIVE_UP: f64 = 12.0;
+
+/// The autopilot on foot: the player runs to their ship, by the quickest way through the station or
+/// straight over the ground of a world, then takes its controls. X or any step of their own stops it.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn walk_to_ship(
+    time: Res<Time>,
+    session: Res<Session>,
+    keys: Res<ButtonInput<KeyCode>>,
+    trail: Res<Trail>,
+    connection: Option<Res<Connection>>,
+    compas: Option<Res<crate::compas::Compas>>,
+    helm: Option<ResMut<Helm>>,
+    rig: Option<ResMut<CameraRig>>,
+    runner: Option<ResMut<player::Autopilot>>,
+    mut autopilot: ResMut<Autopilot>,
+    players: Query<(&Player, &Transform, &Footing)>,
+    ships: Query<(&Ship, &Transform), Without<Player>>,
+    mut ran: Local<bool>,
+) {
+    let (Some(mut helm), Some(mut rig), Some(mut runner), Ok((player, body, footing))) =
+        (helm, rig, runner, players.single())
+    else {
+        return;
+    };
+    if helm.ship.is_some() || !autopilot.on_foot() {
+        if std::mem::take(&mut *ran) {
+            *runner = player::Autopilot::default();
+        }
+        return;
+    }
+    *ran = true;
+    let now = time.elapsed_secs_f64();
+    let stop = std::mem::take(&mut helm.stop)
+        || keys.just_pressed(KeyCode::KeyX)
+        || keys_direction(&keys) != Vec2::ZERO
+        || compas.is_some_and(|c| c.active);
+    // (The player stops at the next frame.)
+    let give_up = |autopilot: &mut Autopilot, why: &str| {
+        autopilot.cancel();
+        autopilot.notice = Some((why.into(), now + 4.0));
+    };
+    if stop {
+        let off = t("Autopilot off", "Pilote automatique coupé");
+        return give_up(&mut autopilot, off);
+    }
+    let own = ships
+        .iter()
+        .find(|(s, _)| s.waits_for(&session.name) && s.frame == footing.frame);
+    let Some((ship, at)) = own else {
+        let gone = t("Your ship is not here", "Votre vaisseau n'est pas ici");
+        return give_up(&mut autopilot, gone);
+    };
+    let here = body.translation;
+    let far = here.distance(at.translation);
+    if far < BOARD {
+        runner.0 = None;
+        let asked = autopilot.phase == Phase::Boarding;
+        if !asked || now - autopilot.asked_at > 2.0 {
+            if asked {
+                autopilot.tries += 1;
+            }
+            if autopilot.tries > 4 {
+                let refused = t("The controls are refused", "Commandes refusées");
+                return give_up(&mut autopilot, refused);
+            }
+            autopilot.phase = Phase::Boarding;
+            autopilot.asked_at = now;
+            if let Some(connection) = &connection {
+                helm.ask(connection, ship.id);
+            }
+        }
+        return;
+    }
+    autopilot.phase = Phase::Walking;
+    // How far there is still to go, for knowing whether one gets on.
+    let left = trail.left.unwrap_or(far);
+    if left < autopilot.nearest - 0.4 {
+        autopilot.nearest = left;
+        autopilot.stuck_since = now;
+    }
+    let stuck = now - autopilot.stuck_since;
+    if stuck > GIVE_UP {
+        let blocked = t("The way is blocked", "Le chemin est bloqué");
+        return give_up(&mut autopilot, blocked);
+    }
+    let flat = here.xz();
+    // Along the lane, a little ahead; cell by cell when that does not do.
+    let next = if stuck < HOP {
+        let nearest = trail
+            .way
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.0.distance(flat).total_cmp(&b.1.0.distance(flat)))
+            .map_or(0, |(i, _)| i);
+        trail
+            .way
+            .get((nearest + 3).min(trail.way.len().saturating_sub(1)))
+            .map(|p| p.0)
+    } else {
+        trail.steps.iter().copied().find(|p| p.distance(flat) > 0.7)
+    };
+    let next = next.unwrap_or(at.translation.xz());
+    runner.0 = Some(Vec3::new(next.x, 0.0, next.y));
+    runner.1 = stuck > HOP && (stuck * 1.2).fract() < 0.1;
+    // The view comes round behind the player.
+    let mut turn = (player.heading - rig.yaw).rem_euclid(std::f32::consts::TAU);
+    if turn > std::f32::consts::PI {
+        turn -= std::f32::consts::TAU;
+    }
+    rig.yaw += turn * (2.0 * time.delta_secs()).min(1.0);
 }
 
 /// The list's rows: the picked one lit, the one the ship is at marked, each with its distance.
@@ -653,6 +1028,9 @@ fn refresh_panel(
     origin: Res<Origin>,
     mut panel: ResMut<NavPanel>,
     ships: Query<&Ship, With<Helmed>>,
+    players: Query<&Footing, With<Player>>,
+    mut kept: Query<(Option<&Kept>, &mut Node), Or<(With<Kept>, With<NoneKept>)>>,
+    mut stars: Query<(&Star, &Interaction, &mut ImageNode)>,
     mut rows: Query<(&Row, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
     mut names: Query<(&RowText, &mut TextColor)>,
     mut fars: Query<(&RowFar, &mut Text), Without<EngageText>>,
@@ -673,17 +1051,33 @@ fn refresh_panel(
         }));
         border.set_if_neq(BorderColor::all(if picked { ACCENT } else { Color::NONE }));
     }
+    for (row, mut node) in &mut kept {
+        let seen = match row {
+            Some(row) => panel.bookmarks.contains(&row.0),
+            None => panel.bookmarks.is_empty(),
+        };
+        let display = if seen { Display::Flex } else { Display::None };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    for (star, interaction, mut face) in &mut stars {
+        let color = match (panel.bookmarks.contains(&star.0), *interaction) {
+            (true, _) => WARM,
+            (false, Interaction::None) => SOFT.with_alpha(0.28),
+            (false, _) => WARM.with_alpha(0.6),
+        };
+        if face.color != color {
+            face.color = color;
+        }
+    }
     let ship = ships.single().ok();
     if let Ok(mut engage) = engages.single_mut() {
         ui::set_text(
             &mut engage,
-            match (ship, panel.picked) {
-                (_, None) => t("Pick a place", "Choisissez un lieu"),
-                (None, _) => t(
-                    "Take your ship's controls",
-                    "Prenez les commandes du vaisseau",
-                ),
-                _ => t("Autopilot", "Pilote automatique"),
+            match panel.picked {
+                None => t("Pick a place", "Choisissez un lieu"),
+                Some(_) => t("Autopilot", "Pilote automatique"),
             },
         );
     }
@@ -693,8 +1087,12 @@ fn refresh_panel(
     }
     panel.since_refresh = 0.0;
     let universe = session.universe_time(&time);
-    // On foot, one is aboard the station.
-    let frame = ship.map_or(Frame::Station, |s| s.frame);
+    let afoot = players.single().map_or(Frame::Station, |f| f.frame);
+    // (On a world's ground, one is at its beacon's place.)
+    let frame = match ship.map_or(afoot, |s| s.frame) {
+        Frame::Ground { body, .. } => Frame::Beacon(body),
+        frame => frame,
+    };
     let warping = ship.is_some_and(|s| s.warp.is_some());
     let here_system = cosmos.shown;
     let at_it = |id: u16| !warping && cosmos.nav.beacon(id).is_some_and(|b| b.frame(id) == frame);
@@ -887,7 +1285,10 @@ fn streaks(
     flown: Query<&Ship, With<Helmed>>,
     mut streaks: Query<(&mut Streak, &mut Transform, &mut Visibility)>,
 ) {
-    let warping = flown.single().is_ok_and(|s| s.warp.is_some());
+    // (Not going down to a world, nor up from it.)
+    let warping = flown
+        .single()
+        .is_ok_and(|s| s.warp.is_some_and(|w| w.way == nav::Way::Boost));
     let Ok(camera) = camera.single() else {
         return;
     };
@@ -981,5 +1382,40 @@ mod tests {
         autopilot.leg_done(3.0);
         assert!(!autopilot.engaged());
         assert!(autopilot.notice.as_ref().unwrap().0.contains("Proxima"));
+    }
+
+    #[test]
+    fn from_deep_in_the_station_to_the_ground_of_proxima_b() {
+        let cosmos = Cosmos::default();
+        let find = |name: &str| cosmos.nav.beacons.iter().position(|b| b.en == name);
+        let b = find("Proxima b").unwrap() as u16;
+        let mut autopilot = Autopilot::default();
+        autopilot.engage_on_foot(&cosmos, b, Frame::Station, 0.0);
+        assert!(autopilot.on_foot() && autopilot.engaged());
+        autopilot.phase = Phase::Boarding;
+        autopilot.depart(&cosmos, Frame::Station, Vec3::new(6.0, 30.0, -300.0), 1.0);
+        assert_eq!(autopilot.legs.len(), 4);
+        for phase in [Phase::Approach, Phase::Align, Phase::Landing] {
+            autopilot.phase = Phase::Warping;
+            autopilot.leg_done(2.0);
+            assert_eq!(autopilot.phase, phase);
+        }
+        autopilot.phase = Phase::Warping;
+        autopilot.leg_done(3.0);
+        assert_eq!(autopilot.phase, Phase::StepOut);
+        autopilot.landed(4.0);
+        assert!(!autopilot.engaged() && autopilot.notice.is_some());
+        // There already.
+        let here = Frame::Ground {
+            body: b,
+            face: 0,
+            cell: [5, 5],
+        };
+        autopilot.engage_on_foot(&cosmos, b, here, 5.0);
+        assert!(!autopilot.engaged());
+        // And home again from there, up first.
+        autopilot.depart(&cosmos, here, Vec3::ZERO, 6.0);
+        autopilot.engage(&cosmos, 0, here, Vec3::ZERO, 6.0);
+        assert_eq!(autopilot.phase, Phase::Climbing);
     }
 }

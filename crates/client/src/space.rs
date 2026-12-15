@@ -153,6 +153,8 @@ fn ride_rails(
     time: Res<Time>,
     session: Res<Session>,
     cosmos: Res<Cosmos>,
+    focus: Res<Focus>,
+    mut origin: ResMut<Origin>,
     mut bodies: Query<(
         &Rails,
         &mut WorldPos,
@@ -187,6 +189,11 @@ fn ride_rails(
         if let Some(mut velocity) = velocity {
             velocity.0 = dvec(v);
         }
+    }
+    // The origin goes along at once: a planet runs a kilometre between two frames, and whatever
+    // is measured from the view to a body this frame must have both at the same instant.
+    if let Some((_, at, ..)) = focus.0.and_then(|e| bodies.get(e).ok()) {
+        origin.0 = at.0;
     }
 }
 

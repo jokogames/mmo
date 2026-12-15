@@ -1,5 +1,6 @@
-//! What the game remembers on the player's own machine: the name they last came aboard under. The
-//! server knows a player by their name, so this is what brings them back where they were.
+//! What the game remembers on the player's own machine: the name they last came aboard under (the
+//! server knows a player by their name, so this is what brings them back where they were), and what
+//! they want to hear.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,19 +19,27 @@ pub fn name() -> Option<String> {
     if !ON.load(Ordering::Relaxed) {
         return None;
     }
-    let name = read()?.trim().to_string();
+    let name = read("name")?.trim().to_string();
     is_valid_name(&name).then_some(name)
 }
 
 /// Keeps a name for the next time (or not, where nothing can be kept: the game goes on).
 pub fn keep_name(name: &str) {
     if ON.load(Ordering::Relaxed) {
-        write(name);
+        write("name", name);
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-const KEY: &str = "project-mmo.name";
+/// What the player chose to hear (see `sound.rs`), if they ever did.
+pub fn sound() -> Option<String> {
+    ON.load(Ordering::Relaxed).then(|| read("sound")).flatten()
+}
+
+pub fn keep_sound(choice: &str) {
+    if ON.load(Ordering::Relaxed) {
+        write("sound", choice);
+    }
+}
 
 #[cfg(target_arch = "wasm32")]
 fn storage() -> Option<web_sys::Storage> {
@@ -38,20 +47,20 @@ fn storage() -> Option<web_sys::Storage> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn read() -> Option<String> {
-    storage()?.get_item(KEY).ok()?
+fn read(what: &str) -> Option<String> {
+    storage()?.get_item(&format!("project-mmo.{what}")).ok()?
 }
 
 #[cfg(target_arch = "wasm32")]
-fn write(name: &str) {
+fn write(what: &str, value: &str) {
     if let Some(storage) = storage() {
-        storage.set_item(KEY, name).ok();
+        storage.set_item(&format!("project-mmo.{what}"), value).ok();
     }
 }
 
-/// `name.txt`, among the user's settings.
+/// `name.txt` and the like, among the user's settings.
 #[cfg(not(target_arch = "wasm32"))]
-fn file() -> Option<std::path::PathBuf> {
+fn file(what: &str) -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     let home = || var("HOME").map(PathBuf::from);
@@ -64,24 +73,24 @@ fn file() -> Option<std::path::PathBuf> {
             .map(PathBuf::from)
             .or_else(|| home().map(|h| h.join(".config")))
     };
-    Some(settings?.join("project-mmo").join("name.txt"))
+    Some(settings?.join("project-mmo").join(format!("{what}.txt")))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read() -> Option<String> {
-    std::fs::read_to_string(file()?).ok()
+fn read(what: &str) -> Option<String> {
+    std::fs::read_to_string(file(what)?).ok()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write(name: &str) {
-    let Some(file) = file() else {
+fn write(what: &str, value: &str) {
+    let Some(file) = file(what) else {
         return;
     };
     let kept = file
         .parent()
         .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&file, name));
+        .and_then(|()| std::fs::write(&file, value));
     if let Err(error) = kept {
-        bevy::log::warn!("could not keep the name in {}: {error}", file.display());
+        bevy::log::warn!("could not keep the {what} in {}: {error}", file.display());
     }
 }

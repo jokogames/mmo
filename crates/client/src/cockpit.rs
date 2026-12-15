@@ -4,12 +4,14 @@
 
 use bevy::math::DVec3;
 use bevy::prelude::*;
+use mmo_protocol::nav::{Frame, Way};
 use mmo_protocol::rules::{self, ASTEROID_CENTER, ASTEROID_RADIUS, ASTEROID_RELIEF};
 
 use crate::lang::{french, t};
-use crate::player::Player;
+use crate::player::{Footing, Player};
 use crate::ship::{Helm, Helmed, Ship};
 use crate::space::{Cosmos, Origin, distance_live, distance_text, speed_parts};
+use crate::trail::Trail;
 use crate::travel::{Autopilot, Passage};
 use crate::ui::{
     self, ACCENT, BRIGHT, GO, Gauge, Icon, Icons, SOFT, WARM, floating, glass, icon, key, kicker,
@@ -39,6 +41,9 @@ struct HoldGauge;
 struct VoyagePanel;
 #[derive(Component)]
 struct VoyageGauge;
+/// "X: stop", while it can be.
+#[derive(Component)]
+struct StopHint;
 #[derive(Component)]
 struct PromptPanel;
 #[derive(Component)]
@@ -200,6 +205,7 @@ fn spawn(mut commands: Commands, icons: Res<Icons>) {
                 ));
                 ui::gauge(card, VoyageGauge, ACCENT, 48);
                 card.spawn((
+                    StopHint,
                     line(JustifyContent::FlexEnd),
                     children![key("X"), label(t("Stop", "Arrêter"), 13.0, 500, SOFT)],
                 ));
@@ -260,9 +266,15 @@ fn instruments(
     let universe = session.universe_time(&time);
     let speed = match ship.warp {
         Some(w) => {
-            let (a, _) = cosmos.nav.warp_position(&w, universe);
-            let (b, _) = cosmos.nav.warp_position(&w, universe + 0.1);
-            (DVec3::from_array(b) - DVec3::from_array(a)).length() * 10.0
+            let at = |t: f64| DVec3::from_array(cosmos.nav.warp_pose(&w, t).0);
+            match w.way {
+                Way::Boost => (at(universe + 0.1) - at(universe)).length() * 10.0,
+                // Against the ground, not the star.
+                _ => {
+                    let high = |t: f64| cosmos.nav.altitude(&w, t).unwrap_or(0.0);
+                    (high(universe + 0.1) - high(universe)).abs() * 10.0
+                }
+            }
         }
         None => f64::from(helm.velocity.length()),
     };
@@ -327,8 +339,10 @@ fn voyage(
     cosmos: Res<Cosmos>,
     origin: Res<Origin>,
     autopilot: Res<Autopilot>,
+    trail: Res<Trail>,
     flown: Query<(&Ship, &GlobalTransform), With<Helmed>>,
-    mut panels: Query<&mut Visibility, With<VoyagePanel>>,
+    mut panels: Query<&mut Visibility, (With<VoyagePanel>, Without<StopHint>)>,
+    mut hints: Query<&mut Visibility, With<StopHint>>,
     mut gauges: Query<&mut Gauge, With<VoyageGauge>>,
     mut texts: Query<(&Says, &mut Text)>,
 ) {
@@ -338,6 +352,31 @@ fn voyage(
     let universe = session.universe_time(&time);
     let flown = flown.single().ok();
     let warp = flown.and_then(|(ship, _)| ship.warp);
+    let held = warp.is_some_and(|w| !cosmos.nav.may_stop(&w, universe));
+    for mut hint in &mut hints {
+        hint.set_if_neq(match held {
+            true => Visibility::Hidden,
+            false => Visibility::Inherited,
+        });
+    }
+    if flown.is_none() && autopilot.on_foot() {
+        // On foot to one's ship, the trip ahead.
+        seen.set_if_neq(Visibility::Inherited);
+        let beacon = autopilot.target.and_then(|to| cosmos.nav.beacon(to));
+        let left = trail
+            .left
+            .map_or(String::new(), |d| distance_text(d.into()));
+        say(&mut texts, Says::Doing, autopilot.doing());
+        say(
+            &mut texts,
+            Says::Destination,
+            beacon.map_or("", |b| b.name(french())),
+        );
+        say(&mut texts, Says::Left, &left);
+        say(&mut texts, Says::Arrival, "");
+        Gauge::show(&mut gauge, 0.0, ACCENT);
+        return;
+    }
     let to = warp.map(|w| w.to).or_else(|| autopilot.heading_to());
     let (Some((_, at)), Some(to)) = (flown, to) else {
         seen.set_if_neq(Visibility::Hidden);
@@ -346,12 +385,28 @@ fn voyage(
     seen.set_if_neq(Visibility::Inherited);
     let there = DVec3::from_array(cosmos.nav.beacon_world(to, universe));
     let name = cosmos.nav.beacon(to).map_or("", |b| b.name(french()));
-    let doing = if warp.is_some() {
-        t("ULTRA-BOOST", "ULTRA-BOOST")
-    } else {
-        autopilot.doing()
+    let doing = match warp {
+        Some(w) => match (w.way, cosmos.nav.may_stop(&w, universe)) {
+            (Way::Boost, _) => "ULTRA-BOOST",
+            (_, false) => t("CROSSING THE ATMOSPHERE", "TRAVERSÉE DE L'ATMOSPHÈRE"),
+            (Way::Land { .. }, _) => t("DOWN TO THE GROUND", "DESCENTE VERS LE SOL"),
+            (Way::Climb { .. }, _) => t("BACK TO SPACE", "RETOUR DANS L'ESPACE"),
+        },
+        None => autopilot.doing(),
     };
     let (left, share, arrival) = match warp {
+        Some(w) if w.way != Way::Boost => {
+            let gone = (universe - w.start) / w.duration.max(1.0);
+            let words = match w.way {
+                Way::Land { .. } => t("above the ground", "au-dessus du sol"),
+                _ => t("of altitude", "d'altitude"),
+            };
+            (
+                cosmos.nav.altitude(&w, universe).unwrap_or(0.0),
+                gone.clamp(0.0, 1.0),
+                words.to_string(),
+            )
+        }
         Some(w) => {
             let (here, _) = cosmos.nav.warp_position(&w, universe);
             let left = (there - DVec3::from_array(here)).length();
@@ -384,8 +439,9 @@ fn prompt(
     session: Res<Session>,
     helm: Option<Res<Helm>>,
     compas: Option<Res<crate::compas::Compas>>,
-    players: Query<&Transform, With<Player>>,
+    players: Query<(&Transform, &Footing), With<Player>>,
     ships: Query<(&Ship, &Transform), Without<Player>>,
+    flown: Query<&Ship, With<Helmed>>,
     mut panels: Query<&mut Visibility, (With<PromptPanel>, Without<PromptKey>)>,
     mut caps: Query<(&mut Visibility, &mut Node), With<PromptKey>>,
     mut texts: Query<(&Says, &mut Text)>,
@@ -403,11 +459,25 @@ fn prompt(
         && now < *until
     {
         line.clone_from(said);
+    } else if helm.ship.is_some()
+        && let Ok(ship) = flown.single()
+        && matches!(ship.frame, Frame::Ground { .. })
+        && ship.warp.is_none()
+    {
+        usable = true;
+        line = t(
+            "Step out  ·  Space: take off",
+            "Descendre  ·  Espace : décoller",
+        )
+        .into();
     } else if helm.ship.is_none()
         && !building
-        && let Ok(body) = players.single()
+        && let Ok((body, footing)) = players.single()
         && let Some(ship) = crate::ship::in_reach(
-            ships.iter().map(|(s, at)| (s, at.translation)),
+            ships
+                .iter()
+                .filter(|(s, _)| s.frame == footing.frame && s.warp.is_none())
+                .map(|(s, at)| (s, at.translation)),
             body.translation,
             &session.name,
         )

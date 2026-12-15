@@ -23,6 +23,9 @@
 //! that beacon's entity. In ultra-boost it is placed in the system on its own, where the warp puts
 //! it at every moment.
 //!
+//! Over a world it may land on, a ship is brought down by itself to the ground and stays there, in a
+//! frame of that ground's ([`Frame::Ground`]), until it climbs back; its pilot steps out and walks.
+//!
 //! Every player is given a ship, a shuttle (`mmo_protocol::starter`), waiting on a pad of the
 //! hangar while they are aboard: only they fly it, and it cannot be built on. Taking the controls
 //! of a ship in the hangar launches it: it rises over the others, turns to the mouth and flies out
@@ -35,17 +38,17 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use mmo_protocol::nav::{self, Anchor, Frame, Warp};
+use mmo_protocol::nav::{self, Anchor, Frame, Site, Warp};
 use mmo_protocol::rules::{self, ASTEROID_CENTER, ASTEROID_RADIUS, ASTEROID_RELIEF};
 use mmo_protocol::{ClientMessage, MAX_SHIP_DISTANCE, MAX_SHIP_REACH, ServerMessage, ShipPlace};
 
-use crate::space::{Cosmos, Focus, Rails, WorldPos, dquat, dvec};
+use crate::space::{Cosmos, Focus, Rails, Step, WorldPos, dquat, dvec};
 use crate::system::{Frames, ShipFrame, SystemThing};
 use crate::travel::{Autopilot, Passage, Phase};
 use crate::voxel::Solid;
 
 use crate::net::Connection;
-use crate::player::{Player, blocked};
+use crate::player::{Footing, Player, blocked, ground_under, in_ships};
 use crate::station::{Deck, Insides, Station};
 use crate::voxel::{Finish, Grid, Voxel, VoxelBody};
 use crate::{InGame, Screen, Session};
@@ -70,6 +73,12 @@ const ROLL: f32 = 1.4;
 const MOUSE: f32 = 0.0025;
 /// How often the pilot says where the ship is.
 const REPORT_EVERY: f32 = 0.1;
+/// How a ship's push follows what is asked of it (see `Helm::gather`), its turning the mouse, and
+/// its nose the way of a trip: shares a second.
+const PUSH_GAIN: f32 = 1.4;
+const PUSH_LAG: f32 = 4.5;
+const SPIN_LAG: f32 = 4.5;
+const NOSE_LAG: f32 = 2.2;
 /// How quickly a ship flown by someone else catches up with where they said it was.
 const GLIDE: f32 = 10.0;
 /// The voxels tested against the station's, at most, a frame.
@@ -102,6 +111,7 @@ impl Plugin for ShipPlugin {
                     place_beam,
                 )
                     .chain()
+                    .in_set(Step::Physics)
                     .after(crate::compas::apply_remote)
                     .run_if(in_state(Screen::Playing)),
             );
@@ -121,6 +131,8 @@ pub struct Ship {
     pub pilot: Option<String>,
     /// Where its pilot last said it was, when someone else flies it.
     target: Option<Transform>,
+    /// How it is turned in space while on a trip's rails: its nose comes round to the way.
+    nose: Option<Quat>,
     /// Some of its voxels (all of a small ship), tested against the station's in flight, and
     /// fewer, against the rest.
     probes: Vec<Vec3>,
@@ -142,9 +154,10 @@ pub struct Ship {
 }
 
 impl Ship {
-    /// Whether it is this player's own ship, waiting for them at the station.
+    /// Whether it is this player's own ship, waiting for them at the station or where it landed.
     pub fn waits_for(&self, name: &str) -> bool {
-        self.starter && self.owner == name && self.frame == Frame::Station && self.warp.is_none()
+        let down = matches!(self.frame, Frame::Station | Frame::Ground { .. });
+        self.starter && self.owner == name && down && self.warp.is_none()
     }
 }
 
@@ -189,9 +202,9 @@ fn place_beam(
     ships: Query<(&Ship, &Transform), Without<OwnBeam>>,
     mut beams: Query<(&mut Transform, &mut Visibility), With<OwnBeam>>,
 ) {
-    let own = ships
-        .iter()
-        .find(|(ship, _)| helm.ship.is_none() && ship.waits_for(&session.name));
+    let own = ships.iter().find(|(ship, _)| {
+        helm.ship.is_none() && ship.waits_for(&session.name) && ship.frame == Frame::Station
+    });
     for (mut at, mut seen) in &mut beams {
         seen.set_if_neq(if own.is_some() {
             Visibility::Inherited
@@ -238,6 +251,10 @@ pub struct Helm {
     /// The ship whose controls were asked for, waiting for the server's answer.
     pub asked: Option<u64>,
     pub velocity: Vec3,
+    /// How hard its engines push now, and how fast it turns about its own axes: neither changes at
+    /// once, a ship has weight.
+    push: Vec3,
+    spin: Vec3,
     since_report: f32,
     last_sent: Option<ShipPlace>,
     /// A line said to the player for a moment: what, and until when.
@@ -265,6 +282,15 @@ impl Helm {
     pub fn ask(&mut self, connection: &Connection, ship: u64) {
         self.asked = Some(ship);
         connection.send(ClientMessage::Pilot { ship: Some(ship) });
+    }
+
+    /// Its speed brought toward the one wanted, as hard as `rate` at most: the push itself comes
+    /// and goes little by little, and eases off as the speed wanted nears.
+    fn gather(&mut self, wanted: Vec3, rate: f32, dt: f32) {
+        let push = ((wanted - self.velocity) * PUSH_GAIN).clamp_length_max(rate);
+        self.push = self.push.lerp(push, 1.0 - (-PUSH_LAG * dt).exp());
+        let top = wanted.length().max(self.velocity.length());
+        self.velocity = (self.velocity + self.push * dt).clamp_length_max(top);
     }
 
     /// The launch's waypoints still ahead (none once the controls are the pilot's).
@@ -336,7 +362,11 @@ fn start(
     };
     commands.insert_resource(Ore(session.welcome.ore));
     let mut helm = Helm::default();
-    cosmos.shown = nav::SOL;
+    // Where the player was left: aboard, or on a world.
+    cosmos.shown = session
+        .welcome
+        .place
+        .map_or(nav::SOL, |p| cosmos.nav.system_of(p.frame));
     for ship in &session.welcome.ships {
         let entity = spawn_ship(&mut commands, station, &paints, ship);
         // Back at the controls they held when they went, wherever that was.
@@ -370,6 +400,7 @@ fn spawn_ship(
             owner: ship.owner.clone(),
             pilot: ship.pilot.clone(),
             target: None,
+            nose: None,
             probes: Vec::new(),
             coarse: Vec::new(),
             extent: 0.0,
@@ -529,7 +560,9 @@ fn news(
                     helm.ship = Some(entity);
                     helm.velocity = Vec3::ZERO;
                     helm.last_sent = None;
-                    autopilot.cancel();
+                    if autopilot.phase != Phase::Boarding {
+                        autopilot.cancel();
+                    }
                     // In the hangar: out by itself, over the others, through the mouth.
                     helm.launch = match at {
                         Some(p) if rules::in_hangar(p.to_array()) => launch_path(p),
@@ -652,18 +685,26 @@ fn take_or_leave(
     mut helm: ResMut<Helm>,
     mut rig: ResMut<crate::player::CameraRig>,
     compas: Option<Res<crate::compas::Compas>>,
-    mut players: Query<(&mut Player, &mut Transform, &mut Visibility)>,
-    ships: Query<(Entity, &Ship, &Transform, &VoxelBody), Without<Player>>,
+    mut autopilot: ResMut<Autopilot>,
+    cosmos: Res<Cosmos>,
+    mut players: Query<(&mut Player, &mut Transform, &mut Visibility, &mut Footing)>,
+    ships: Boarded,
     insides: Query<&VoxelBody, (With<Insides>, Without<Ship>)>,
 ) {
     let now = time.elapsed_secs_f64();
     // (E rolls the ship in flight: it only takes the controls, F takes and leaves them.)
+    // Landed, E leaves them too; the autopilot does, once there.
+    let landed = helm
+        .ship
+        .and_then(|e| ships.get(e).ok())
+        .is_some_and(|(_, s, ..)| matches!(s.frame, Frame::Ground { .. }) && s.warp.is_none());
     let pressed = keys.just_pressed(KeyCode::KeyF)
-        || (helm.ship.is_none() && keys.just_pressed(KeyCode::KeyE));
+        || ((helm.ship.is_none() || landed) && keys.just_pressed(KeyCode::KeyE))
+        || (landed && autopilot.phase == Phase::StepOut);
     if !pressed || compas.is_some_and(|c| c.active) {
         return;
     }
-    let (Ok((mut player, mut body, mut seen)), Ok(insides)) =
+    let (Ok((mut player, mut body, mut seen, mut footing)), Ok(insides)) =
         (players.single_mut(), insides.single())
     else {
         return;
@@ -681,6 +722,25 @@ fn take_or_leave(
         if !helm.launch.is_empty() {
             return;
         }
+        if landed && let Frame::Ground { body: world, .. } = ship.frame {
+            let Some((_, _, terrain)) = cosmos.nav.body(world) else {
+                return;
+            };
+            send(ClientMessage::Pilot { ship: None });
+            helm.ship = None;
+            body.translation = beside_landed(&Site::new(terrain, ship.frame), at, &ships);
+            *footing = Footing::new(ship.frame);
+            player.velocity = Vec3::ZERO;
+            player.grounded = true;
+            // Facing the open ground, the ship beside.
+            let forward = at.rotation * Vec3::NEG_Z;
+            player.heading = (-forward.x).atan2(-forward.z);
+            rig.yaw = player.heading;
+            rig.pitch = -0.12;
+            *seen = Visibility::Inherited;
+            autopilot.landed(now);
+            return;
+        }
         if ship.frame != Frame::Station || ship.warp.is_some() {
             helm.said = Some((
                 t(
@@ -693,8 +753,7 @@ fn take_or_leave(
             return;
         }
         // On the ship's top, straight over its core: the first place the body fits.
-        let others: Vec<(&Grid, &Transform)> =
-            ships.iter().map(|(_, _, t, b)| (&b.grid, t)).collect();
+        let others = ships_in(Frame::Station, &ships);
         let core = at.translation;
         let out = (0..400)
             .map(|k| core + Vec3::Y * (k as f32 * 0.25 - 0.5))
@@ -730,7 +789,10 @@ fn take_or_leave(
         return;
     }
     let near = in_reach(
-        ships.iter().map(|(_, s, t, _)| (s, t.translation)),
+        ships
+            .iter()
+            .filter(|(_, s, ..)| s.frame == footing.frame && s.warp.is_none())
+            .map(|(_, s, t, _)| (s, t.translation)),
         body.translation,
         &session.name,
     );
@@ -740,6 +802,50 @@ fn take_or_leave(
             ship: Some(ship.id),
         });
     }
+}
+
+type Boarded<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        &'static Ship,
+        &'static Transform,
+        &'static VoxelBody,
+    ),
+    Without<Player>,
+>;
+
+/// The ships standing in a frame, their voxels and where they are.
+fn ships_in<'a>(frame: Frame, ships: &'a Boarded) -> Vec<(&'a Grid, &'a Transform)> {
+    ships
+        .iter()
+        .filter(|(_, s, ..)| s.frame == frame && s.warp.is_none())
+        .map(|(_, _, t, b)| (&b.grid, t))
+        .collect()
+}
+
+/// Where one steps out of a ship landed: on the ground beside it, where the body fits.
+fn beside_landed(site: &Site, ship: &Transform, ships: &Boarded) -> Vec3 {
+    let standing = ships_in(site.frame, ships);
+    let reach = rules::boarding_spot([0.0; 3])[0];
+    let spots: Vec<Vec3> = (0..12)
+        .map(|k| {
+            // To its right first, then round it.
+            let turn = if k % 2 == 0 { k / 2 } else { 11 - k / 2 };
+            let way = Quat::from_rotation_y(turn as f32 / 12.0 * std::f32::consts::TAU);
+            let spot = ship.translation + ship.rotation * (way * Vec3::X) * reach;
+            let half = Vec2::splat(0.35);
+            spot.with_y(ground_under(site, spot.xz() - half, spot.xz() + half))
+        })
+        .collect();
+    spots
+        .iter()
+        .copied()
+        .find(|p| {
+            !in_ships(*p, &standing) && (p.y + rules::PAD_HEIGHT - ship.translation.y).abs() < 2.0
+        })
+        .unwrap_or(spots[0])
 }
 
 /// What a ship flies among, in the frame it is in: spheres (the asteroid, planets, moons, the
@@ -758,6 +864,8 @@ fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
             Vec3::from_array(ASTEROID_CENTER),
             ASTEROID_RADIUS * (1.0 + ASTEROID_RELIEF),
         )),
+        // Landed, it stays where it is.
+        Frame::Ground { .. } => {}
         Frame::Beacon(_) | Frame::Open { .. } => {
             let (origin, turn) = cosmos.nav.frame_at(frame, now);
             let back = dquat(turn).inverse();
@@ -776,8 +884,8 @@ fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
             spheres.push((local([0.0; 3]), system.star.radius as f32 * 1.05));
             for (i, planet) in system.planets.iter().enumerate() {
                 let at = system.planet_state(i, now).position;
-                // Over its highest ground, and its air.
-                spheres.push((local(at), planet.radius as f32 * 1.02 + 8_000.0));
+                // Over its highest ground, in its upper air: lower, only landing ships go.
+                spheres.push((local(at), (planet.radius + nav::AIR_TOP * 0.8) as f32));
             }
             if cosmos.shown == nav::SOL {
                 for (i, moon) in nav::MOONS.iter().enumerate() {
@@ -862,10 +970,13 @@ fn fly(
         Query<(&Solid, &GlobalTransform)>,
         Query<&GlobalTransform, With<Station>>,
     ),
-    mut players: Query<&mut Visibility, With<Player>>,
+    mut players: Query<(&mut Visibility, &mut Footing), With<Player>>,
 ) {
     // The body is in the seat: out of sight; back when the controls are left, however.
-    if let Ok(mut seen) = players.single_mut() {
+    if let Ok((mut seen, mut footing)) = players.single_mut() {
+        if helm.ship.is_some() && footing.frame != Frame::Station {
+            *footing = Footing::new(Frame::Station);
+        }
         seen.set_if_neq(if helm.ship.is_some() {
             Visibility::Hidden
         } else {
@@ -873,7 +984,9 @@ fn fly(
         });
     }
     let Some(entity) = helm.ship else {
-        autopilot.cancel();
+        if !autopilot.on_foot() {
+            autopilot.cancel();
+        }
         return;
     };
     // (Marked as the ship flown a frame after the controls are taken.)
@@ -892,10 +1005,20 @@ fn fly(
     };
     // X stops whatever the ship is doing.
     let stop = std::mem::take(&mut helm.stop) || keys.just_pressed(KeyCode::KeyX);
-    // In ultra-boost the warp flies it, until it is there or stopped.
-    if ship.warp.is_some() {
+    // In ultra-boost the warp flies it, until it is there or stopped; down to a world or up from it
+    // too, but nothing stops it in the air.
+    if let Some(warp) = &ship.warp {
         helm.velocity = Vec3::ZERO;
-        if stop {
+        if stop && !cosmos.nav.may_stop(warp, universe) {
+            helm.said = Some((
+                t(
+                    "Crossing the atmosphere: it cannot be stopped",
+                    "Traversée de l'atmosphère : impossible d'arrêter",
+                )
+                .into(),
+                now + 3.0,
+            ));
+        } else if stop {
             send(ClientMessage::Stop { ship: ship.id });
         }
         return;
@@ -926,18 +1049,53 @@ fn fly(
     if let Some(&next) = helm.launch.first() {
         let rising = helm.launch.len() == 3;
         let top = if rising { RISE } else { LAUNCH_SPEED };
-        let speed = (helm.velocity.length() + 25.0 * dt).min(top);
         let to = next - at.translation;
-        let step = speed * dt;
-        if to.length() <= step.max(0.05) {
-            at.translation = next;
+        helm.gather(to.normalize_or_zero() * top, 22.0, dt);
+        at.translation += helm.velocity * dt;
+        // Round the corners, not stopped at them.
+        if to.length() < if rising { 2.5 } else { 12.0 }
+            || to.dot(helm.velocity) < 0.0 && to.length() < 30.0
+        {
             helm.launch.remove(0);
-        } else {
-            at.translation += to.normalize() * step;
         }
-        helm.velocity = to.normalize_or_zero() * speed;
-        at.rotation = at.rotation.slerp(Quat::IDENTITY, (2.0 * dt).min(1.0));
+        // Its nose comes round as it gets under way.
+        let k = (helm.velocity.length() / 5.0).min(1.0) * 1.6 * dt;
+        at.rotation = at.rotation.slerp(Quat::IDENTITY, k.min(1.0));
         report(&mut helm, &connection, ship.id, &at, frame, dt);
+        return;
+    }
+
+    // Out of the hangar (or not in it): the trip begun on foot goes on.
+    if autopilot.phase == Phase::Boarding {
+        autopilot.depart(&cosmos, frame, at.translation, now);
+    }
+    if let Frame::Ground { body, .. } = frame {
+        // Landed: it stays there until asked to climb.
+        helm.velocity = Vec3::ZERO;
+        if !autopilot.engaged() {
+            if keys.just_pressed(KeyCode::Space) {
+                autopilot.climb(body);
+            }
+        } else if stop {
+            autopilot.cancel();
+            helm.said = Some((
+                t("Autopilot off", "Pilote automatique coupé").into(),
+                now + 2.5,
+            ));
+        } else {
+            let velocity = helm.velocity;
+            autopilot.steer(
+                &cosmos,
+                frame,
+                &at,
+                velocity,
+                universe,
+                now,
+                dt,
+                &mut |message| send(message),
+                ship.id,
+            );
+        }
         return;
     }
 
@@ -1011,10 +1169,13 @@ fn fly(
         // Flown into the ring by hand.
         passage.begin(now);
     }
+    // It comes into a turn, and out of it.
+    let spin = helm.spin.lerp(turn, 1.0 - (-SPIN_LAG * dt).exp());
+    helm.spin = spin;
     let rotation = (rotation
-        * Quat::from_rotation_y(turn.y * dt)
-        * Quat::from_rotation_x(turn.x * dt)
-        * Quat::from_rotation_z(turn.z * dt))
+        * Quat::from_rotation_y(spin.y * dt)
+        * Quat::from_rotation_x(spin.x * dt)
+        * Quat::from_rotation_z(spin.z * dt))
     .normalize();
 
     // Cruising, or boosting while the boost lasts; in a portal's pull, faster still.
@@ -1037,8 +1198,7 @@ fn fly(
     } else {
         gather
     };
-    let change = (wanted - helm.velocity).clamp_length_max(rate * dt);
-    helm.velocity += change;
+    helm.gather(wanted, rate, dt);
     let speed = helm.velocity.length();
     helm.boost.step(
         !pulled && speed > CRUISE * rules::BOOSTING_ABOVE.min(1.05),
@@ -1189,31 +1349,44 @@ fn warp_along(
     cosmos: Res<Cosmos>,
     mut helm: ResMut<Helm>,
     mut autopilot: ResMut<Autopilot>,
-    mut ships: Query<(Entity, &mut Ship, &mut Transform, Option<&mut WorldPos>)>,
+    mut ships: Query<(
+        Entity,
+        &mut Ship,
+        &mut Transform,
+        &GlobalTransform,
+        Option<&mut WorldPos>,
+    )>,
 ) {
+    let k = 1.0 - (-NOSE_LAG * time.delta_secs()).exp();
     let universe = session.universe_time(&time);
     let now = time.elapsed_secs_f64();
-    for (entity, mut ship, mut at, position) in &mut ships {
+    for (entity, mut ship, mut at, seen, position) in &mut ships {
         let Some(warp) = ship.warp else {
+            ship.nose = None;
             continue;
         };
-        let Some(beacon) = cosmos.nav.beacon(warp.to) else {
+        let Some(arrival) = cosmos.nav.arrival_place(&warp, ship.id) else {
             ship.warp = None;
             continue;
         };
         if universe >= warp.start + warp.duration {
             ship.warp = None;
-            ship.frame = beacon.frame(warp.to);
+            ship.frame = arrival.frame;
             ship.target = None;
-            let arrival = ShipPlace {
-                position: nav::arrival(beacon, ship.id),
-                rotation: nav::arrival_rotation(beacon),
-                frame: ship.frame,
-            };
             *at = transform_of(&arrival);
+            let boosted = warp.way == nav::Way::Boost;
+            if boosted && let Some(nose) = ship.nose.take() {
+                // Turned as it came.
+                let (_, frame) = cosmos.nav.frame_at(arrival.frame, universe);
+                at.rotation = (dquat(frame).inverse() * nose).normalize();
+            }
             commands.entity(entity).remove::<WorldPos>();
             if helm.ship == Some(entity) {
-                helm.velocity = Vec3::ZERO;
+                // Out of ultra-boost it still runs on a little.
+                let left = if boosted { CRUISE * 0.7 } else { 0.0 };
+                helm.velocity = at.rotation * Vec3::NEG_Z * left;
+                helm.push = Vec3::ZERO;
+                helm.spin = Vec3::ZERO;
                 helm.last_sent = None;
                 if autopilot.phase == Phase::Warping {
                     autopilot.leg_done(now);
@@ -1221,15 +1394,18 @@ fn warp_along(
             }
             continue;
         }
-        let (there, way) = cosmos.nav.warp_position(&warp, universe);
+        let (there, turn) = cosmos.nav.warp_pose(&warp, universe);
         match position {
             Some(mut p) => p.0 = dvec(there),
             None => {
                 commands.entity(entity).insert(WorldPos(dvec(there)));
             }
         }
-        let way = DVec3::from_array(way).as_vec3();
-        at.rotation = Transform::default().looking_to(way, Vec3::Y).rotation;
+        // From how it was turned before, round to its way.
+        let nose = ship.nose.unwrap_or_else(|| seen.rotation());
+        let nose = nose.slerp(dquat(turn), k).normalize();
+        ship.nose = Some(nose);
+        at.rotation = nose;
     }
 }
 
@@ -1254,11 +1430,36 @@ fn place_in_frames(
         &mut Visibility,
         Has<Helmed>,
     )>,
+    mut people: Query<(Entity, &mut Footing, Option<&ChildOf>, Has<Player>)>,
 ) {
     let Ok(station) = stations.single() else {
         return;
     };
     let mut used: Vec<Frame> = Vec::new();
+    // The entity of a frame out in space or on the ground, made when there is none yet. (Once the
+    // system drawn is the one shown: the frames of the last one go with it.)
+    let mut frame_of = |commands: &mut Commands, frames: &mut Frames, frame: Frame| {
+        if cosmos.nav.system_of(frame) != cosmos.shown || frames.drawn != Some(cosmos.shown) {
+            return None;
+        }
+        used.push(frame);
+        let entity = *frames.open.entry(frame).or_insert_with(|| {
+            let universe = session.universe_time(&time);
+            let (at, turn) = cosmos.nav.frame_at(frame, universe);
+            commands
+                .spawn((
+                    InGame,
+                    SystemThing,
+                    ShipFrame,
+                    Rails::Frame(frame),
+                    WorldPos(dvec(at)),
+                    Transform::from_rotation(dquat(turn)),
+                    Visibility::default(),
+                ))
+                .id()
+        });
+        Some(entity)
+    };
     for (entity, ship, parent, mut seen, helmed) in &mut ships {
         let mine = helm.ship == Some(entity);
         if mine != helmed {
@@ -1290,30 +1491,9 @@ fn place_in_frames(
                 .get(&id)
                 .copied()
                 .filter(|e| beacons.contains(*e)),
-            // (Once the system drawn is the one shown: the frames of the last one go with it.)
-            Frame::Open { .. }
-                if cosmos.nav.system_of(ship.frame) == cosmos.shown
-                    && frames.drawn == Some(cosmos.shown) =>
-            {
-                used.push(ship.frame);
-                let entity = *frames.open.entry(ship.frame).or_insert_with(|| {
-                    let universe = session.universe_time(&time);
-                    let (at, turn) = cosmos.nav.frame_at(ship.frame, universe);
-                    commands
-                        .spawn((
-                            InGame,
-                            SystemThing,
-                            ShipFrame,
-                            Rails::Frame(ship.frame),
-                            WorldPos(dvec(at)),
-                            Transform::from_rotation(dquat(turn)),
-                            Visibility::default(),
-                        ))
-                        .id()
-                });
-                Some(entity)
+            Frame::Open { .. } | Frame::Ground { .. } => {
+                frame_of(&mut commands, &mut frames, ship.frame)
             }
-            Frame::Open { .. } => None,
         };
         seen.set_if_neq(if wanted.is_some() {
             Visibility::Inherited
@@ -1328,6 +1508,23 @@ fn place_in_frames(
             focus.0 = Some(wanted);
         }
     }
+    // People too: aboard the station, or on the ground where their ship landed.
+    for (entity, mut footing, parent, player) in &mut people {
+        let wanted = match footing.frame {
+            Frame::Station => (cosmos.shown == nav::SOL).then_some(station),
+            frame => frame_of(&mut commands, &mut frames, frame),
+        };
+        if footing.there != wanted.is_some() {
+            footing.there = wanted.is_some();
+        }
+        let wanted = wanted.unwrap_or(station);
+        if parent.map(|p| p.parent()) != Some(wanted) {
+            commands.entity(entity).insert(ChildOf(wanted));
+        }
+        if player && helm.ship.is_none() {
+            focus.0 = Some(wanted);
+        }
+    }
     frames.open.retain(|frame, entity| {
         let kept = used.contains(frame);
         if !kept {
@@ -1335,9 +1532,6 @@ fn place_in_frames(
         }
         kept
     });
-    if helm.ship.is_none() {
-        focus.0 = Some(station);
-    }
 }
 
 /// Ships flown by others, gliding to where their pilots say they are.

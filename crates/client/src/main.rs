@@ -4,6 +4,7 @@
 mod asteroid;
 mod atmosphere;
 mod avatar;
+mod blocks;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
 mod cockpit;
@@ -20,6 +21,7 @@ mod others;
 mod player;
 mod ship;
 mod sky;
+mod sound;
 mod space;
 mod station;
 mod system;
@@ -152,6 +154,8 @@ fn main() {
         window.present_mode = bevy::window::PresentMode::AutoNoVsync;
     }
 
+    // Nor is it heard.
+    let silent = capture.is_some();
     let auto_connect = auto_connect || capture.is_some();
     let mut app = App::new();
     #[cfg(not(target_arch = "wasm32"))]
@@ -216,6 +220,7 @@ fn main() {
         ))
         .add_plugins(asteroid::AsteroidPlugin)
         .add_plugins(travel::TravelPlugin)
+        .add_plugins(sound::SoundPlugin { silent })
         .add_plugins((
             ui::UiPlugin,
             cockpit::CockpitPlugin,

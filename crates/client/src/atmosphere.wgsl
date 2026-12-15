@@ -47,12 +47,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     let half_chord = sqrt(top * top - d2);
-    // Along the ray from its nearest point: the eye is at -b; the air spans the chord, stopped
-    // by the ground where the ray meets it.
-    let start = max(-half_chord, -b);
+    // Along the ray from its nearest point: the eye is at b (negative while that point is
+    // ahead); the air spans the chord, stopped by the ground where the ray meets it.
+    let start = max(-half_chord, b);
     var end = half_chord;
-    if (d2 < ground * ground) {
-        end = min(end, -sqrt(ground * ground - d2));
+    if (d2 < ground * ground && b < 0.0) {
+        let met = -sqrt(ground * ground - d2);
+        // (Standing lower than the sea's level, the ground drawn is what stops it.)
+        if (met > start) {
+            end = met;
+        }
     }
     if (end <= start) {
         discard;
@@ -75,8 +79,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 
     // Light scattered forward glows around the star, seen through the limb.
     let forward = pow(max(dot(ray, air.sun.xyz), 0.0), 10.0) * 0.7;
-    let glow = air.color.rgb * air.color.a * light * (1.0 + forward);
-    let veil = (1.0 - exp(-depth)) * 0.65;
+    var glow = air.color.rgb * air.color.a * light * (1.0 + forward);
+    var veil = (1.0 - exp(-depth)) * 0.65;
+    // Deep in it by day, the sky is a colour of its own and hides the stars, as a true one does;
+    // coming down, it closes in little by little.
+    if (inside) {
+        let up = length(from_center) - ground;
+        let deep = 1.0 - smoothstep(0.0, height * 4.0, up);
+        let day = clamp(light / max(1.0 - exp(-depth), 1e-4), 0.0, 1.0);
+        // (Long before the sun is high, the stars are gone.)
+        let closed = (1.0 - exp(-depth * 14.0)) * smoothstep(0.02, 0.45, day);
+        let sky = air.color.rgb * closed * (0.55 + 0.45 * exp(-depth * 0.5)) * (1.0 + forward);
+        glow = mix(glow, sky, deep * day);
+        veil = mix(veil, max(veil, closed), deep);
+    }
     // Premultiplied: the glow is added, what lies behind dims by the veil.
     return vec4<f32>(glow, veil);
 }

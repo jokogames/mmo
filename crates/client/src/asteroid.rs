@@ -5,7 +5,6 @@
 //! It hangs from the station, in its frame, as everything else that players reach for now. Ships
 //! stop short of its highest ground (`ship.rs`); a laser reaches it from `MINING_RANGE` beyond.
 
-use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::prelude::*;
 use mmo_protocol::procgen::Rng;
 use mmo_protocol::rules::{ASTEROID_CENTER, ASTEROID_RADIUS, ASTEROID_RELIEF};
@@ -166,35 +165,35 @@ fn random_dir(rng: &mut Rng) -> Vec3 {
     }
 }
 
-/// The rock: a sphere of the mean radius, its ground pushed in and out, coloured by height (dark
-/// in the hollows, greyer on the heights, rust here and there).
+/// How big the rock's blocks are, metres.
+const BLOCK: f32 = 8.0;
+
+/// The rock, in blocks: a ball of the mean radius, its ground pushed in and out, coloured by height
+/// (dark in the hollows, greyer on the heights, rust here and there).
 fn rock_mesh() -> Mesh {
-    let mut mesh = Sphere::new(1.0)
-        .mesh()
-        .ico(6)
-        .expect("a sphere this fine exists");
-    let Some(VertexAttributeValues::Float32x3(positions)) =
-        mesh.attribute(Mesh::ATTRIBUTE_POSITION).cloned()
-    else {
-        return mesh;
-    };
-    let mut moved = Vec::with_capacity(positions.len());
-    let mut colors = Vec::with_capacity(positions.len());
-    for p in positions {
-        let dir = Vec3::from_array(p).normalize();
+    let reach = ASTEROID_RADIUS * (1.0 + ASTEROID_RELIEF);
+    let lowest = ASTEROID_RADIUS * (1.0 - ASTEROID_RELIEF * 0.5);
+    crate::blocks::carve(BLOCK, reach, |p| {
+        let far = p.length();
+        if far > reach {
+            return None;
+        }
+        // (Its ground is worked out only where it may pass.)
+        if far < lowest - BLOCK * 2.0 {
+            return Some([0.1; 3]);
+        }
+        let dir = p / far;
         let h = ground(dir);
-        moved.push((dir * ASTEROID_RADIUS * h).to_array());
-        let t = ((h - 1.0) / ASTEROID_RELIEF + 0.5).clamp(0.0, 1.5) / 1.5;
-        let rust = ((dir.x * 7.0).sin() * (dir.z * 5.0 + dir.y * 3.0).cos()).max(0.0) * 0.06;
-        let grey = 0.12 + 0.18 * t;
-        colors.push([grey + rust, grey * 0.95 + rust * 0.4, grey * 0.92, 1.0]);
-    }
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, moved);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
-    if let Some(Indices::U32(_)) | Some(Indices::U16(_)) = mesh.indices() {
-        mesh.compute_smooth_normals();
-    }
-    mesh
+        (far < ASTEROID_RADIUS * h).then(|| {
+            let t = ((h - 1.0) / ASTEROID_RELIEF + 0.5).clamp(0.0, 1.5) / 1.5;
+            let rust = ((dir.x * 7.0).sin() * (dir.z * 5.0 + dir.y * 3.0).cos()).max(0.0) * 0.06;
+            let cell = (p / BLOCK).floor().as_ivec3();
+            let shade = 0.85 + (crate::voxel::hash(cell, 11) % 100) as f32 * 0.003;
+            let grey = (0.12 + 0.18 * t) * shade;
+            [grey + rust, grey * 0.95 + rust * 0.4, grey * 0.92]
+        })
+    })
+    .mesh()
 }
 
 /// A turn in about twenty minutes.

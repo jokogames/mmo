@@ -13,6 +13,8 @@
 //! equator as tilted on the ecliptic, and the belts as clouds of points.
 
 use crate::orbit::{self, AU, G, SOLAR_MASS, SOLAR_RADIUS, V3};
+use crate::rules;
+use crate::terrain::{Terrain, face_direction};
 use crate::{Orbit, Planet, PlanetKind, Quat, ShipPlace, Star, StarSystem};
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +33,28 @@ pub enum Frame {
         planet: Option<u8>,
         at: [i64; 3],
     },
+    /// The ground of a planet or a moon (by its beacon), around a column of its finest blocks:
+    /// its origin on the column's top, its +y straight up, its -z toward the north; it turns
+    /// with the ground.
+    Ground { body: u16, face: u8, cell: [u32; 2] },
+}
+
+/// A planet or a moon of a system, by its index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Body {
+    Planet(usize),
+    Moon(usize),
+}
+
+impl Anchor {
+    /// The body a beacon stands by, if it is one.
+    pub fn body(&self) -> Option<Body> {
+        match *self {
+            Anchor::Planet(i) => Some(Body::Planet(i)),
+            Anchor::Moon(i) => Some(Body::Moon(i)),
+            _ => None,
+        }
+    }
 }
 
 /// Stopped within this of a planet, a ship goes along with it, metres.
@@ -502,6 +526,10 @@ pub fn proxima() -> StarSystem {
         color: [1.0, 0.42, 0.18],
     };
     let earth = 5.972e24;
+    // A year, for those that keep one face to their star: to the second, for their day side to
+    // stay where it is.
+    let mu = star.mu();
+    let year = |a: f64| std::f64::consts::TAU * ((a * AU).powi(3) / mu).sqrt();
     let planet = |name: &str, kind, radius, mass, a, e, day, color, seed| Planet {
         name: name.to_string(),
         kind,
@@ -533,7 +561,7 @@ pub fn proxima() -> StarSystem {
                 0.26 * earth,
                 0.028_85,
                 0.04,
-                5.122 * 86_400.0,
+                year(0.028_85),
                 [0.45, 0.3, 0.22],
                 0x9_0000,
             ),
@@ -544,7 +572,7 @@ pub fn proxima() -> StarSystem {
                 1.07 * earth,
                 0.048_57,
                 0.02,
-                11.186 * 86_400.0,
+                year(0.048_57),
                 [0.5, 0.36, 0.3],
                 0x9_0001,
             ),
@@ -673,7 +701,9 @@ impl Nav {
     pub fn system_of(&self, frame: Frame) -> usize {
         match frame {
             Frame::Station => SOL,
-            Frame::Beacon(id) => self.beacon(id).map_or(SOL, |b| b.system),
+            Frame::Beacon(id) | Frame::Ground { body: id, .. } => {
+                self.beacon(id).map_or(SOL, |b| b.system)
+            }
             Frame::Open { system, .. } => (system as usize).min(self.systems.len() - 1),
         }
     }
@@ -683,6 +713,43 @@ impl Nav {
         let m = &MOONS[index];
         let planet = self.systems[SOL].planet_state(m.planet, t).position;
         orbit::add(planet, moon_offset(m, t))
+    }
+
+    /// Where a body is at `t`, around its system's star.
+    pub fn body_position(&self, system: usize, body: Body, t: f64) -> V3 {
+        match body {
+            Body::Planet(i) => self.systems[system].planet_state(i, t).position,
+            Body::Moon(i) => self.moon_position(i, t),
+        }
+    }
+
+    /// How far a body has turned on itself at `t`: a planet in its day, a moon once a round.
+    pub fn body_spin(&self, system: usize, body: Body, t: f64) -> DQuat {
+        let day = match body {
+            Body::Planet(i) => self.systems[system].planets[i].day,
+            Body::Moon(i) => MOONS[i].period * 86_400.0,
+        };
+        let half = (t / day).fract() * std::f64::consts::PI;
+        [0.0, half.sin(), 0.0, half.cos()]
+    }
+
+    pub fn body_terrain(&self, system: usize, body: Body) -> Terrain {
+        match body {
+            Body::Planet(i) => Terrain::of(&self.systems[system].planets[i]),
+            Body::Moon(i) => Terrain::of_moon(i, &MOONS[i]),
+        }
+    }
+
+    /// The body of a beacon, its system and its ground; none for a beacon that is not a body's.
+    pub fn body(&self, beacon: u16) -> Option<(usize, Body, Terrain)> {
+        let beacon = self.beacon(beacon)?;
+        let body = beacon.anchor.body()?;
+        Some((beacon.system, body, self.body_terrain(beacon.system, body)))
+    }
+
+    /// Whether a ship can land at a beacon.
+    pub fn landable(&self, beacon: u16) -> bool {
+        self.body(beacon).is_some_and(|(_, _, t)| t.landable())
     }
 
     /// Where a portal is at `t`, around its system's star.
@@ -772,28 +839,205 @@ impl Nav {
                 let at = [at[0] as f64, at[1] as f64, at[2] as f64];
                 (orbit::add(host, at), [0.0, 0.0, 0.0, 1.0])
             }
+            Frame::Ground { body: id, .. } => {
+                let Some((system, body, terrain)) = self.body(id) else {
+                    return ([0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+                };
+                let (foot, turn) = ground_site(&terrain, frame);
+                let spin = self.body_spin(system, body, t);
+                (
+                    orbit::add(self.body_position(system, body, t), rotate(spin, foot)),
+                    turned(spin, turn),
+                )
+            }
         }
+    }
+
+    /// How high the ground is at a point of a ground's frame: the y of the top of the block there.
+    pub fn ground_height(&self, frame: Frame, x: f32, z: f32) -> Option<f32> {
+        let Frame::Ground { body, .. } = frame else {
+            return None;
+        };
+        let (_, _, terrain) = self.body(body)?;
+        Some(Site::new(terrain, frame).height(x, z))
+    }
+
+    /// Where to land on a body from a place over it (around its star) at `t`: straight below if it
+    /// is day there, else on its lit side; the nearest ground that is dry, flat and clear of
+    /// boulders.
+    pub fn landing_site(&self, beacon: u16, from: V3, t: f64) -> Option<Frame> {
+        let (system, body, terrain) = self.body(beacon)?;
+        if !terrain.landable() {
+            return None;
+        }
+        let center = self.body_position(system, body, t);
+        let to_star = normalize(orbit::scale(center, -1.0), [1.0, 0.0, 0.0]);
+        let mut over = normalize(orbit::sub(from, center), to_star);
+        if orbit::dot(over, to_star) < 0.45 {
+            let (at, _) = self.beacon_place(beacon, t);
+            over = normalize(orbit::sub(at, center), to_star);
+        }
+        let over = rotate(conjugate(self.body_spin(system, body, t)), over);
+        let right = normalize(orbit::cross(over, NORTH), [1.0, 0.0, 0.0]);
+        let ahead = orbit::cross(right, over);
+        let near = |d: V3, x: f64, y: f64| {
+            let off = orbit::add(orbit::scale(right, x), orbit::scale(ahead, y));
+            normalize(orbit::add(d, orbit::scale(off, 1.0 / terrain.radius)), d)
+        };
+        // Farther and farther round, by a sunflower's spiral.
+        let mut best: Option<(f64, V3)> = None;
+        for k in 0..400 {
+            let a = k as f64 * 2.399_963;
+            let r = 900.0 * (k as f64).powf(1.1);
+            let spot = near(over, r * a.cos(), r * a.sin());
+            let here = terrain.top(spot);
+            if terrain.ocean && here < 4.0 {
+                continue;
+            }
+            let uneven = [(4.0, 6), (11.0, 8), (24.0, 8)]
+                .into_iter()
+                .flat_map(|(r, n)| (0..n).map(move |i| (r, i as f64 / n as f64)))
+                .map(|(r, share)| {
+                    let a = share * std::f64::consts::TAU;
+                    let high = terrain.top(near(spot, r * a.cos(), r * a.sin())) - here;
+                    // What is near, and what stands higher, counts for more.
+                    high.abs() * if r < 12.0 { 2.0 } else { 0.6 }
+                })
+                .fold(0.0, f64::max);
+            if best.is_none_or(|(least, _)| uneven < least) {
+                best = Some((uneven, spot));
+            }
+            if uneven <= 1.2 {
+                break;
+            }
+        }
+        let (_, spot) = best?;
+        let (face, cell) = terrain.cell_of(spot);
+        Some(Frame::Ground {
+            body: beacon,
+            face,
+            cell,
+        })
+    }
+
+    /// Where a ship landing or climbing is at `t`: its place around the star, how it is turned, how
+    /// high over where it lands or left. None in an ultra-boost.
+    ///
+    /// Its height falls by the same share every second, so the ground comes nearer evenly all
+    /// the way down, from tens of thousands of kilometres to the last metre.
+    fn fall(&self, warp: &Warp, t: f64) -> Option<(V3, DQuat, f64)> {
+        let (site, climbing) = match warp.way {
+            Way::Boost => return None,
+            Way::Land { site } => (site, false),
+            Way::Climb { site } => (site, true),
+        };
+        let Frame::Ground { body: id, .. } = site else {
+            return None;
+        };
+        let (system, body, terrain) = self.body(id)?;
+        let center = self.body_position(system, body, t);
+        let spin = self.body_spin(system, body, t);
+        let u = ((t - warp.start) / warp.duration.max(1e-6)).clamp(0.0, 1.0);
+        let gone = if climbing { 1.0 - u } else { u };
+        // From rest up there, gathering speed over the first third; then at an even pace (each
+        // second, the same share of the height left), which touches the ground at a walking pace.
+        let ease = 0.35;
+        let gone = if gone < ease {
+            gone * gone / (ease * (2.0 - ease))
+        } else {
+            (2.0 * gone - ease) / (2.0 - ease)
+        };
+        let (foot, level) = ground_site(&terrain, site);
+        let rest = if climbing {
+            warp.from_position.map(f64::from)
+        } else {
+            [0.0, f64::from(rules::PAD_HEIGHT), 0.0]
+        };
+        let rest = orbit::add(foot, rotate(level, rest));
+        let space = if climbing {
+            self.beacon_world(warp.to, t)
+        } else {
+            self.world(warp.from, warp.from_position, t)
+        };
+        let space = rotate(conjugate(spin), orbit::sub(space, center));
+        let (low, high) = (orbit::length(rest), orbit::length(space));
+        let altitude = ((high - low).max(1.0) + 1.0).powf(1.0 - gone) - 1.0;
+        let (down, up) = (
+            normalize(rest, [0.0, 1.0, 0.0]),
+            normalize(space, [0.0, 1.0, 0.0]),
+        );
+        // Over its site well before the air, then straight down.
+        let dir = turn_toward(up, down, smooth((gone * 2.6).min(1.0)));
+        let at = orbit::scale(dir, low + altitude);
+        // Nose to the ground (or the sky), then level.
+        let way = orbit::scale(dir, if climbing { 1.0 } else { -1.0 });
+        let dive = look_rotation(
+            way,
+            rotate(level, [0.0, 0.0, if climbing { 1.0 } else { -1.0 }]),
+        );
+        let flat =
+            ((altitude.max(1.0).ln() - 900f64.ln()) / (45_000f64 / 900.0).ln()).clamp(0.0, 1.0);
+        let mut turn = turned(spin, slerp(level, dive, smooth(flat)));
+        if climbing {
+            // Round to face the body as it comes to its beacon.
+            let (_, beacon) = self.frame_at(Frame::Beacon(warp.to), t);
+            turn = slerp(turn, beacon, smooth(((u - 0.7) / 0.3).clamp(0.0, 1.0)));
+        }
+        Some((orbit::add(center, rotate(spin, at)), turn, altitude))
+    }
+
+    /// How high a ship landing or climbing is at `t`; none in an ultra-boost.
+    pub fn altitude(&self, warp: &Warp, t: f64) -> Option<f64> {
+        self.fall(warp, t).map(|(_, _, altitude)| altitude)
+    }
+
+    /// Whether a ship may be stopped on its way at `t`: always in ultra-boost, not in the air of
+    /// the world it lands on or leaves.
+    pub fn may_stop(&self, warp: &Warp, t: f64) -> bool {
+        self.altitude(warp, t).is_none_or(|a| a > AIR_TOP)
+    }
+
+    /// Where a ship is at the end of its way.
+    pub fn arrival_place(&self, warp: &Warp, ship: u64) -> Option<ShipPlace> {
+        if let Way::Land { site } = warp.way {
+            return Some(ShipPlace {
+                position: [0.0, rules::PAD_HEIGHT, 0.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                frame: site,
+            });
+        }
+        let beacon = self.beacon(warp.to)?;
+        Some(ShipPlace {
+            position: arrival(beacon, ship),
+            rotation: arrival_rotation(beacon),
+            frame: beacon.frame(warp.to),
+        })
     }
 
     /// Where a ship stopping in the middle of a warp is left, at `t`: in the frame it left or the
     /// one it goes to when near enough, else in open space; never inside a body.
     pub fn stop_place(&self, warp: &Warp, t: f64) -> ShipPlace {
-        let (mut at, way) = self.warp_position(warp, t);
+        let (mut at, look) = self.warp_pose(warp, t);
         let index = self.system_of(warp.from);
         let system = &self.systems[index];
         let planets: Vec<V3> = (0..system.planets.len())
             .map(|i| system.planet_state(i, t).position)
             .collect();
+        // (Landing, it may be much nearer a body than an ultra-boost leaves it.)
+        let room = |radius: f64| match warp.way {
+            Way::Boost => radius * 1.5,
+            _ => radius + AIR_TOP * 0.8,
+        };
         let mut bodies = vec![([0.0; 3], system.star.radius * 2.0)];
         bodies.extend(
             planets
                 .iter()
                 .zip(&system.planets)
-                .map(|(p, planet)| (*p, planet.radius * 1.5)),
+                .map(|(p, planet)| (*p, room(planet.radius))),
         );
         if index == SOL {
             bodies.extend(
-                (0..MOONS.len()).map(|i| (self.moon_position(i, t), MOONS[i].radius * 1.5)),
+                (0..MOONS.len()).map(|i| (self.moon_position(i, t), room(MOONS[i].radius))),
             );
         }
         for (center, room) in bodies {
@@ -802,7 +1046,6 @@ impl Nav {
                 at = orbit::add(center, orbit::scale(normalize(off, NORTH), room));
             }
         }
-        let look = look_rotation(way, NORTH);
         let in_frame = |frame: Frame| {
             let (origin, turn) = self.frame_at(frame, t);
             let back = [-turn[0], -turn[1], -turn[2], turn[3]];
@@ -861,6 +1104,10 @@ impl Nav {
         let here = self.system_of(from);
         let mut legs = Vec::new();
         let mut at = from;
+        if let Frame::Ground { body, .. } = from {
+            legs.push(Leg::Climb(body));
+            at = Frame::Beacon(body);
+        }
         if here != target.system {
             let Some(gate) = PORTALS
                 .iter()
@@ -880,6 +1127,18 @@ impl Nav {
         }
         legs
     }
+
+    /// The same, on down to the ground when there is one to land on.
+    pub fn route_down(&self, from: Frame, to: u16) -> Vec<Leg> {
+        if matches!(from, Frame::Ground { body, .. } if body == to) {
+            return Vec::new();
+        }
+        let mut legs = self.route(from, to);
+        if self.landable(to) {
+            legs.push(Leg::Land(to));
+        }
+        legs
+    }
 }
 
 /// A leg of a route.
@@ -889,7 +1148,114 @@ pub enum Leg {
     Warp(u16),
     /// Through the portal whose beacon this is (the ship is at it).
     Jump(u16),
+    /// From a body's beacon down to its ground.
+    Land(u16),
+    /// From a body's ground up to its beacon.
+    Climb(u16),
 }
+
+/// A point of a body's ground its frame is built on, in the body's own turning frame: where its
+/// origin is from the centre, and how it is turned.
+fn ground_site(terrain: &Terrain, frame: Frame) -> (V3, DQuat) {
+    let Frame::Ground { face, cell, .. } = frame else {
+        return ([0.0, terrain.radius, 0.0], [0.0, 0.0, 0.0, 1.0]);
+    };
+    let (up, top, _) = terrain.column(terrain.deepest(), face, cell[0].into(), cell[1].into());
+    let north = orbit::sub(NORTH, orbit::scale(up, orbit::dot(NORTH, up)));
+    let north = normalize(north, face_direction(4, 0.0, 0.0));
+    (
+        orbit::scale(up, terrain.radius + top),
+        look_rotation(north, up),
+    )
+}
+
+/// The ground around the origin of a ground's frame, to walk on.
+pub struct Site {
+    pub frame: Frame,
+    terrain: Terrain,
+    foot: V3,
+    turn: DQuat,
+}
+
+impl Site {
+    pub fn new(terrain: Terrain, frame: Frame) -> Self {
+        let (foot, turn) = ground_site(&terrain, frame);
+        Site {
+            frame,
+            terrain,
+            foot,
+            turn,
+        }
+    }
+
+    /// Which way the site is from the body's centre, in the body's own frame.
+    pub fn up(&self) -> V3 {
+        normalize(self.foot, [0.0, 1.0, 0.0])
+    }
+
+    /// Where the frame is from the body's centre, in the body's own frame, and how it is turned.
+    pub fn placed(&self) -> (V3, DQuat) {
+        (self.foot, self.turn)
+    }
+
+    /// How high the ground is at a point of the frame: the y of the top of the block there.
+    pub fn height(&self, x: f32, z: f32) -> f32 {
+        let low = orbit::length(self.foot);
+        // The point at the sphere's height there (it falls away from the frame's plane).
+        let (x, z) = (f64::from(x), f64::from(z));
+        let drop = (x * x + z * z) / (2.0 * low);
+        let dir = normalize(
+            orbit::add(self.foot, rotate(self.turn, [x, -drop, z])),
+            [0.0, 1.0, 0.0],
+        );
+        let top = orbit::scale(dir, self.terrain.radius + self.terrain.top(dir));
+        rotate(conjugate(self.turn), orbit::sub(top, self.foot))[1] as f32
+    }
+}
+
+pub fn conjugate(q: DQuat) -> DQuat {
+    [-q[0], -q[1], -q[2], q[3]]
+}
+
+fn smooth(t: f64) -> f64 {
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// From one turn to another, a share `k` of the way.
+fn slerp(a: DQuat, b: DQuat, k: f64) -> DQuat {
+    let dot: f64 = (0..4).map(|i| a[i] * b[i]).sum();
+    let b = if dot < 0.0 { b.map(|v| -v) } else { b };
+    let angle = dot.abs().min(1.0).acos();
+    let (p, q) = if angle < 1e-6 {
+        (1.0 - k, k)
+    } else {
+        (
+            ((1.0 - k) * angle).sin() / angle.sin(),
+            (k * angle).sin() / angle.sin(),
+        )
+    };
+    let c = [0, 1, 2, 3].map(|i| a[i] * p + b[i] * q);
+    let n = c.iter().map(|v| v * v).sum::<f64>().sqrt();
+    c.map(|v| v / n)
+}
+
+/// From one direction to another round a body, a share `k` of the way.
+fn turn_toward(a: V3, b: V3, k: f64) -> V3 {
+    let angle = orbit::dot(a, b).clamp(-1.0, 1.0).acos();
+    if angle < 1e-9 {
+        return b;
+    }
+    let side = orbit::sub(b, orbit::scale(a, orbit::dot(a, b)));
+    let side = normalize(side, orbit::cross(a, [0.6, 0.0, 0.8]));
+    let (s, c) = (angle * k).sin_cos();
+    orbit::add(orbit::scale(a, c), orbit::scale(side, s))
+}
+
+/// Below this over the ground a ship is in a world's air, where nothing stops it, metres.
+pub const AIR_TOP: f64 = 100_000.0;
+/// How long landing from a beacon and climbing back to it take, seconds.
+pub const LANDING_SECONDS: f64 = 46.0;
+pub const CLIMB_SECONDS: f64 = 30.0;
 
 /// A moon from its planet, at `t`: on its circle, in the planet's tilted equator.
 pub fn moon_offset(m: &Moon, t: f64) -> V3 {
@@ -981,7 +1347,21 @@ pub fn warp_duration(distance: f64) -> f64 {
 /// exponential, slowing down the same way to the end; gentle enough over the longest ways that the
 /// distances are seen changing all along, not only in the middle.
 pub fn warp_fraction(u: f64, distance: f64) -> f64 {
+    // From rest, and back to it: the pace comes over the first tenth and goes over the last.
+    let ease = 0.1;
+    let eased = |u: f64| {
+        if u < ease {
+            u * u / (2.0 * ease) / (1.0 - ease)
+        } else {
+            (u - ease * 0.5) / (1.0 - ease)
+        }
+    };
     let u = u.clamp(0.0, 1.0);
+    let u = if u <= 0.5 {
+        eased(u)
+    } else {
+        1.0 - eased(1.0 - u)
+    };
     let k = (distance.max(1.0e3) / 200.0).ln().clamp(1.0, 11.0);
     let half = |v: f64| 0.5 * ((k * 2.0 * v).exp() - 1.0) / (k.exp() - 1.0);
     if u <= 0.5 {
@@ -991,8 +1371,20 @@ pub fn warp_fraction(u: f64, distance: f64) -> f64 {
     }
 }
 
+/// How a ship on its way flies.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub enum Way {
+    /// Ultra-boost.
+    #[default]
+    Boost,
+    /// Down to the ground of the beacon's body.
+    Land { site: Frame },
+    /// Up from it to the beacon.
+    Climb { site: Frame },
+}
+
 /// A warp under way, as everyone computes it: from a place of a frame, to a beacon, from `start`
-/// (universe clock) for `duration`.
+/// (universe clock) for `duration`. A landing and a climb are flown the same way.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Warp {
     pub from: Frame,
@@ -1000,10 +1392,22 @@ pub struct Warp {
     pub to: u16,
     pub start: f64,
     pub duration: f64,
+    #[serde(default)]
+    pub way: Way,
 }
 
 impl Nav {
-    /// Where a ship warping is at `t`, around its system's star, and its way (a unit vector).
+    /// Where a ship on its way is at `t`, around its system's star, and how it is turned.
+    pub fn warp_pose(&self, warp: &Warp, t: f64) -> (V3, DQuat) {
+        if let Some((at, turn, _)) = self.fall(warp, t) {
+            return (at, turn);
+        }
+        let (at, way) = self.warp_position(warp, t);
+        (at, look_rotation(way, NORTH))
+    }
+
+    /// Where a ship in ultra-boost is at `t`, around its system's star, and its way (a unit
+    /// vector).
     pub fn warp_position(&self, warp: &Warp, t: f64) -> (V3, V3) {
         let a = self.world(warp.from, warp.from_position, t);
         let b = self.beacon_world(warp.to, t);
@@ -1160,8 +1564,8 @@ mod tests {
             assert!(s >= last);
             last = s;
         }
-        // A hundredth of the way is behind before a third of the time is.
-        assert!(warp_fraction(0.33, d) > 0.01);
+        // A good part of the way is behind before a third of the time is.
+        assert!(warp_fraction(0.33, d) > 0.005);
         // And it ends gently: the last second is a small part of the way to a planet's size.
         let last = (1.0 - warp_fraction(1.0 - 1.0 / warp_duration(d), d)) * d;
         assert!(last < 1.0e7, "{last}");
@@ -1180,6 +1584,7 @@ mod tests {
             to: jupiter,
             start: t,
             duration: warp_duration(d),
+            way: Way::Boost,
         };
         let mut open = 0;
         for i in 0..=40 {
@@ -1246,6 +1651,84 @@ mod tests {
     }
 
     #[test]
+    fn down_to_the_ground_of_proxima_b_and_back() {
+        let nav = Nav::new();
+        let b = nav
+            .beacons
+            .iter()
+            .position(|b| b.en == "Proxima b")
+            .unwrap() as u16;
+        assert!(nav.landable(b) && !nav.landable(0));
+        let route = nav.route_down(Frame::Station, b);
+        assert_eq!(route.last(), Some(&Leg::Land(b)));
+        for t in [10.0, 4.55e9] {
+            let from = Frame::Beacon(b);
+            let here = [300.0, -200.0, 0.0];
+            let site = nav.landing_site(b, nav.world(from, here, t), t).unwrap();
+            assert_eq!(nav.system_of(site), PROXIMA);
+            let land = Warp {
+                from,
+                from_position: here,
+                to: b,
+                start: t,
+                duration: LANDING_SECONDS,
+                way: Way::Land { site },
+            };
+            // It starts where the ship is, ends where it is said to, and comes down all along.
+            let (start, _) = nav.warp_pose(&land, t);
+            assert!(orbit::length(orbit::sub(start, nav.world(from, here, t))) < 2.0);
+            let mut last = f64::INFINITY;
+            for k in 0..=200 {
+                let now = t + LANDING_SECONDS * k as f64 / 200.0;
+                let high = nav.altitude(&land, now).unwrap();
+                assert!(high <= last && high > -0.01, "{high}");
+                assert_eq!(nav.may_stop(&land, now), high > AIR_TOP);
+                if high > AIR_TOP {
+                    let place = nav.stop_place(&land, now);
+                    assert!(place.is_sane(), "{place:?}");
+                    let (at, _) = nav.warp_pose(&land, now);
+                    let there = nav.world(place.frame, place.position, now);
+                    assert!(orbit::length(orbit::sub(there, at)) < 2.0);
+                }
+                last = high;
+            }
+            let end = t + LANDING_SECONDS;
+            let place = nav.arrival_place(&land, 3).unwrap();
+            let (at, turn) = nav.warp_pose(&land, end);
+            let there = nav.world(place.frame, place.position, end);
+            assert!(orbit::length(orbit::sub(there, at)) < 0.01);
+            let up = rotate(turn, [0.0, 1.0, 0.0]);
+            let center = nav.body_position(PROXIMA, Body::Planet(1), end);
+            assert!(orbit::dot(up, normalize(orbit::sub(at, center), NORTH)) > 0.999_9);
+            // By day, on ground flat enough to stand and walk on.
+            let to_star = normalize(orbit::scale(at, -1.0), NORTH);
+            assert!(orbit::dot(up, to_star) > 0.4);
+            assert!(nav.ground_height(site, 0.0, 0.0).unwrap().abs() < 1e-4);
+            for (x, z) in [(4.0, 0.0), (-4.0, 2.0), (0.0, 5.0), (8.0, -6.0)] {
+                let high = nav.ground_height(site, x, z).unwrap();
+                assert!(high.abs() < 1.6, "{x} {z} {high}");
+            }
+            // Up again, from where it is to the beacon; home from there.
+            let climb = Warp {
+                from: site,
+                from_position: place.position,
+                to: b,
+                start: end,
+                duration: CLIMB_SECONDS,
+                way: Way::Climb { site },
+            };
+            let (start, _) = nav.warp_pose(&climb, end);
+            assert!(orbit::length(orbit::sub(start, there)) < 0.01);
+            let done = end + CLIMB_SECONDS;
+            let (at, _) = nav.warp_pose(&climb, done);
+            assert!(orbit::length(orbit::sub(at, nav.beacon_world(b, done))) < 2.0);
+            assert_eq!(nav.route(site, 0)[0], Leg::Climb(b));
+            assert_eq!(nav.route(site, 0).last(), Some(&Leg::Warp(0)));
+            assert!(nav.route_down(site, b).is_empty());
+        }
+    }
+
+    #[test]
     fn a_warp_ends_at_its_beacon() {
         let nav = Nav::new();
         let jupiter = nav.beacons.iter().position(|b| b.en == "Jupiter").unwrap() as u16;
@@ -1257,6 +1740,7 @@ mod tests {
             to: jupiter,
             start: t,
             duration: warp_duration(d),
+            way: Way::Boost,
         };
         let (end, _) = nav.warp_position(&warp, t + warp.duration);
         let gap = orbit::length(orbit::sub(

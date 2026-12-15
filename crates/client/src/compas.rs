@@ -138,16 +138,20 @@ fn look_of(rig: &CameraRig) -> Quat {
 fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     mut compas: ResMut<Compas>,
-    players: Query<(&Player, &Transform)>,
+    players: Query<(&Player, &Transform, &crate::player::Footing)>,
     mut docked: Query<&mut Visibility, With<DockedCompas>>,
     helm: Option<Res<crate::ship::Helm>>,
 ) {
     if !keys.just_pressed(KeyCode::KeyB) || helm.is_some_and(|h| h.ship.is_some()) {
         return;
     }
-    let Ok((player, body)) = players.single() else {
+    let Ok((player, body, footing)) = players.single() else {
         return;
     };
+    // (Only aboard the station for now.)
+    if footing.frame != mmo_protocol::nav::Frame::Station {
+        return;
+    }
     compas.active = !compas.active;
     if compas.active {
         compas.at =

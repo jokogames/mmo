@@ -13,6 +13,12 @@
 //! - `launch`: the player runs the guided way to their shuttle and takes its controls: the
 //!   picture as it leaves the hangar by itself.
 //! - `mine`: the same, then the shuttle carried to the asteroid's face (here only), its laser on.
+//! - `trip`: nothing but a right click on the first bookmark: the autopilot takes the player from
+//!   where they stand to the ground there. A picture at each step (`<file>-<step>.png`), the last
+//!   once the autopilot is off.
+//!   `trip:<beacon>` goes to another place (`trip:0` home, from a world's ground).
+//! - `from:x,y,z,yaw,pitch`: the station seen from a point outside.
+//! - `ground`: for a player left on a world, a run of some 60 m over it.
 //! - `board`: the player walks (runs) the guided way from the arrival point to the ship; how long
 //!   it took and whether the quest was done are printed. The picture is taken at the ship.
 
@@ -22,6 +28,7 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_dis
 use crate::journal::Journal;
 use crate::player::{Autopilot, CameraRig, Player};
 use crate::station::Deck;
+use crate::travel::Phase;
 use crate::{Screen, Session};
 
 #[derive(Resource)]
@@ -70,7 +77,8 @@ impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (scenario, capture).run_if(in_state(Screen::Playing).and_then(crate::loading::loaded)),
+            (scenario, trip, capture)
+                .run_if(in_state(Screen::Playing).and_then(crate::loading::loaded)),
         );
     }
 }
@@ -84,6 +92,8 @@ fn after(scenario: &CaptureScenario) -> f64 {
             "warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "return" | "panel"
             | "tunnel" | "stop" | "stopped",
         ) => 600.0,
+        Some(s) if s.starts_with("trip") => 900.0,
+        Some("ground") => 14.0,
         Some("arrival") => 1.6,
         _ => 14.0,
     }
@@ -123,6 +133,100 @@ fn capture(
                 exit.write(AppExit::Success);
             },
         );
+}
+
+/// The whole trip to the first bookmark, the autopilot alone at work.
+#[allow(clippy::too_many_arguments)]
+fn trip(
+    mut commands: Commands,
+    time: Res<Time>,
+    arrived: Res<crate::loading::Arrived>,
+    session: Res<Session>,
+    cosmos: Res<crate::space::Cosmos>,
+    wanted: Res<Capture>,
+    passage: Res<crate::travel::Passage>,
+    panel: Res<crate::travel::NavPanel>,
+    mut scenario: ResMut<CaptureScenario>,
+    mut travel: ResMut<crate::travel::Autopilot>,
+    players: Query<(&crate::player::Footing, &Transform), With<Player>>,
+    flown: Query<&crate::ship::Ship, With<crate::ship::Helmed>>,
+    mut taken: Local<Vec<String>>,
+    mut since: Local<f64>,
+) {
+    let Some(to) = scenario
+        .name
+        .as_deref()
+        .and_then(|s| s.strip_prefix("trip"))
+    else {
+        return;
+    };
+    let to = to.strip_prefix(':').and_then(|id| id.parse().ok());
+    if scenario.step >= 8 {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    let elapsed = now - arrived.0;
+    let (Ok((footing, at)), Some(&to)) =
+        (players.single(), to.as_ref().or(panel.bookmarks.first()))
+    else {
+        return;
+    };
+    if scenario.step == 0 {
+        if elapsed > 2.0 {
+            println!("travel: off to {to} from {:?}", at.translation);
+            travel.engage_on_foot(&cosmos, to, footing.frame, now);
+            scenario.step = 1;
+        }
+        return;
+    }
+    let universe = session.universe_time(&time);
+    let warp = flown.single().ok().and_then(|s| s.warp);
+    let high = warp.and_then(|w| cosmos.nav.altitude(&w, universe));
+    let step = match (&travel.phase, high) {
+        (_, Some(high)) => [
+            4_000_000.0,
+            600_000.0,
+            90_000.0,
+            12_000.0,
+            1_500.0,
+            120.0,
+            15.0,
+        ]
+        .iter()
+        .rposition(|h| high < *h)
+        .map(|k| format!("down{k}")),
+        (Phase::Walking, _) => Some(format!("walk{}", ((elapsed - 2.0) / 8.0) as u32)),
+        (Phase::Warping, _) => warp
+            .filter(|w| universe > w.start + w.duration * 0.93)
+            .map(|w| format!("boost{}", w.to)),
+        _ if passage.in_tunnel(now - 1.2) => Some("tunnel".into()),
+        (Phase::Idle, _) => {
+            if *since == 0.0 {
+                println!(
+                    "travel: autopilot off after {:.1} s, the player at {:?} in {:?}",
+                    elapsed - 2.0,
+                    at.translation,
+                    footing.frame
+                );
+                *since = now;
+            }
+            if now - *since > 6.0 {
+                scenario.step = 9;
+            }
+            (now - *since > 2.0).then(|| "there".into())
+        }
+        _ => None,
+    };
+    if let (Some(step), Some(path)) = (step, &wanted.0)
+        && !taken.contains(&step)
+    {
+        println!("travel: {step} at {:.1} s", elapsed - 2.0);
+        let path = path.replace(".png", &format!("-{step}.png"));
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(path));
+        taken.push(step);
+    }
 }
 
 /// A small ship, as a player would set it voxel by voxel around its core: a fuselage tapering to
@@ -226,6 +330,30 @@ fn scenario(
             rig.pitch = -0.12;
             rig.distance = 5.0;
             wanted.step = 1;
+        }
+        (Some(name), 0) if name.starts_with("from:") && elapsed > 1.0 => {
+            let v: Vec<f32> = name[5..]
+                .split(',')
+                .filter_map(|n| n.parse().ok())
+                .collect();
+            if let (&[x, y, z, yaw, pitch], Some(mut compas)) = (v.as_slice(), compas) {
+                compas.fly_out(Vec3::new(x, y, z));
+                rig.yaw = yaw;
+                rig.pitch = pitch;
+            }
+            wanted.step = 1;
+        }
+        (Some("ground"), 0) if elapsed > 2.0 => {
+            let ahead = Quat::from_rotation_y(player.heading) * Vec3::NEG_Z;
+            autopilot.0 = Some(transform.translation + ahead * 60.0);
+            rig.yaw = player.heading + 0.5;
+            rig.pitch = -0.15;
+            println!("travel: from {:?}", transform.translation);
+            wanted.step = 1;
+        }
+        (Some("ground"), 1) if elapsed > 13.0 => {
+            println!("travel: to {:?}", transform.translation);
+            wanted.step = 2;
         }
         (Some("sky"), 0) if elapsed > 1.0 => {
             transform.translation = Vec3::new(10.0, 0.0, -32.0);

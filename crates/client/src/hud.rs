@@ -6,11 +6,12 @@
 use std::collections::VecDeque;
 
 use bevy::prelude::*;
-use mmo_protocol::nav::Frame;
+use mmo_protocol::nav::{Frame, Way};
 use mmo_protocol::rules;
 
 use crate::journal::{FIRST_ORE, Journal, OWN_SHIP, Quest, REACH_SHIP};
 use crate::lang::{french, t};
+use crate::player::Footing;
 use crate::player::Player;
 use crate::ship::{Helm, Helmed, Ship};
 use crate::sky::MainCamera;
@@ -173,7 +174,7 @@ fn plate(
     deck: Res<Deck>,
     cosmos: Res<Cosmos>,
     icons: Res<Icons>,
-    players: Query<&Transform, With<Player>>,
+    players: Query<(&Transform, &Footing), With<Player>>,
     flown: Query<&Ship, With<Helmed>>,
     mut places: Query<&mut Text, With<PlatePlace>>,
     mut faces: Query<&mut ImageNode, With<PlateIcon>>,
@@ -185,17 +186,32 @@ fn plate(
     let station = t("Eternal Encounter", "Éternelle Rencontre");
     let ship = flown.single().ok();
     match ship {
-        Some(ship) if ship.warp.is_some() => set_text(&mut place, "Ultra-boost"),
+        Some(ship) if ship.warp.is_some() => {
+            let way = ship.warp.map(|w| w.way).unwrap_or_default();
+            let doing = match way {
+                Way::Boost => "Ultra-boost",
+                Way::Land { .. } => t("Landing", "Atterrissage"),
+                Way::Climb { .. } => t("Take-off", "Décollage"),
+            };
+            set_text(&mut place, doing);
+        }
         Some(ship) => set_text(
             &mut place,
             match ship.frame {
                 Frame::Station => station,
-                Frame::Beacon(id) => cosmos.nav.beacon(id).map_or("", |b| b.name(french())),
+                Frame::Beacon(id) | Frame::Ground { body: id, .. } => {
+                    cosmos.nav.beacon(id).map_or("", |b| b.name(french()))
+                }
                 Frame::Open { .. } => t("Deep space", "Espace profond"),
             },
         ),
         None => {
-            if let Ok(player) = players.single()
+            if let Ok((_, footing)) = players.single()
+                && let Frame::Ground { body, .. } = footing.frame
+            {
+                let name = cosmos.nav.beacon(body).map_or("", |b| b.name(french()));
+                set_text(&mut place, name);
+            } else if let Ok((player, _)) = players.single()
                 && let Some((room, _)) = crate::station::room_here(&deck, player.translation)
             {
                 set_text(&mut place, room);
@@ -422,6 +438,7 @@ fn room_title(
     time: Res<Time>,
     deck: Res<Deck>,
     toasts: Res<Toasts>,
+    autopilot: Res<Autopilot>,
     players: Query<&Transform, With<Player>>,
     flown: Query<(), With<Helmed>>,
     mut titles: Query<(&mut Text, &mut TextColor, &mut TextShadow), With<RoomTitle>>,
@@ -445,7 +462,8 @@ fn room_title(
         }
     }
     let since = now - last.1;
-    let alpha = if flown.is_empty() && toasts.since.is_none() {
+    // (Nor over the panel of the trip.)
+    let alpha = if flown.is_empty() && toasts.since.is_none() && !autopilot.on_foot() {
         ((since / 0.4).min(1.0) * (1.0 - (since - 2.2) / 0.9).clamp(0.0, 1.0)) as f32
     } else {
         0.0
@@ -962,6 +980,7 @@ fn follow_card(
             "Soute pleine : retour au hangar",
         ),
         (FIRST_ORE, false) => t("Fill your hold", "Remplissez la soute"),
+        _ if trail.left.is_none() => t("Follow its marker", "Suivez son repère"),
         (REACH_SHIP, _) | (OWN_SHIP, _) => t(
             "Follow the green lane on the ground",
             "Suivez la voie verte au sol",
@@ -1081,6 +1100,8 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
                 t("Nearer, farther", "Plus près, plus loin"),
             ),
             (vec!["B"], t("Build", "Construire")),
+            (vec!["X"], t("Stop the autopilot", "Arrêter le pilote auto")),
+            (vec!["M"], t("Music, sound", "Musique, son")),
         ],
         Mode::Flight => vec![
             (moves, t("Thrust", "Poussée")),
@@ -1104,6 +1125,7 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
                 t("Hold: free the mouse", "Maintenir : libérer la souris"),
             ),
             (vec!["F"], t("Leave the controls", "Quitter les commandes")),
+            (vec!["M"], t("Music, sound", "Musique, son")),
         ],
         Mode::Build => vec![
             (moves, t("Fly", "Voler")),
@@ -1258,7 +1280,7 @@ fn marker(
     windows: Query<&Window>,
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     stations: Query<&GlobalTransform, With<Station>>,
-    ships: Query<(&Ship, &Transform), Without<Player>>,
+    ships: Query<(&Ship, &GlobalTransform), Without<Player>>,
     flown: Query<&Ship, With<Helmed>>,
     mut markers: Query<(&mut Node, &mut Visibility), With<Marker>>,
     mut faces: Query<(&mut ImageNode, &mut UiTransform), With<MarkerIcon>>,
@@ -1278,23 +1300,28 @@ fn marker(
         Some(_) if on_foot => ships
             .iter()
             .find(|(ship, _)| ship.waits_for(&session.name))
-            .map(|(_, at)| (at.translation, t("My ship", "Mon vaisseau"))),
-        Some(FIRST_ORE) => flown.single().ok().and_then(flight_target),
+            .map(|(_, at)| (at.translation(), t("My ship", "Mon vaisseau"))),
+        Some(FIRST_ORE) => flown
+            .single()
+            .ok()
+            .and_then(flight_target)
+            .zip(stations.single().ok())
+            .map(|((at, name), station)| (station.transform_point(at), name)),
         _ => None,
     };
     // Not over the message of the moment.
-    let (Some((target, name)), None, Ok((camera, eye)), Ok(station), Ok(window)) = (
+    let (Some((target, name)), None, Ok((camera, eye)), Ok(window)) = (
         target,
         toasts.since.filter(|_| on_foot),
         camera.single(),
-        stations.single(),
         windows.single(),
     ) else {
         seen.set_if_neq(Visibility::Hidden);
         return;
     };
     seen.set_if_neq(Visibility::Inherited);
-    let world = station.transform_point(target + Vec3::Y * 1.5);
+    // (Over it: the view's up is not always the scene's.)
+    let world = target + eye.up() * 1.5;
     let size = window.size();
     let local = eye.affine().inverse().transform_point3(world);
     let inside = (Vec2::new(90.0, 110.0), size - Vec2::new(90.0, 190.0));

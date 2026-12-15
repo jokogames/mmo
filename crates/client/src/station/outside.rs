@@ -155,39 +155,125 @@ fn near() -> Grid {
         tower(
             &mut grid,
             &p,
-            t.at.extend(-240.0),
+            Vec3::new(t.at.x, NEAR_FOOT, t.at.y),
             t.half,
-            t.height + 240.0,
+            t.height - NEAR_FOOT,
             i as u32,
         );
     }
     // Skyways between neighbours close enough.
-    for pair in towers.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        if a.at.distance(b.at) < 700.0 {
-            let (from, to) = a.facing(&b);
-            skyway(
-                &mut grid,
-                &p,
-                from,
-                to,
-                a.height.min(b.height) * 0.55,
-                5.0,
-                8.0,
-            );
-        }
+    for link in links(&towers, 700.0, 0.55) {
+        skyway(&mut grid, &p, link.from, link.to, link.height, 5.0, 8.0);
     }
-    // Bridges from the hull's edge to the towers nearest it, held up on arches.
-    let (x0, x1, z0, z1) = APRON;
-    for t in &towers {
-        let edge = Vec2::new(t.at.x.clamp(x0, x1), t.at.y.clamp(z0, z1));
-        if edge.distance(t.at) < 520.0 {
-            let to = t.at + (edge - t.at).normalize() * t.half * 0.6;
-            skyway(&mut grid, &p, edge, to, 24.0, 6.0, 10.0);
-        }
+    // Bridges from the hull to the towers nearest it: from a gatehouse standing on it, at the
+    // level of the deck, into the tower's wall.
+    for link in hull_links(&towers) {
+        let (at, y) = (link.from, link.height);
+        let (lo, hi) = (
+            v(at.x - 14.0, -0.5, at.y - 14.0),
+            v(at.x + 14.0, 21.5, at.y + 14.0),
+        );
+        skyway(&mut grid, &p, at, link.to, y, 6.0, 10.0);
+        grid.shape(lo, hi, |c| {
+            let edge = (c.x - lo.x).min(hi.x - c.x).min(c.z - lo.z).min(hi.z - c.z);
+            let up = c.y - lo.y;
+            Some(if up < 2.0 || (12.0..14.0).contains(&up) || up > 20.0 {
+                p.chrome
+            } else if edge < 2.0 && (4.0..10.0).contains(&up) && (c.x + c.z).rem_euclid(8.0) < 4.0 {
+                p.window
+            } else {
+                p.panel
+            })
+        });
     }
     grid
 }
+
+/// A way between two parts of the station: where it leaves and arrives, inside their walls, and
+/// how high its floor is.
+struct Link {
+    from: Vec2,
+    to: Vec2,
+    height: f32,
+}
+
+/// The skyways between towers that stand next to each other, no farther apart than `reach`, at a
+/// share of the lower one's height. None through another tower, nor through the turning arch.
+fn links(towers: &[Tower], reach: f32, share: f32) -> Vec<Link> {
+    towers
+        .windows(2)
+        .filter(|pair| pair[0].at.distance(pair[1].at) < reach)
+        .filter_map(|pair| {
+            let height = pair[0].height.min(pair[1].height) * share;
+            link(&pair[0], &pair[1], height)
+        })
+        .filter(|link| clear(link, towers.iter()))
+        .collect()
+}
+
+fn link(a: &Tower, b: &Tower, height: f32) -> Option<Link> {
+    let way = (b.at - a.at).normalize_or_zero();
+    Some(Link {
+        from: a.at + way * a.radius(height)? * 0.7,
+        to: b.at - way * b.radius(height)? * 0.7,
+        height,
+    })
+}
+
+/// Whether a way passes by every tower but those it joins, beside the arch and off the hull.
+fn clear<'a>(link: &Link, mut towers: impl Iterator<Item = &'a Tower>) -> bool {
+    let near = |p: Vec2| {
+        let along = link.to - link.from;
+        let t = ((p - link.from).dot(along) / along.length_squared()).clamp(0.0, 1.0);
+        (link.from + along * t).distance(p)
+    };
+    let (x0, x1, z0, z1) = APRON;
+    let passes = (0..=40).all(|k| {
+        let p = link.from.lerp(link.to, k as f32 / 40.0);
+        let off_hull = p.x < x0 || p.x > x1 || p.y < z0 || p.y > z1;
+        off_hull && !under_the_arch(p, 20.0)
+    });
+    passes
+        && towers.all(|t| {
+            let joined = t.at.distance(link.from) < t.half || t.at.distance(link.to) < t.half;
+            joined || near(t.at) > t.half * SQRT_2 + 12.0
+        })
+}
+
+/// The bridges from the hull's edge to the towers nearest it.
+fn hull_links(towers: &[Tower]) -> Vec<Link> {
+    let (x0, x1, z0, z1) = APRON;
+    let margin = 18.0;
+    let height = -0.5;
+    towers
+        .iter()
+        .filter_map(|t| {
+            let from = Vec2::new(
+                t.at.x.clamp(x0 + margin, x1 - margin),
+                t.at.y.clamp(z0 + margin, z1 - margin),
+            );
+            let way = (t.at - from).normalize_or_zero();
+            let link = Link {
+                from,
+                to: t.at - way * t.radius(height)? * 0.7,
+                height,
+            };
+            let others = towers.iter().filter(|o| o.at != t.at);
+            let free = others.clone().all(|o| {
+                let along = link.to - from;
+                let k = ((o.at - from).dot(along) / along.length_squared()).clamp(0.0, 1.0);
+                (from + along * k).distance(o.at) > o.half * SQRT_2 + 12.0
+            });
+            (from.distance(t.at) < 520.0 && free && !under_the_arch(t.at, t.half)).then_some(link)
+        })
+        .collect()
+}
+
+/// How deep the towers go under the deck, those of the near crown and of the far one; the widest
+/// of the near ones (half).
+const NEAR_FOOT: f32 = -240.0;
+const FAR_FOOT: f32 = -900.0;
+const NEAR_HALF: f32 = 50.0;
 
 /// A tower of a crown: where it stands, how wide (half), how high above the deck.
 #[derive(Clone, Copy)]
@@ -198,13 +284,17 @@ struct Tower {
 }
 
 impl Tower {
-    /// Where a bridge from this tower to another leaves and arrives, inside their walls.
-    fn facing(&self, other: &Tower) -> (Vec2, Vec2) {
-        let dir = (other.at - self.at).normalize_or_zero();
-        (
-            self.at + dir * self.half * 0.6,
-            other.at - dir * other.half * 0.6,
-        )
+    /// How far its walls are from its middle at a height over the deck; none where it has none.
+    fn radius(&self, height: f32) -> Option<f32> {
+        let foot = if self.half > NEAR_HALF {
+            FAR_FOOT
+        } else {
+            NEAR_FOOT
+        };
+        let share = (height - foot) / (self.height - foot);
+        (0.0..1.0)
+            .contains(&share)
+            .then(|| self.half * (1.0 - 0.17 * (share * 4.0).floor()))
     }
 }
 
@@ -240,7 +330,7 @@ fn near_crown() -> Vec<Tower> {
         13,
         0.55,
         (400.0, 900.0),
-        (24.0, 50.0),
+        (24.0, NEAR_HALF),
         (280.0, 950.0),
     )
 }
@@ -266,40 +356,45 @@ fn middle() -> Grid {
         tower(
             &mut grid,
             &p,
-            t.at.extend(-900.0),
+            Vec3::new(t.at.x, FAR_FOOT, t.at.y),
             t.half,
-            t.height + 900.0,
+            t.height - FAR_FOOT,
             100 + i as u32,
         );
     }
     // Skyways round the crown, and from each of the nearer towers out to the closest of these.
-    for pair in towers.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        if a.at.distance(b.at) < 1700.0 {
-            let (from, to) = a.facing(&b);
-            skyway(
-                &mut grid,
-                &p,
-                from,
-                to,
-                a.height.min(b.height) * 0.45,
-                16.0,
-                24.0,
-            );
-        }
-    }
-    for near in near_crown() {
-        let Some(far) = towers
-            .iter()
-            .min_by(|a, b| a.at.distance(near.at).total_cmp(&b.at.distance(near.at)))
-        else {
-            continue;
+    for link in links(&towers, 1700.0, 0.45).iter().chain(&spokes()) {
+        let wide = if link.from.distance(HUB) > 1200.0 {
+            16.0
+        } else {
+            8.0
         };
-        let (from, to) = near.facing(far);
-        skyway(&mut grid, &p, from, to, near.height * 0.4, 8.0, 16.0);
+        skyway(
+            &mut grid,
+            &p,
+            link.from,
+            link.to,
+            link.height,
+            wide,
+            1.5 * wide.max(12.0),
+        );
     }
     causeway(&mut grid, &p);
     grid
+}
+
+/// The ways from the near crown out to the far one, each tower to the closest there.
+fn spokes() -> Vec<Link> {
+    let (near, far) = (near_crown(), far_crown());
+    near.iter()
+        .filter_map(|from| {
+            let to = far
+                .iter()
+                .min_by(|a, b| a.at.distance(from.at).total_cmp(&b.at.distance(from.at)))?;
+            link(from, to, from.height * 0.4)
+        })
+        .filter(|link| clear(link, near.iter().chain(&far)))
+        .collect()
 }
 
 /// The causeway from the apron's prow to the Nave, straight ahead of the spaceport's mouth: a
@@ -822,5 +917,43 @@ mod tests {
                 && t.at.y > NAVE.y + NAVE_FRONT;
             assert!(!on_causeway, "a tower on the causeway at {}", t.at);
         }
+    }
+
+    /// No way that leads nowhere: each end is in something built.
+    #[test]
+    fn every_skyway_joins_two_buildings() {
+        let near_grid = near();
+        let middle_grid = middle();
+        let (near_towers, far_towers) = (near_crown(), far_crown());
+        let built = |p: Vec2, y: f32| {
+            let p = Vec3::new(p.x, y + 1.0, p.y);
+            near_towers.iter().chain(&far_towers).any(|t| {
+                t.radius(y)
+                    .is_some_and(|r| (p.x - t.at.x).abs().max((p.z - t.at.y).abs()) < r)
+            }) && (near_grid.at_point(p) != crate::voxel::AIR
+                || middle_grid.at_point(p) != crate::voxel::AIR)
+        };
+        let round = links(&near_towers, 700.0, 0.55);
+        let wide = links(&far_towers, 1700.0, 0.45);
+        let out = spokes();
+        for link in round.iter().chain(&wide).chain(&out) {
+            assert!(built(link.from, link.height), "{} in the void", link.from);
+            assert!(built(link.to, link.height), "{} in the void", link.to);
+        }
+        let (x0, x1, z0, z1) = APRON;
+        let bridges = hull_links(&near_towers);
+        for link in &bridges {
+            let p = link.from;
+            assert!(p.x > x0 && p.x < x1 && p.y > z0 && p.y < z1);
+            assert!(built(link.to, link.height), "{} in the void", link.to);
+        }
+        println!(
+            "{} round, {} wide, {} out, {} from the hull",
+            round.len(),
+            wide.len(),
+            out.len(),
+            bridges.len()
+        );
+        assert!(round.len() + wide.len() > 8 && !out.is_empty() && !bridges.is_empty());
     }
 }

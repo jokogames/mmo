@@ -68,8 +68,7 @@ The project will be renamed (probably "Big Rip").
   - Build mode: every character carries a small building module on their back, in a holder; in
     build mode the module flies out and the player *is* the module, flying round to place and
     take off voxels, made as easy as possible. Named "le Compas" for now (the user may rename it).
-  - Planets, to come: regular polyhedra (StarMade's are dodecahedra, 12 faces), each face pulling
-    toward itself. The cube-sphere planets of v0.3.0 will be replaced.
+  - Planets: at their real size, in voxels (2026-12-15, which replaces the polyhedra once planned).
 - 2026-12-14: The baroque look is dropped: everything is classic science fiction (white panels,
   gunmetal, chrome, cyan and magenta neon, screens, holograms). The paints keep their order
   (`station/futurist.rs`; voxel edits and the starter ship name them by index).
@@ -106,6 +105,21 @@ The project will be renamed (probably "Big Rip").
   prominent as the journal's.
 - 2026-12-15: The interface must look good, not like a test: no lines of raw text over the view,
   but icons, gauges, panels and drawn keys. Distances are seen changing during ultra-boost.
+- 2026-12-15: Everything is voxels but the players: the portals, the planets, the moons, the stars
+  and the rocks too. Planets have their real size and weigh next to nothing in memory and storage
+  while nobody is near: the nearer one comes, the finer they are generated, down to chunks of
+  blocks on the ground.
+- 2026-12-15: The autopilot works on foot too. A right click on a place in the navigation is all a
+  player does: they run to their ship, leave, travel, land, step out, and the autopilot is off once
+  they stand on the ground, free to walk. It can be stopped at any time, but (for now) leaving the
+  hangar and crossing an atmosphere.
+- 2026-12-15: The navigation keeps bookmarks and lists them; the first is Proxima b, the real
+  exoplanet. The player named "Testing" (`mmo_protocol::TESTING`) is put back deep in the station
+  each time they connect, for trying the whole trip.
+- 2026-12-15: The first sounds and an ambient music. All are written in Rust (`sound/synth.rs`), no
+  recorded file.
+- 2026-12-15: Movements in space must be very smooth: nothing starts, turns or stops at once.
+- 2026-12-15: Every bridge of the station joins two buildings (a test checks both ends).
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status
@@ -225,5 +239,24 @@ the prompt of E, `travel.rs` the list of places, open on foot too. `trail.rs` dr
 to the player's ship, from `Deck::guide`. The mouse turns the view after a click in the game, and
 is let go of while Alt is held or a panel is open (`player::Mouse`). `nav::warp_fraction` spreads
 the way over the whole ultra-boost. Capture scenario `places`.
+
+Then (protocol 13, 2026-12-15): worlds of blocks one lands on. `mmo_protocol::terrain` gives the
+ground of any planet or moon from its seed, on a cube-sphere split down to blocks of half a metre,
+the same for the server and the game; nothing of it is stored. `terrain.rs` (client) draws it in
+chunks of 32 by 32 columns, each level twice as fine as the one above, only what is near and above
+the horizon; `blocks.rs` makes the meshes of the other things in blocks. A ship lands (`Land`) and
+climbs back (`Climb`) as warps do, on rails everyone works out from the universe clock
+(`nav::warp_pose`); the server refuses `Stop` in the air (`nav::may_stop`). Landed, it is in
+`Frame::Ground`, flat and fixed to the world, where players walk (`nav::Site`, `player::Footing`).
+The trip on foot is `travel::walk_to_ship`. Capture scenario `trip`: the whole of it, with
+`--name Testing`, a picture at each step.
+
+Then (2026-12-15): `sound/mod.rs` listens to what the game shows and plays; nothing else calls for a
+sound. Loops (engines, wind, the station, three layers of music of different lengths) follow the
+moment; M turns the music off, then everything, then back on (kept by `memory.rs`). A capture is
+silent: it prints the sounds instead. To hear them in files: `SOUNDS=<folder> cargo test -p
+mmo-client write_sounds -- --ignored`. The helm eases thrust and turns (`ship::Helm::gather`), the
+view follows a little behind. Anything placed from both the camera and a planet must take both at
+the same instant (planets go at 30 km/s and more): see `space::ride_rails`.
 
 Next: what NPCs and strolling bots do; more systems; the project's name (probably "Big Rip").

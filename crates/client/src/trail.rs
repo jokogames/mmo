@@ -7,12 +7,14 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use mmo_protocol::deck::Guide;
+use mmo_protocol::nav::Frame;
 use mmo_protocol::rules;
 
 use crate::journal::Journal;
 use crate::player::Player;
 use crate::ship::{Helm, Ship};
 use crate::station::{Deck, Station};
+use crate::travel::Autopilot;
 use crate::{InGame, Screen, Session};
 
 pub struct TrailPlugin;
@@ -28,6 +30,7 @@ impl Plugin for TrailPlugin {
                 Update,
                 (find_way, draw_lane)
                     .chain()
+                    .before(crate::travel::walk_to_ship)
                     .run_if(in_state(Screen::Playing)),
             );
     }
@@ -39,7 +42,9 @@ pub struct Trail {
     /// Where it leads, and the ways there from everywhere.
     to: Option<([f32; 2], Guide)>,
     /// The way ahead of the player, smoothed: points, each with how far is still to walk.
-    way: Vec<(Vec2, f32)>,
+    pub way: Vec<(Vec2, f32)>,
+    /// The same by the cells' middles, the next few: nothing stands in between.
+    pub steps: Vec<Vec2>,
     /// How far there is to walk, metres.
     pub left: Option<f32>,
 }
@@ -117,21 +122,23 @@ fn find_way(
     session: Res<Session>,
     journal: Option<Res<Journal>>,
     helm: Option<Res<Helm>>,
+    autopilot: Res<Autopilot>,
     mut trail: ResMut<Trail>,
     players: Query<&Transform, With<Player>>,
     ships: Query<(&Ship, &Transform), Without<Player>>,
 ) {
     let on_foot = helm.is_none_or(|h| h.ship.is_none());
-    let followed = journal.is_some_and(|j| j.followed.is_some());
+    let followed = journal.is_some_and(|j| j.followed.is_some()) || autopilot.on_foot();
     let ship = ships
         .iter()
-        .find(|(ship, _)| ship.waits_for(&session.name))
+        .find(|(ship, _)| ship.waits_for(&session.name) && ship.frame == Frame::Station)
         .map(|(_, at)| beside(at.translation))
         .filter(|p| deck.on_deck(p[0], p[1], 0.35));
     let (Some(goal), Ok(player), true, true) = (ship, players.single(), on_foot, followed) else {
         if trail.left.is_some() || !trail.way.is_empty() {
             trail.left = None;
             trail.way.clear();
+            trail.steps.clear();
         }
         return;
     };
@@ -146,7 +153,9 @@ fn find_way(
         return;
     };
     let from = [player.translation.x, player.translation.z];
-    let mut way = smooth(&deck.ahead(guide, from, AHEAD));
+    let cells = deck.ahead(guide, from, AHEAD);
+    let steps = cells.iter().take(3).map(|c| Vec2::from(c.0)).collect();
+    let mut way = smooth(&cells);
     // To the very spot, not only its cell.
     if let Some(last) = way.last_mut().filter(|l| l.1 < 0.1) {
         last.0 = Vec2::from(goal);
@@ -161,6 +170,7 @@ fn find_way(
     });
     trail.left = left;
     trail.way = way;
+    trail.steps = steps;
 }
 
 /// The cells' middles as a curve: a point every half metre, each the mean of those about it. (It

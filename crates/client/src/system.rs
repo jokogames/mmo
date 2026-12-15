@@ -10,16 +10,17 @@
 use std::collections::HashMap;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::math::{DQuat, DVec3};
-use bevy::mesh::{Indices, PrimitiveTopology, TorusMeshBuilder};
+use bevy::math::DVec3;
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use mmo_protocol::nav::{self, Anchor, BELTS, Belt, MOONS};
+use mmo_protocol::nav::{self, Anchor, BELTS, Belt, Body, MOONS};
 use mmo_protocol::terrain::Terrain;
 use mmo_protocol::{Planet, PlanetKind};
 
 use crate::atmosphere::Atmospheres;
+use crate::blocks::{self, Blocks};
 use crate::space::{Cosmos, Gravity, Rails, Step, WorldPos, WorldVel, dvec};
-use crate::terrain::Ground;
+use crate::terrain::{Ground, spin_of};
 use crate::{InGame, Screen, Session};
 
 pub struct SystemPlugin;
@@ -32,7 +33,7 @@ impl Plugin for SystemPlugin {
                 Update,
                 (
                     switch_system.before(Step::Rails),
-                    turn_planets.in_set(Step::Late),
+                    turn_bodies.in_set(Step::Late),
                     spin_portals,
                 )
                     .run_if(in_state(Screen::Playing)),
@@ -74,8 +75,12 @@ struct FarStar(Vec3);
 #[derive(Component)]
 struct Starlight;
 
+/// A star system's body that turns on itself.
+#[derive(Component)]
+struct Turning(Body);
+
 /// The system drawn now, the entity of each beacon frame in it, and those of the points of open
-/// space where ships are (see `ship::place_in_frames`).
+/// space and of grounds where ships and people are (see `ship::place_in_frames`).
 #[derive(Resource, Default)]
 pub struct Frames {
     pub drawn: Option<usize>,
@@ -92,12 +97,19 @@ fn rgb(c: [f32; 3]) -> Color {
 const FAR_STARS: f32 = 1.0e14;
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
 fn switch_system(
     mut commands: Commands,
     cosmos: Res<Cosmos>,
     frames: Res<Frames>,
     things: Query<Entity, With<SystemThing>>,
-    ships: Query<Entity, (With<crate::ship::Ship>, With<ChildOf>)>,
+    ships: Query<
+        Entity,
+        (
+            Or<(With<crate::ship::Ship>, With<crate::player::Footing>)>,
+            With<ChildOf>,
+        ),
+    >,
     session: Res<Session>,
     time: Res<Time>,
     meshes: ResMut<Assets<Mesh>>,
@@ -107,7 +119,7 @@ fn switch_system(
     if frames.drawn.is_none_or(|d| d == cosmos.shown) {
         return;
     }
-    // The ships at its beacons are not taken down with them (they are hung again elsewhere).
+    // The ships (and people) at its beacons are not taken down with them (they are hung again elsewhere).
     for ship in &ships {
         commands.entity(ship).remove::<ChildOf>();
     }
@@ -158,7 +170,7 @@ pub fn spawn_system(
             },
             WorldPos(DVec3::ZERO),
             WorldVel(DVec3::ZERO),
-            Mesh3d(meshes.add(Sphere::new(star_radius).mesh().ico(5).expect("fine"))),
+            Mesh3d(meshes.add(blocks::ball(star_radius, 34, 0.35).mesh())),
             MeshMaterial3d(materials.add(StandardMaterial {
                 base_color: star_color,
                 emissive: star_color.to_linear() * 30.0,
@@ -167,9 +179,12 @@ pub fn spawn_system(
             })),
             Transform::default(),
             Visibility::default(),
+            // (It is what gives the light: it would shade everything.)
+            bevy::light::NotShadowCaster,
         ))
         .with_children(|star| {
             star.spawn((
+                bevy::light::NotShadowCaster,
                 Mesh3d(meshes.add(Sphere::new(star_radius * 1.6).mesh().ico(4).expect("fine"))),
                 MeshMaterial3d(materials.add(StandardMaterial {
                     base_color: star_color.with_alpha(0.08),
@@ -205,7 +220,6 @@ pub fn spawn_system(
     ));
 
     for (index, planet) in system.planets.iter().enumerate() {
-        let color = rgb(planet.color);
         let radius = planet.radius as f32;
         let state = system.planet_state(index, now);
         let mut body = commands.spawn((
@@ -222,10 +236,13 @@ pub fn spawn_system(
             Transform::default(),
             Visibility::default(),
         ));
-        match Terrain::of(planet) {
-            // Its ground, streamed in chunks (see terrain.rs), coloured vertex by vertex.
-            Some(terrain) => {
-                let ground = materials.add(StandardMaterial {
+        // Its ground, streamed in chunks of blocks (see terrain.rs), coloured block by block.
+        body.insert((
+            Turning(Body::Planet(index)),
+            Ground::new(
+                Body::Planet(index),
+                Terrain::of(planet),
+                materials.add(StandardMaterial {
                     base_color: Color::WHITE,
                     perceptual_roughness: 0.9,
                     // Lava glows a little on the night side.
@@ -234,24 +251,10 @@ pub fn spawn_system(
                     } else {
                         LinearRgba::BLACK
                     },
-                    // The skirts under the chunks' edges face either way.
-                    cull_mode: None,
                     ..default()
-                });
-                body.insert(Ground::new(terrain, ground));
-            }
-            // A gas giant is all clouds: a smooth sphere.
-            None => {
-                body.insert((
-                    Mesh3d(meshes.add(Sphere::new(radius).mesh().uv(384, 192))),
-                    MeshMaterial3d(materials.add(StandardMaterial {
-                        base_color: color,
-                        perceptual_roughness: 0.85,
-                        ..default()
-                    })),
-                ));
-            }
-        }
+                }),
+            ),
+        ));
         let air = atmospheres.add(planet, &mut meshes);
         body.with_children(|body| {
             for shell in air {
@@ -280,22 +283,27 @@ pub fn spawn_system(
         }
     }
 
-    // The moons, simple spheres.
+    // The moons: grounds of their own.
     if shown == nav::SOL {
-        let sphere = meshes.add(Sphere::new(1.0).mesh().ico(5).expect("fine"));
+        let ground = materials.add(StandardMaterial {
+            base_color: Color::WHITE,
+            perceptual_roughness: 0.95,
+            ..default()
+        });
         for (index, moon) in MOONS.iter().enumerate() {
             commands.spawn((
                 InGame,
                 SystemThing,
                 Rails::Moon(index),
                 WorldPos(dvec(cosmos.nav.moon_position(index, now))),
-                Mesh3d(sphere.clone()),
-                MeshMaterial3d(materials.add(StandardMaterial {
-                    base_color: rgb(moon.color),
-                    perceptual_roughness: 0.95,
-                    ..default()
-                })),
-                Transform::from_scale(Vec3::splat(moon.radius as f32)),
+                Turning(Body::Moon(index)),
+                Ground::new(
+                    Body::Moon(index),
+                    Terrain::of_moon(index, moon),
+                    ground.clone(),
+                ),
+                Transform::default(),
+                Visibility::default(),
             ));
         }
         // The belts: clouds of points around the Sun (the Trojans around Jupiter's L4 and L5).
@@ -318,7 +326,7 @@ pub fn spawn_system(
     }
 
     // The beacons' frames; among a belt's beacon, its rocks; at a portal's, its ring.
-    let rock = meshes.add(Sphere::new(1.0).mesh().ico(2).expect("fine"));
+    let rock = meshes.add(blocks::ball(1.0, 7, 0.5).mesh());
     let rock_material = materials.add(StandardMaterial {
         base_color: Color::srgb(0.32, 0.29, 0.27),
         perceptual_roughness: 0.95,
@@ -364,7 +372,7 @@ pub fn spawn_system(
     }
 
     // The stars of the neighbouring systems.
-    let sphere = meshes.add(Sphere::new(1.0).mesh().ico(3).expect("fine"));
+    let sphere = meshes.add(blocks::ball(1.0, 5, 0.0).mesh());
     for (_, at, radius, color) in nav::neighbours(shown) {
         let at = DVec3::from_array(at);
         // As big as it truly looks, but no smaller than a bright point.
@@ -387,8 +395,8 @@ pub fn spawn_system(
     commands.insert_resource(frames);
 }
 
-/// A portal: a dark ring tens of kilometres wide, its neon edges, struts that show it turning,
-/// and the shimmer across its middle.
+/// A portal: a dark ring tens of kilometres wide, made of blocks, its neon edges, struts that show
+/// it turning, and the shimmer across its middle.
 fn spawn_portal(
     frame: &mut ChildSpawnerCommands,
     meshes: &mut Assets<Mesh>,
@@ -396,20 +404,10 @@ fn spawn_portal(
 ) {
     let r = nav::PORTAL_RADIUS;
     let tube = nav::PORTAL_TUBE;
-    let torus = |major: f32, minor: f32| {
-        TorusMeshBuilder {
-            torus: Torus {
-                minor_radius: minor,
-                major_radius: major,
-            },
-            minor_resolution: 24,
-            major_resolution: 192,
-            ..default()
-        }
-        .build()
-    };
+    // Blocks of a fifth of the tube: some 280 m.
+    let size = tube / 5.0;
     let hull = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.16, 0.18, 0.22),
+        base_color: Color::WHITE,
         metallic: 0.8,
         perceptual_roughness: 0.35,
         ..default()
@@ -422,44 +420,12 @@ fn spawn_portal(
     };
     let cyan = materials.add(neon([0.3, 1.0, 1.0], 6.0));
     let magenta = materials.add(neon([1.0, 0.3, 0.9], 5.0));
-    // The torus mesh lies in its xz plane: stood up to face along z.
-    let stand = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let parts = portal_blocks(r, tube, size);
     frame
         .spawn((PortalRing, Transform::default(), Visibility::default()))
         .with_children(|ring| {
-            ring.spawn((
-                Mesh3d(meshes.add(torus(r, tube))),
-                MeshMaterial3d(hull.clone()),
-                Transform::from_rotation(stand),
-            ));
-            for (offset, material) in [(tube * 0.95, &cyan), (-tube * 0.95, &magenta)] {
-                ring.spawn((
-                    Mesh3d(meshes.add(torus(r - tube * 0.55, tube * 0.12))),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_translation(Vec3::Z * offset * 0.5).with_rotation(stand),
-                ));
-            }
-            // Struts round it, lit at their tips.
-            let strut = meshes.add(Cuboid::new(tube * 1.4, tube * 5.0, tube * 2.4));
-            let tip = meshes.add(Cuboid::new(tube * 0.6, tube * 0.6, tube * 2.6));
-            for k in 0..16 {
-                let a = k as f32 / 16.0 * std::f32::consts::TAU;
-                let dir = Vec3::new(a.cos(), a.sin(), 0.0);
-                let turn = Quat::from_rotation_z(a - std::f32::consts::FRAC_PI_2);
-                ring.spawn((
-                    Mesh3d(strut.clone()),
-                    MeshMaterial3d(hull.clone()),
-                    Transform::from_translation(dir * r).with_rotation(turn),
-                ));
-                ring.spawn((
-                    Mesh3d(tip.clone()),
-                    MeshMaterial3d(if k % 2 == 0 {
-                        cyan.clone()
-                    } else {
-                        magenta.clone()
-                    }),
-                    Transform::from_translation(dir * (r + tube * 2.6)).with_rotation(turn),
-                ));
+            for (part, material) in parts.iter().zip([hull, cyan, magenta]) {
+                ring.spawn((Mesh3d(meshes.add(part.mesh())), MeshMaterial3d(material)));
             }
         });
     // The shimmer across its middle: faint, added light.
@@ -478,6 +444,46 @@ fn spawn_portal(
     ));
 }
 
+/// A portal's blocks: its hull with the struts round it, its cyan light, its magenta one.
+fn portal_blocks(r: f32, tube: f32, size: f32) -> [Blocks; 3] {
+    let mut parts = [Blocks::new(size), Blocks::new(size), Blocks::new(size)];
+    let reach = ((r + tube * 3.2) / size).ceil() as i32;
+    let deep = (tube * 1.4 / size).ceil() as i32;
+    for y in -reach..=reach {
+        for x in -reach..=reach {
+            let flat = Vec2::new(x as f32 + 0.5, y as f32 + 0.5) * size;
+            let off = flat.length() - r;
+            if off < -tube * 1.2 || off > tube * 3.2 {
+                continue;
+            }
+            // How far from the middle of the nearest of the sixteen struts, along the ring.
+            let turn = flat.y.atan2(flat.x) / std::f32::consts::TAU * 16.0;
+            let aside = (turn - turn.round()).abs() / 16.0 * std::f32::consts::TAU * r;
+            let strut = (turn.round() as i32).rem_euclid(16);
+            for z in -deep..deep {
+                let at = IVec3::new(x, y, z);
+                let depth = (z as f32 + 0.5) * size;
+                let in_tube = off * off + depth * depth < tube * tube;
+                let in_strut =
+                    aside < tube * 0.7 && off.abs() < tube * 2.4 && depth.abs() < tube * 1.2;
+                let lit_tip =
+                    aside < tube * 0.35 && (2.4..3.0).contains(&(off / tube)) && depth.abs() < tube;
+                // The inner edge of the ring, lit: cyan on one side, magenta on the other.
+                let edge = in_tube && off < -tube * 0.66 && !in_strut;
+                if lit_tip {
+                    parts[1 + strut as usize % 2].add(at, [1.0; 3]);
+                } else if edge {
+                    parts[if z >= 0 { 1 } else { 2 }].add(at, [1.0; 3]);
+                } else if in_tube || in_strut {
+                    let k = 0.75 + (crate::voxel::hash(at, 3) % 100) as f32 * 0.005;
+                    parts[0].add(at, [0.022 * k, 0.028 * k, 0.04 * k]);
+                }
+            }
+        }
+    }
+    parts
+}
+
 /// The portals' rings turn on themselves.
 fn spin_portals(time: Res<Time>, mut rings: Query<&mut Transform, With<PortalRing>>) {
     for mut ring in &mut rings {
@@ -489,11 +495,10 @@ fn spin_portals(time: Res<Time>, mut rings: Query<&mut Transform, With<PortalRin
 fn ring_mesh(radius: f32, ring: &nav::Ring, seed: usize) -> Mesh {
     let steps = 256;
     let bands = 48;
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut colors = Vec::new();
-    let mut indices = Vec::new();
-    for b in 0..=bands {
+    let mut positions: Vec<[f32; 3]> = Vec::new();
+    let mut colors: Vec<[f32; 4]> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    for b in 0..bands {
         let t = b as f32 / bands as f32;
         let r = radius * (ring.inner + (ring.outer - ring.inner) * t);
         // Bands of their own; Saturn's Cassini division a gap.
@@ -503,23 +508,26 @@ fn ring_mesh(radius: f32, ring: &nav::Ring, seed: usize) -> Mesh {
         } else {
             1.0
         };
-        let edge = (t * 12.0).min((1.0 - t) * 12.0).min(1.0);
+        let edge = ((t + 0.5 / bands as f32) * 12.0)
+            .min((1.0 - t) * 12.0)
+            .min(1.0);
         let alpha = ring.alpha * wave * gap * edge;
-        for s in 0..=steps {
-            let a = s as f32 / steps as f32 * std::f32::consts::TAU;
-            positions.push([r * a.cos(), 0.0, r * a.sin()]);
-            normals.push([0.0, 1.0, 0.0]);
-            colors.push([ring.color[0], ring.color[1], ring.color[2], alpha]);
-        }
-    }
-    let row = steps + 1;
-    for b in 0..bands {
+        let next = radius * (ring.inner + (ring.outer - ring.inner) * (t + 1.0 / bands as f32));
+        // Tile by tile, each a shade of its own.
         for s in 0..steps {
-            let i = (b * row + s) as u32;
-            let j = i + row as u32;
-            indices.extend_from_slice(&[i, j, i + 1, i + 1, j, j + 1]);
+            let tile = IVec3::new(b, s, seed as i32);
+            let k = 0.86 + (crate::voxel::hash(tile, 9) % 100) as f32 * 0.0028;
+            let first = positions.len() as u32;
+            for (r, s) in [(r, s), (next, s), (next, s + 1), (r, s + 1)] {
+                let a = s as f32 / steps as f32 * std::f32::consts::TAU;
+                positions.push([r * a.cos(), 0.0, r * a.sin()]);
+                let c = ring.color.map(|c| c * k);
+                colors.push([c[0], c[1], c[2], alpha]);
+            }
+            indices.extend([0, 3, 1, 1, 3, 2].map(|k: u32| first + k));
         }
     }
+    let normals = vec![[0.0f32, 1.0, 0.0]; positions.len()];
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -598,23 +606,17 @@ pub fn belt_rocks(belt: Belt) -> Vec<(Vec3, f32)> {
     rocks
 }
 
-/// Planets turn on themselves, each in its own day.
-fn turn_planets(
+/// Planets and moons turn on themselves, each in its own day.
+fn turn_bodies(
     time: Res<Time>,
     session: Res<Session>,
-    mut planets: Query<(&PlanetBody, &mut Transform)>,
+    cosmos: Res<Cosmos>,
+    mut bodies: Query<(&Turning, &mut Transform)>,
 ) {
     let now = session.universe_time(&time);
-    for (planet, mut transform) in &mut planets {
-        transform.rotation = planet_spin(&planet.0, now).as_quat();
+    for (turning, mut transform) in &mut bodies {
+        transform.rotation = spin_of(&cosmos, turning.0, now).as_quat();
     }
-}
-
-/// How far a planet has turned on itself at universe time `now`: in 64 bits, as its ground is
-/// placed by it to the centimetre.
-pub fn planet_spin(planet: &Planet, now: f64) -> DQuat {
-    let turns = (now / planet.day).fract();
-    DQuat::from_rotation_y(turns * std::f64::consts::TAU)
 }
 
 /// The star is a point, but a directional light aimed from it at what the camera looks at lights
@@ -654,6 +656,19 @@ mod tests {
             let rocks = belt_rocks(belt);
             assert_eq!(rocks.len(), 240);
             assert!(rocks.iter().all(|(p, r)| p.length() - r > 2_000.0));
+        }
+    }
+
+    #[test]
+    fn a_portal_is_made_of_blocks_and_open_in_its_middle() {
+        let (r, tube) = (nav::PORTAL_RADIUS, nav::PORTAL_TUBE);
+        let parts = portal_blocks(r, tube, tube / 5.0);
+        for part in &parts {
+            assert!((500..120_000).contains(&part.len()), "{}", part.len());
+            assert!(
+                part.middles()
+                    .all(|p| p.truncate().length() > r - tube * 1.2)
+            );
         }
     }
 }

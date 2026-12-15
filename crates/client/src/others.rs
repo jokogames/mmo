@@ -11,9 +11,11 @@
 use std::collections::HashMap;
 
 use bevy::prelude::*;
+use mmo_protocol::nav::Frame;
 use mmo_protocol::{Place, ServerMessage};
 
 use crate::avatar::{Gait, Stride, spawn_avatar};
+use crate::player::Footing;
 use crate::sky::MainCamera;
 use crate::station::{ARRIVAL, ARRIVAL_HEADING, Deck, Station};
 use crate::{InGame, Screen};
@@ -87,7 +89,7 @@ fn hear(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     stations: Query<Entity, With<Station>>,
-    mut others: Query<(Entity, &mut Other, &mut Transform)>,
+    mut others: Query<(Entity, &mut Other, &mut Transform, &mut Footing)>,
     tags: Query<(Entity, &NameTag)>,
 ) {
     let Ok(station) = stations.single() else {
@@ -96,7 +98,7 @@ fn hear(
     if news.0.is_empty() {
         return;
     }
-    let mut known: HashMap<u64, Entity> = others.iter().map(|(e, o, _)| (o.presence, e)).collect();
+    let mut known: HashMap<u64, Entity> = others.iter().map(|(e, o, ..)| (o.presence, e)).collect();
     for message in news.0.drain(..) {
         match message {
             ServerMessage::Joined {
@@ -111,6 +113,7 @@ fn hear(
                 let place = place.unwrap_or(Place {
                     position: ARRIVAL.to_array(),
                     heading: ARRIVAL_HEADING,
+                    frame: Frame::Station,
                 });
                 let at = Vec3::from_array(place.position);
                 let body = commands
@@ -123,6 +126,7 @@ fn hear(
                             heading: place.heading,
                             speed: 0.0,
                         },
+                        Footing::new(place.frame),
                         Transform::from_translation(at),
                         Visibility::default(),
                     ))
@@ -170,11 +174,15 @@ fn hear(
             }
             ServerMessage::Walked { presence, place } => {
                 if let Some(&entity) = known.get(&presence)
-                    && let Ok((_, mut other, mut transform)) = others.get_mut(entity)
+                    && let Ok((_, mut other, mut transform, mut footing)) = others.get_mut(entity)
                 {
                     other.target = Vec3::from_array(place.position);
                     other.heading = place.heading;
-                    if transform.translation.distance(other.target) > TELEPORT {
+                    let elsewhere = footing.frame != place.frame;
+                    if elsewhere {
+                        *footing = Footing::new(place.frame);
+                    }
+                    if elsewhere || transform.translation.distance(other.target) > TELEPORT {
                         transform.translation = other.target;
                     }
                 }
@@ -200,7 +208,13 @@ fn hear(
 fn glide(
     time: Res<Time>,
     ships: Query<&crate::ship::Ship>,
-    mut others: Query<(&mut Other, &mut Transform, &mut Visibility, &Children)>,
+    mut others: Query<(
+        &mut Other,
+        &mut Transform,
+        &mut Visibility,
+        &Footing,
+        &Children,
+    )>,
     mut models: Query<(&mut Transform, &mut Gait), (With<OtherModel>, Without<Other>)>,
 ) {
     let dt = time.delta_secs().min(0.1);
@@ -208,11 +222,11 @@ fn glide(
         return;
     }
     let share = 1.0 - (-FOLLOW * dt).exp();
-    for (mut other, mut transform, mut seen, children) in &mut others {
+    for (mut other, mut transform, mut seen, footing, children) in &mut others {
         let seated = ships
             .iter()
             .any(|s| s.pilot.as_deref() == Some(other.name.as_str()));
-        seen.set_if_neq(if seated {
+        seen.set_if_neq(if seated || !footing.there {
             Visibility::Hidden
         } else {
             Visibility::Inherited

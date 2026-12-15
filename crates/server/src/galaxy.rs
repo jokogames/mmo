@@ -8,12 +8,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use mmo_protocol::deck;
-use mmo_protocol::nav::{self, Anchor, Frame, Nav, Warp};
+use mmo_protocol::nav::{self, Anchor, Frame, Nav, Warp, Way};
 use mmo_protocol::procgen::galaxy_info;
 use mmo_protocol::rules::{self, distance};
 use mmo_protocol::sol::sol;
 use mmo_protocol::{
-    GalaxyInfo, MAX_SHIP_REACH, Place, ServerMessage, Ship, ShipPlace, VoxelEdit, Welcome,
+    GalaxyInfo, MAX_SHIP_REACH, Place, ServerMessage, Ship, ShipPlace, TESTING, VoxelEdit, Welcome,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,9 @@ const FORMAT: u32 = 4;
 /// The longest quest id kept, and the most quests one player can have done.
 const MAX_QUEST_ID: usize = 64;
 const MAX_QUESTS: usize = 256;
+
+/// The place everyone has in their bookmarks at first: the planet found around Proxima Centauri.
+const FIRST_BOOKMARK: &str = "Proxima b";
 
 /// How far from the station's origin a voxel may be changed (in its voxels: 2 km), how many
 /// paints there are at most, and how many changed voxels are kept.
@@ -54,8 +57,10 @@ struct ShipRecord {
 struct Presence {
     name: String,
     place: Option<Place>,
-    /// Where the next move is measured from, and when (seconds of the universe clock).
+    /// Where the next move is measured from, and when (seconds of the universe clock); the frame
+    /// it is in: the station's, or that of the ground their ship landed on.
     from: [f32; 3],
+    frame: Frame,
     since: f64,
     /// Extra room for the next move: just stepped off a ship.
     leeway: f32,
@@ -120,6 +125,9 @@ pub struct PlayerRecord {
     /// return.
     #[serde(default)]
     pub helm: Option<u64>,
+    /// The places they keep, by their beacons; none until they first come.
+    #[serde(default)]
+    pub bookmarks: Option<Vec<u16>>,
 }
 
 /// What is written to disk. The solar system is not: it is the same for everyone.
@@ -306,19 +314,43 @@ impl Galaxy {
                 starter: None,
                 bot,
                 helm: None,
+                bookmarks: None,
             };
             self.players.insert(name.to_string(), record);
             self.dirty = true;
         }
         let starter = self.starter_of(name);
-        let helm = self.resume(name);
-        let out = starter.and_then(|id| self.unstow(id, helm == Some(id)));
-        if let Some(record) = self.players.get_mut(name) {
-            // Never inside a wall.
-            record.place = record
-                .place
-                .filter(|p| deck::deck().on_deck(p.position[0], p.position[2], 0.2));
+        if name == TESTING && !self.present.values().any(|p| p.name == name) {
+            // Deep in the station again, their ship on a pad.
+            if let Some(record) = self.players.get_mut(name) {
+                record.place = Some(deep_in_the_station());
+                record.helm = None;
+            }
+            if let Some(id) = starter {
+                self.homes.remove(&id);
+            }
         }
+        let helm = self.resume(name);
+        // On the ground of a world, they are beside their ship, or nowhere.
+        let ship = starter
+            .and_then(|id| self.ships.get(&id))
+            .map(|s| s.place.frame);
+        if let Some(record) = self.players.get_mut(name) {
+            record.place = record.place.filter(|p| match p.frame {
+                // Never inside a wall.
+                Frame::Station => deck::deck().on_deck(p.position[0], p.position[2], 0.2),
+                frame => ship == Some(frame),
+            });
+            let first = || self.nav.beacons.iter().position(|b| b.en == FIRST_BOOKMARK);
+            if record.bookmarks.is_none() {
+                record.bookmarks = Some(first().map(|id| id as u16).into_iter().collect());
+                self.dirty = true;
+            }
+        }
+        let landed = self.players[name]
+            .place
+            .is_some_and(|p| p.frame != Frame::Station);
+        let out = starter.and_then(|id| self.unstow(id, landed || helm == Some(id)));
         let record = &self.players[name];
         let welcome = Welcome {
             player_id: record.player_id,
@@ -336,6 +368,7 @@ impl Galaxy {
                 .filter_map(|&id| self.ship(id))
                 .collect(),
             ore: record.ore,
+            bookmarks: record.bookmarks.clone().unwrap_or_default(),
         };
         (welcome, out)
     }
@@ -453,6 +486,7 @@ impl Galaxy {
                 name: name.to_string(),
                 place,
                 from: place.map_or(rules::ARRIVAL, |p| p.position),
+                frame: place.map_or(Frame::Station, |p| p.frame),
                 since: self.time(),
                 leeway: 0.0,
                 bot,
@@ -619,7 +653,7 @@ impl Galaxy {
             let free = self.pilots.get(&id).is_none_or(|p| p == name);
             let reachable = self.ships.get(&id).is_some_and(|s| {
                 let near = self.present.get(&presence).is_some_and(|p| {
-                    (s.place.frame == Frame::Station
+                    (s.place.frame == p.frame
                         && distance(p.from, s.place.position) <= rules::BOARD_REACH)
                         || self.pilots.get(&id).is_some_and(|p| p == name)
                 });
@@ -645,9 +679,10 @@ impl Galaxy {
         for id in held {
             self.pilots.remove(&id);
             self.flights.remove(&id);
-            let at = self.ships.get(&id).map(|s| s.place.position);
+            let at = self.ships.get(&id).map(|s| s.place);
             if let (Some(here), Some(at)) = (self.present.get_mut(&presence), at) {
-                here.from = at;
+                here.from = at.position;
+                here.frame = at.frame;
                 here.since = now;
                 here.leeway = MAX_SHIP_REACH as f32 * 0.25 + 4.0;
             }
@@ -672,16 +707,22 @@ impl Galaxy {
         changed
     }
 
-    /// Whether a player may leave the controls they hold: only in the station's frame (out in
+    /// Whether a player may leave the controls they hold: only by the station or landed (out in
     /// space there is nowhere to step off to).
     pub fn may_leave_controls(&self, name: &str) -> bool {
         self.pilots
             .iter()
             .filter(|(_, p)| *p == name)
             .all(|(id, _)| {
-                self.ships
+                let flying = self
+                    .flights
                     .get(id)
-                    .is_none_or(|s| s.place.frame == Frame::Station)
+                    .is_some_and(|f| self.time() < f.arrives);
+                self.ships.get(id).is_none_or(|s| match s.place.frame {
+                    Frame::Station => true,
+                    Frame::Ground { .. } => !flying,
+                    _ => false,
+                })
             })
     }
 
@@ -711,7 +752,9 @@ impl Galaxy {
         let Some(flight) = self.flights.get_mut(&id) else {
             return false;
         };
-        if place.frame != frame || now < flight.arrives {
+        // Landed, a ship leaves the ground only by climbing.
+        let landed = matches!(frame, Frame::Ground { .. });
+        if place.frame != frame || landed || now < flight.arrives {
             return false;
         }
         let d = distance(flight.from, place.position);
@@ -769,13 +812,16 @@ impl Galaxy {
             to,
             start: now,
             duration: nav::warp_duration(d),
+            way: Way::Boost,
         };
-        let arrival = ShipPlace {
-            position: nav::arrival(&beacon, id),
-            rotation: nav::arrival_rotation(&beacon),
-            frame: beacon.frame(to),
-        };
-        let end = now + warp.duration;
+        self.send_off(id, warp)
+    }
+
+    /// A ship on its way: it is put at its arrival at once, but its moves are taken only once it
+    /// is there.
+    fn send_off(&mut self, id: u64, warp: Warp) -> Option<Warp> {
+        let arrival = self.nav.arrival_place(&warp, id)?;
+        let end = warp.start + warp.duration;
         let flight = self.flights.get_mut(&id)?;
         flight.from = arrival.position;
         flight.since = end;
@@ -787,6 +833,73 @@ impl Galaxy {
         Some(warp)
     }
 
+    /// Down to the ground of a world, asked by a ship's pilot: from its beacon, not already on the
+    /// way somewhere. The landing, for everyone.
+    pub fn land(&mut self, name: &str, id: u64, body: u16) -> Option<Warp> {
+        if self.pilots.get(&id).is_none_or(|p| p != name) {
+            return None;
+        }
+        let now = self.time();
+        let place = self.ships.get(&id)?.place;
+        if now < self.flights.get(&id)?.arrives || place.frame != Frame::Beacon(body) {
+            return None;
+        }
+        let over = self.nav.world(place.frame, place.position, now);
+        let site = self.nav.landing_site(body, over, now)?;
+        self.send_off(
+            id,
+            Warp {
+                from: place.frame,
+                from_position: place.position,
+                to: body,
+                start: now,
+                duration: nav::LANDING_SECONDS,
+                way: Way::Land { site },
+            },
+        )
+    }
+
+    /// Up from the ground of a world to its beacon, asked by a ship's pilot.
+    pub fn climb(&mut self, name: &str, id: u64) -> Option<Warp> {
+        if self.pilots.get(&id).is_none_or(|p| p != name) {
+            return None;
+        }
+        let now = self.time();
+        let place = self.ships.get(&id)?.place;
+        let Frame::Ground { body, .. } = place.frame else {
+            return None;
+        };
+        if now < self.flights.get(&id)?.arrives {
+            return None;
+        }
+        self.send_off(
+            id,
+            Warp {
+                from: place.frame,
+                from_position: place.position,
+                to: body,
+                start: now,
+                duration: nav::CLIMB_SECONDS,
+                way: Way::Climb { site: place.frame },
+            },
+        )
+    }
+
+    /// A place kept in a player's bookmarks, or no longer.
+    pub fn bookmark(&mut self, name: &str, beacon: u16, kept: bool) {
+        if self.nav.beacon(beacon).is_none() {
+            return;
+        }
+        if let Some(record) = self.players.get_mut(name) {
+            let all = record.bookmarks.get_or_insert_default();
+            all.retain(|b| *b != beacon);
+            if kept {
+                all.push(beacon);
+            }
+            self.dirty = true;
+        }
+    }
+
     /// Out of ultra-boost on the way, asked by a ship's pilot: where it is left.
     pub fn stop(&mut self, name: &str, id: u64) -> Option<ShipPlace> {
         if self.pilots.get(&id).is_none_or(|p| p != name) {
@@ -794,10 +907,13 @@ impl Galaxy {
         }
         let now = self.time();
         let flight = self.flights.get_mut(&id)?;
-        if now >= flight.arrives {
+        let warp = flight.warp?;
+        // Nothing stops in the air of a world.
+        if now >= flight.arrives || !self.nav.may_stop(&warp, now) {
             return None;
         }
-        let place = self.nav.stop_place(&flight.warp.take()?, now);
+        flight.warp = None;
+        let place = self.nav.stop_place(&warp, now);
         flight.from = place.position;
         flight.since = now;
         flight.arrives = now;
@@ -903,7 +1019,7 @@ impl Galaxy {
             rules::MAX_WALK_SPEED,
             rules::WALK_SLACK + here.leeway,
         );
-        if !sane || fast || here.name != name {
+        if !sane || fast || here.name != name || here.frame != place.frame {
             return false;
         }
         let Some(record) = self.players.get_mut(name) else {
@@ -969,6 +1085,27 @@ impl Galaxy {
     }
 }
 
+/// Where the player kept for tests starts: in the room whose way to the hangar is the longest.
+fn deep_in_the_station() -> Place {
+    static DEEP: std::sync::OnceLock<Place> = std::sync::OnceLock::new();
+    *DEEP.get_or_init(|| {
+        let deck = deck::deck();
+        let mut rng = mmo_protocol::procgen::Rng::new(42);
+        let out = [rules::ENTRANCE[0], rules::ENTRANCE[2]];
+        let far = (0..deck::rooms().len())
+            .filter(|room| *room != deck::HANGAR)
+            .filter_map(|room| deck.somewhere(room, &mut rng))
+            .map(|at| (deck.path(at, out).len(), at))
+            .max_by_key(|(steps, _)| *steps)
+            .map_or(out, |(_, at)| at);
+        Place {
+            position: [far[0], 0.0, far[1]],
+            heading: 0.0,
+            frame: Frame::Station,
+        }
+    })
+}
+
 /// Bots were once called `Bot-<star>`: they keep their records and their ships under the star's
 /// name alone, unless a player has it. Whether any was renamed.
 fn rename_bots(saved: &mut Saved) -> bool {
@@ -1012,6 +1149,7 @@ mod tests {
         let place = Place {
             position: [5.0, 0.0, -78.0],
             heading: 1.5,
+            frame: Frame::Station,
         };
         assert!(galaxy.moved(pa, "Alpha", place));
         // Farther than one runs in no time.
@@ -1021,6 +1159,7 @@ mod tests {
             Place {
                 position: [5.0, 0.0, -10.0],
                 heading: 0.0,
+                frame: Frame::Station,
             },
         ));
         assert!(!galaxy.moved(
@@ -1029,6 +1168,7 @@ mod tests {
             Place {
                 position: [f32::NAN, 0.0, 0.0],
                 heading: 0.0,
+                frame: Frame::Station,
             },
         ));
         galaxy.quest_done("Alpha", "reach-ship");
@@ -1054,6 +1194,7 @@ mod tests {
         let place = Place {
             position: [5.5, 0.0, -78.0],
             heading: 0.5,
+            frame: Frame::Station,
         };
         assert!(galaxy.moved(a, "Alpha", place));
         galaxy.arrive("Beta", false);
@@ -1253,6 +1394,7 @@ mod tests {
             Place {
                 position: [10.0, 1.0, -150.0],
                 heading: 0.0,
+                frame: Frame::Station,
             }
         ));
         assert_eq!(
@@ -1481,6 +1623,7 @@ mod tests {
         let place = Place {
             position: [5.0, 0.0, -80.0],
             heading: 0.0,
+            frame: Frame::Station,
         };
         assert!(galaxy.moved(alpha, "Alpha", place));
         galaxy.quest_done("Alpha", "reach-ship");
@@ -1548,6 +1691,68 @@ mod tests {
             }
         }
         assert!(refused > 5, "{refused}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_ship_lands_is_left_and_climbs_again() {
+        let dir = temp("landing-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 9).unwrap();
+        let (welcome, _) = galaxy.arrive(TESTING, false);
+        let b = galaxy
+            .nav
+            .beacons
+            .iter()
+            .position(|b| b.en == FIRST_BOOKMARK)
+            .unwrap() as u16;
+        assert_eq!(welcome.bookmarks, vec![b]);
+        // Deep in the station: far from the hangar.
+        let deep = welcome.place.unwrap().position;
+        assert!(distance(deep, rules::ENTRANCE) > 60.0);
+        let (me, _) = galaxy.come_aboard(TESTING, false);
+        let id = galaxy.players[TESTING].starter.unwrap();
+        let pad = galaxy.ships[&id].place.position;
+        galaxy.present.get_mut(&me).unwrap().from = rules::boarding_spot(pad);
+        assert_eq!(galaxy.pilot(me, TESTING, Some(id)).len(), 1);
+        assert!(galaxy.climb(TESTING, id).is_none() && galaxy.land(TESTING, id, b).is_none());
+        // As if it had come by the portal.
+        galaxy.ships.get_mut(&id).unwrap().place = ShipPlace {
+            position: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            frame: Frame::Beacon(b),
+        };
+        let warp = galaxy.land(TESTING, id, b).unwrap();
+        let Way::Land { site } = warp.way else {
+            panic!("{warp:?}");
+        };
+        assert!(!galaxy.may_leave_controls(TESTING));
+        galaxy.epoch -= warp.duration - 5.0;
+        // In the air: nothing stops it.
+        assert!(galaxy.stop(TESTING, id).is_none());
+        galaxy.epoch -= 6.0;
+        assert!(galaxy.may_leave_controls(TESTING));
+        assert_eq!(galaxy.pilot(me, TESTING, None), vec![(id, None)]);
+        let walked = |x: f32, frame| Place {
+            position: [x, 0.5, 0.0],
+            heading: 0.0,
+            frame,
+        };
+        assert!(!galaxy.moved(me, TESTING, walked(6.0, Frame::Station)));
+        assert!(galaxy.moved(me, TESTING, walked(6.0, site)));
+        assert_eq!(galaxy.pilot(me, TESTING, Some(id)).len(), 1);
+        let up = galaxy.climb(TESTING, id).unwrap();
+        assert_eq!((up.to, up.way), (b, Way::Climb { site }));
+        galaxy.epoch -= up.duration + 1.0;
+        assert_eq!(galaxy.ships[&id].place.frame, Frame::Beacon(b));
+        galaxy.bookmark(TESTING, 4, true);
+        galaxy.bookmark(TESTING, b, false);
+        // Gone and back: deep in the station again, the ship on a pad, the bookmarks kept.
+        galaxy.let_go(me, TESTING);
+        galaxy.leave(me);
+        let (again, _) = galaxy.arrive(TESTING, false);
+        assert_eq!(again.place.unwrap().position, deep);
+        assert_eq!(again.bookmarks, vec![4]);
+        assert_eq!(galaxy.ships[&id].place.frame, Frame::Station);
         std::fs::remove_dir_all(dir).ok();
     }
 }

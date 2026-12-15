@@ -424,6 +424,23 @@ async fn aboard(
                         .ok();
                 }
             }
+            Ok(ClientMessage::Land { ship, body }) => {
+                if let Some(warp) = galaxy.lock().await.land(name, ship, body) {
+                    println!("{address}: {name}: ship {ship} lands at beacon {body}");
+                    news.send((EVERYONE, ServerMessage::ShipWarped { ship, warp }))
+                        .ok();
+                }
+            }
+            Ok(ClientMessage::Climb { ship }) => {
+                if let Some(warp) = galaxy.lock().await.climb(name, ship) {
+                    println!("{address}: {name}: ship {ship} climbs back to space");
+                    news.send((EVERYONE, ServerMessage::ShipWarped { ship, warp }))
+                        .ok();
+                }
+            }
+            Ok(ClientMessage::Bookmark { beacon, kept }) => {
+                galaxy.lock().await.bookmark(name, beacon, kept);
+            }
             Ok(ClientMessage::Hello { .. }) => {}
             Err(error) => println!("{address}: unreadable message: {error}"),
         }
@@ -484,6 +501,7 @@ mod tests {
         let place = Place {
             position: [5.0, 0.0, -78.0],
             heading: 1.0,
+            frame: mmo_protocol::nav::Frame::Station,
         };
         alpha
             .send(Message::text(encode(&ClientMessage::Moved { place })))
@@ -520,6 +538,7 @@ mod tests {
         let moved = Place {
             position: [6.0, 0.0, -79.0],
             heading: 2.0,
+            frame: mmo_protocol::nav::Frame::Station,
         };
         beta.send(Message::text(encode(&ClientMessage::Moved {
             place: moved,

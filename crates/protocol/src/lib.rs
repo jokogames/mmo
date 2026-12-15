@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -52,32 +52,70 @@ pub enum ClientMessage {
     },
     /// Where the player stands aboard the station, ten times a second while they move (it is how
     /// the others see them walk).
-    Moved { place: Place },
+    Moved {
+        place: Place,
+    },
     /// A quest of the journal done, by its id.
-    QuestDone { quest: String },
+    QuestDone {
+        quest: String,
+    },
     /// A voxel of the station or of a ship changed, in build mode.
-    Edit { edit: VoxelEdit },
+    Edit {
+        edit: VoxelEdit,
+    },
     /// A new ship started in build mode: its piloting post (its core), placed there.
-    NewShip { place: ShipPlace },
+    NewShip {
+        place: ShipPlace,
+    },
     /// Taking the controls of a ship (`Some`), or leaving them (`None`). The server answers
     /// everyone with [`ServerMessage::Piloted`]: only then is the player at the controls.
-    Pilot { ship: Option<u64> },
+    Pilot {
+        ship: Option<u64>,
+    },
     /// Where the ship the player pilots is now, several times a second while it moves.
-    ShipMoved { ship: u64, place: ShipPlace },
+    ShipMoved {
+        ship: u64,
+        place: ShipPlace,
+    },
     /// The laser of the ship the player pilots is on the asteroid: told every
     /// [`rules::MINING_TICK`] while it is. The server fills the hold if the ship is in range.
-    Mine { ship: u64 },
+    Mine {
+        ship: u64,
+    },
     /// The hold of the ship the player pilots emptied into their account: only in the hangar.
-    Unload { ship: u64 },
+    Unload {
+        ship: u64,
+    },
     /// Ultra-boost: the ship the player pilots warps to a beacon of its system. Only out of the
     /// spaceport, at speed; everyone is told with [`ServerMessage::ShipWarped`].
-    Warp { ship: u64, to: u16 },
+    Warp {
+        ship: u64,
+        to: u16,
+    },
     /// Through the portal the ship the player pilots is in: out of its twin
     /// ([`ServerMessage::ShipPlaced`]).
-    Jump { ship: u64 },
+    Jump {
+        ship: u64,
+    },
     /// Out of ultra-boost at once, wherever the ship the player pilots is on its way
-    /// ([`ServerMessage::ShipPlaced`]).
-    Stop { ship: u64 },
+    /// ([`ServerMessage::ShipPlaced`]); not in the air of a world.
+    Stop {
+        ship: u64,
+    },
+    /// Down to the ground of the planet or moon whose beacon the ship the player pilots is at, or
+    /// up from it: flown as a warp is ([`ServerMessage::ShipWarped`]).
+    Land {
+        ship: u64,
+        body: u16,
+    },
+    Climb {
+        ship: u64,
+    },
+    /// A place (a beacon) kept in the player's bookmarks, or no longer.
+    Bookmark {
+        beacon: u16,
+        kept: bool,
+    },
 }
 
 /// A voxel of Everlasting Encounter changed: where (in voxels of its insides' grid, a quarter of a
@@ -151,12 +189,14 @@ pub struct Ship {
     pub hold: u32,
 }
 
-/// Where a player stands aboard Everlasting Encounter: metres in the station's own frame (its deck at y = 0, its
-/// up along +y), and which way they face (radians about the station's up).
+/// Where a player stands: metres in the station's own frame (its deck at y = 0, its up along +y) or
+/// in that of the ground they landed on, and which way they face (radians about its up).
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     pub position: [f32; 3],
     pub heading: f32,
+    #[serde(default)]
+    pub frame: nav::Frame,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -232,7 +272,14 @@ pub struct Welcome {
     /// The ore the player has brought back, all told.
     #[serde(default)]
     pub ore: u64,
+    /// The places they keep in their bookmarks, by their beacons.
+    #[serde(default)]
+    pub bookmarks: Vec<u16>,
 }
+
+/// The name of the player kept for tests: each time they come, they start again deep in the
+/// station, their ship on its pad.
+pub const TESTING: &str = "Testing";
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct GalaxyInfo {

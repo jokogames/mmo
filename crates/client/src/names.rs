@@ -79,8 +79,7 @@ fn hidden(body: &Named, all: &[Named]) -> bool {
     all.iter().any(|other| {
         let near = other.from_view.length();
         near < d * 0.999
-            && near > other.radius
-            && other.from_view.angle_between(body.from_view) < (other.radius / near).asin()
+            && other.from_view.angle_between(body.from_view) < (other.radius / near).min(1.0).asin()
     })
 }
 
@@ -170,7 +169,12 @@ fn name_bodies(
         let target = autopilot.engaged().then_some(autopilot.target).flatten();
         let universe = session.universe_time(&time);
         let all = bodies(&cosmos, universe, view, target);
-        let mut order: Vec<&Named> = all.iter().filter(|b| !hidden(b, &all)).collect();
+        let mut order: Vec<&Named> = all
+            .iter()
+            .filter(|b| !hidden(b, &all))
+            // Down on a world, or near it, its name is in the panels; it still hides the others.
+            .filter(|b| b.radius == 0.0 || b.from_view.length() > b.radius * 1.15)
+            .collect();
         order.sort_by(|a, b| {
             let nearer = a.from_view.length().total_cmp(&b.from_view.length());
             a.rank.cmp(&b.rank).then(nearer)
