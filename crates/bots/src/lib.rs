@@ -10,13 +10,19 @@
 //! from wherever its last stroll took it, and comes back there a little later. So bots are always
 //! coming and going, in the hangar and all over the deck.
 //!
+//! Now and then, instead of mining, one goes exploring, and some build on Proxima b: see
+//! [`explore`].
+//!
 //! They are not the game's characters (NPCs, to come): those will be the world's own people.
+
+pub mod explore;
 
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use futures_util::{SinkExt, StreamExt};
 use mmo_protocol::deck::{self, deck};
+use mmo_protocol::nav::Nav;
 use mmo_protocol::procgen::Rng;
 use mmo_protocol::rules::{self, distance};
 use mmo_protocol::{
@@ -76,6 +82,15 @@ pub fn name(index: usize) -> String {
         n => format!("{star}-{}", n + 1),
     }
 }
+
+/// Whether a name is one the bots take.
+fn is_bot_name(name: &str) -> bool {
+    let star = name.split('-').next().unwrap_or(name);
+    NAMES.contains(&star)
+}
+
+/// The share of their trips on which they explore.
+const EXPLORERS: f32 = 0.3;
 
 /// How often a bot thinks, and how often it says where its ship is.
 const TICK: Duration = Duration::from_millis(100);
@@ -167,6 +182,7 @@ enum AfterStroll {
 #[derive(Clone, Copy, PartialEq)]
 enum AtEnd {
     Mine,
+    Explore(explore::Aim),
     Land,
 }
 
@@ -210,6 +226,14 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
     let Some(pad) = ship.home else {
         bail!("its ship has no pad");
     };
+    let nav = Nav::new();
+    let (joined, universe) = (tokio::time::Instant::now(), welcome.universe_time);
+    // The bases there are: its own, and all the bots'.
+    let bases = || welcome.ships.iter().filter(|s| s.base);
+    let bases = (
+        bases().filter(|s| s.owner == name).count(),
+        bases().filter(|s| is_bot_name(&s.owner)).count(),
+    );
     let mut ship_place = ship.place;
     let mut feet = welcome.place.map_or(rules::ARRIVAL, |p| p.position);
     let trips = 1 + (rng.next_u64() % 4) as u32;
@@ -249,11 +273,8 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                         if let Doing::Boarding { .. } = doing {
                             if pilot.as_deref() == Some(name) {
                                 trace(name, "at the controls, taking off");
-                                let mut path = rules::launch_path(pad);
-                                path.extend(rules::route_out(pad[0]));
-                                path.push(mining_spot(rng));
                                 speed = 0.0;
-                                doing = Doing::Flying { path, then: AtEnd::Mine };
+                                doing = set_out(pad, &nav, bases, rng);
                             } else {
                                 bail!("its ship's controls were refused");
                             }
@@ -368,6 +389,25 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                                 trace(name, "mining");
                                 Doing::Mining { since: clock }
                             }
+                            AtEnd::Explore(aim) => {
+                                trace(name, format!("exploring: {aim:?}"));
+                                let mut trip = explore::Trip {
+                                    write: &mut write,
+                                    read: &mut read,
+                                    name,
+                                    ship: ship_id,
+                                    place: ship_place,
+                                    nav: &nav,
+                                    universe,
+                                    since: joined,
+                                };
+                                trip.go(aim, rng).await?;
+                                trace(name, "back from its expedition");
+                                ship_place = trip.place;
+                                boost = rules::Boost::default();
+                                last = tokio::time::Instant::now();
+                                way_home(pad)
+                            }
                             AtEnd::Land => {
                                 said.push(ClientMessage::ShipMoved {
                                     ship: ship_id,
@@ -396,14 +436,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                 // Full, or something is wrong (out of range): home.
                 if hold >= rules::HOLD || clock - *since > 120.0 {
                     trace(name, format!("hold {hold}, home"));
-                    let mut path: Vec<[f32; 3]> =
-                        rules::route_out(pad[0]).into_iter().rev().collect();
-                    path.extend(rules::launch_path(pad).into_iter().rev());
-                    path.push(pad);
-                    doing = Doing::Flying {
-                        path,
-                        then: AtEnd::Land,
-                    };
+                    doing = way_home(pad);
                 }
             }
             Doing::Parked { until } => {
@@ -428,13 +461,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                             },
                         };
                     } else {
-                        let mut path = rules::launch_path(pad);
-                        path.extend(rules::route_out(pad[0]));
-                        path.push(mining_spot(rng));
-                        doing = Doing::Flying {
-                            path,
-                            then: AtEnd::Mine,
-                        };
+                        doing = set_out(pad, &nav, bases, rng);
                     }
                 }
             }
@@ -451,6 +478,49 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
             }
         }
         send_all(&mut write, said).await?;
+    }
+}
+
+/// Out of the hangar from a pad: to mine most of the time, now and then to explore.
+fn set_out(pad: [f32; 3], nav: &Nav, bases: (usize, usize), rng: &mut Rng) -> Doing {
+    let mut path = rules::launch_path(pad);
+    path.extend(rules::route_out(pad[0]));
+    let exploring = std::env::var_os("MMO_EXPLORE").is_some() || rng.unit() < EXPLORERS;
+    let aim = if exploring {
+        explore::aim(nav, rng, bases)
+    } else {
+        None
+    };
+    match aim {
+        Some(aim) => {
+            path.push([
+                6.0 + rng.range(-150.0, 150.0),
+                1_300.0,
+                -1_500.0 + rng.range(-80.0, 80.0),
+            ]);
+            Doing::Flying {
+                path,
+                then: AtEnd::Explore(aim),
+            }
+        }
+        None => {
+            path.push(mining_spot(rng));
+            Doing::Flying {
+                path,
+                then: AtEnd::Mine,
+            }
+        }
+    }
+}
+
+/// Back to its pad from off the station.
+fn way_home(pad: [f32; 3]) -> Doing {
+    let mut path: Vec<[f32; 3]> = rules::route_out(pad[0]).into_iter().rev().collect();
+    path.extend(rules::launch_path(pad).into_iter().rev());
+    path.push(pad);
+    Doing::Flying {
+        path,
+        then: AtEnd::Land,
     }
 }
 

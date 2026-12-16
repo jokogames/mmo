@@ -42,6 +42,10 @@ impl Plugin for SkyPlugin {
             .add_systems(Startup, (spawn_camera, spawn_stars))
             .add_systems(Update, drift_in_menu.run_if(in_state(Screen::Menu)))
             .add_systems(
+                Update,
+                sky_light.run_if(resource_changed::<crate::graphics::Graphics>),
+            )
+            .add_systems(
                 PostUpdate,
                 keep_sky_around_camera.before(TransformSystems::Propagate),
             );
@@ -156,6 +160,19 @@ fn spawn_stars(
         NoFrustumCulling,
         Transform::default(),
     ));
+}
+
+/// As bright as the player wants the sky.
+fn sky_light(
+    graphics: Res<crate::graphics::Graphics>,
+    mut materials: ResMut<Assets<MilkyWayMaterial>>,
+) {
+    let all: Vec<_> = materials.ids().collect();
+    for id in all {
+        if let Some(mut material) = materials.get_mut(id) {
+            material.brightness = Vec4::splat(graphics.sky());
+        }
+    }
 }
 
 fn keep_sky_around_camera(

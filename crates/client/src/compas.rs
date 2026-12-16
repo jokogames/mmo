@@ -3,7 +3,9 @@
 //! (through walls too, to make building easy), they aim at a voxel and take it off or set one
 //! against it. B again and the Compas is back in its holder.
 //!
-//! Stations and ships are only changed by players this way. Each change is sent to the server,
+//! On a world's ground too: what one sets there begins a base, which stays for everyone.
+//!
+//! Stations, ships and bases are only changed by players this way. Each change is sent to the server,
 //! kept there and passed on to everyone aboard ([`RemoteEdits`]). The Compas aims at whatever is
 //! nearest, the station or a ship, and changes that. N starts a new ship: its piloting post,
 //! where the place box is, turned the way the Compas looks ([`crate::ship`]).
@@ -12,13 +14,14 @@ use crate::lang::t;
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
-use mmo_protocol::{ClientMessage, VoxelEdit};
+use mmo_protocol::{ClientMessage, MAX_BASE_REACH, VoxelEdit};
 
 use crate::ship::{Ship, ShipGrid, place_of, within_reach};
+use mmo_protocol::nav::{Frame, Site};
 
 use crate::avatar::{COMPAS_DOCK, DockedCompas, HIP};
 use crate::net::Connection;
-use crate::player::{CameraRig, Player};
+use crate::player::{CameraRig, Footing, Player, Underfoot};
 use crate::station::{Insides, Station};
 use crate::voxel::{AIR, Voxel, VoxelBody};
 use crate::{InGame, Screen};
@@ -68,12 +71,16 @@ impl Plugin for CompasPlugin {
 #[derive(Resource)]
 pub struct Compas {
     pub active: bool,
-    /// Where it flies, in the station's frame.
+    /// Where it flies, in the frame the player stands in (the station's, or a world's ground).
     pub at: Vec3,
     /// The paint it sets.
     paint: Voxel,
     /// What is aimed at.
     target: Option<Aim>,
+    /// The ground aimed at, where nothing is built yet: a point of it.
+    ground: Option<Vec3>,
+    /// When a base was last begun: one at a time, until the server answers.
+    begun: f64,
     /// The changes made, to undo them: to which body, where, and what was there.
     undo: Vec<(Entity, Option<u64>, IVec3, Voxel)>,
 }
@@ -88,8 +95,8 @@ struct Aim {
     normal: IVec3,
 }
 
-/// The bodies the Compas changes: the station's insides and the ships, where they are (in the
-/// station's frame).
+/// The bodies the Compas changes: the station's insides, the ships and the bases, where they are (in
+/// their frames).
 type Bodies<'w, 's> = Query<
     'w,
     's,
@@ -126,6 +133,8 @@ fn start(mut commands: Commands) {
         at: Vec3::ZERO,
         paint: 1,
         target: None,
+        ground: None,
+        begun: f64::NEG_INFINITY,
         undo: Vec::new(),
     });
 }
@@ -148,8 +157,8 @@ fn toggle(
     let Ok((player, body, footing)) = players.single() else {
         return;
     };
-    // (Only aboard the station for now.)
-    if footing.frame != mmo_protocol::nav::Frame::Station {
+    // Aboard the station, or on the ground of a world.
+    if !matches!(footing.frame, Frame::Station | Frame::Ground { .. }) {
         return;
     }
     compas.active = !compas.active;
@@ -158,6 +167,7 @@ fn toggle(
             body.translation + Vec3::Y * HIP + Quat::from_rotation_y(player.heading) * COMPAS_DOCK;
     }
     compas.target = None;
+    compas.ground = None;
     for mut visibility in &mut docked {
         *visibility = if compas.active {
             Visibility::Hidden
@@ -173,6 +183,7 @@ fn fly(
     keys: Res<ButtonInput<KeyCode>>,
     rig: Res<CameraRig>,
     mut compas: ResMut<Compas>,
+    underfoot: Res<Underfoot>,
     players: Query<&Transform, With<Player>>,
 ) {
     if !compas.active {
@@ -211,18 +222,46 @@ fn fly(
             at = from + off.normalize() * LEASH;
         }
     }
+    // (Not into the ground of a world.)
+    if let Some(site) = &underfoot.0 {
+        at.y = at.y.max(site.height(at.x, at.z) + 0.3);
+    }
     compas.at = at;
 }
 
-/// What the Compas aims at: straight ahead of it, the nearest voxel of the station or a ship.
-fn aim(rig: Res<CameraRig>, mut compas: ResMut<Compas>, bodies: Bodies) {
+/// Where a look meets a world's ground, within reach.
+fn meet_ground(site: &Site, from: Vec3, look: Vec3, reach: f32) -> Option<f32> {
+    let step = 0.06;
+    (1..=(reach / step) as i32)
+        .map(|k| k as f32 * step)
+        .find(|d| {
+            let p = from + look * *d;
+            p.y <= site.height(p.x, p.z)
+        })
+}
+
+/// What the Compas aims at: straight ahead of it, the nearest voxel of the station, a ship or a base,
+/// or the ground of the world it is on.
+fn aim(
+    rig: Res<CameraRig>,
+    mut compas: ResMut<Compas>,
+    underfoot: Res<Underfoot>,
+    feet: Query<&Footing, With<Player>>,
+    bodies: Bodies,
+) {
     if !compas.active {
         return;
     }
     let look = look_of(&rig) * Vec3::NEG_Z;
     let from = compas.at;
-    compas.target = bodies
+    let here = feet.single().map_or(Frame::Station, |f| f.frame);
+    let met = bodies
         .iter()
+        // (The station's insides are no ship.)
+        .filter(|(_, _, _, ship)| match ship {
+            Some(ship) => ship.frame == here && ship.warp.is_none(),
+            None => here == Frame::Station,
+        })
         .filter_map(|(entity, body, at, ship)| {
             let inverse = at.compute_affine().inverse();
             let local = inverse.transform_point3(from);
@@ -238,8 +277,40 @@ fn aim(rig: Res<CameraRig>, mut compas: ResMut<Compas>, bodies: Bodies) {
             };
             Some((aim, distance))
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(aim, _)| aim);
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    let ground = underfoot
+        .0
+        .as_ref()
+        .and_then(|site| meet_ground(site, from, look, REACH))
+        .filter(|d| met.is_none_or(|(_, voxel)| *d < voxel));
+    compas.ground = ground.map(|d| from + look * d);
+    compas.target = met.filter(|_| ground.is_none()).map(|(aim, _)| aim);
+}
+
+/// The base a voxel set on the ground there would go to, and which of its voxels: the nearest with
+/// room there.
+fn base_for<'a>(
+    point: Vec3,
+    here: Frame,
+    bodies: impl Iterator<Item = (Entity, &'a VoxelBody, &'a Transform, &'a Ship)>,
+) -> Option<(Entity, u64, IVec3)> {
+    bodies
+        .filter(|(_, _, _, ship)| ship.base.is_some() && ship.frame == here)
+        .filter_map(|(entity, body, at, ship)| {
+            let local = at.compute_affine().inverse().transform_point3(point);
+            let cell = ((local - body.grid.origin) / body.grid.scale)
+                .floor()
+                .as_ivec3();
+            let far = cell.abs().max_element();
+            (far <= MAX_BASE_REACH).then_some((far, (entity, ship.id, cell)))
+        })
+        .min_by_key(|(far, _)| *far)
+        .map(|(_, found)| found)
+}
+
+/// Just over the ground aimed at: in the voxel that would stand on it.
+fn over(point: Vec3) -> Vec3 {
+    point + Vec3::Y * 0.1
 }
 
 /// Left click takes the voxel aimed at off, right click sets one against it, the middle button
@@ -255,6 +326,7 @@ fn act(
     ships: Option<Res<ShipGrid>>,
     mut compas: ResMut<Compas>,
     mut bodies: Bodies,
+    (time, underfoot, feet): (Res<Time>, Res<Underfoot>, Query<&Footing, With<Player>>),
     mut was_held: Local<bool>,
 ) {
     let held = windows
@@ -297,20 +369,31 @@ fn act(
             });
         }
     };
+    // The base the ground aimed at is of.
+    let standing = compas.ground.and_then(|point| {
+        let here = feet.single().map_or(Frame::Station, |f| f.frame);
+        let ships = bodies.iter().filter_map(|(e, b, t, s)| Some((e, b, t, s?)));
+        base_for(over(point), here, ships)
+    });
     let mut change = |compas: &mut Compas,
                       body: Entity,
                       ship: Option<u64>,
                       at: IVec3,
                       voxel: Voxel,
                       undoing: bool| {
-        let Ok((_, mut target, _, _)) = bodies.get_mut(body) else {
+        let Ok((_, mut target, _, of)) = bodies.get_mut(body) else {
             return;
         };
+        let base = of.is_some_and(|s| s.base.is_some());
         let before = target.grid.get(at);
         if before == voxel {
             return;
         }
-        if ship.is_some() {
+        if base {
+            if at.abs().max_element() > MAX_BASE_REACH {
+                return;
+            }
+        } else if ship.is_some() {
             // The core: only the last of a ship, and taken off by the server.
             if at == IVec3::ZERO {
                 if voxel == AIR && target.grid.voxels().nth(1).is_none() {
@@ -335,6 +418,25 @@ fn act(
         && let Some((body, ship, at, voxel)) = compas.undo.pop()
     {
         change(&mut compas, body, ship, at, voxel, true);
+    }
+    if let (Some(point), Some(site)) = (compas.ground, &underfoot.0)
+        && buttons.just_pressed(MouseButton::Right)
+    {
+        // On the ground: in the base that is there, or the first voxel of a new one.
+        let paint = compas.paint;
+        let now = time.elapsed_secs_f64();
+        if let Some((body, id, cell)) = standing {
+            change(&mut compas, body, Some(id), cell, paint, false);
+        } else if now - compas.begun > 2.0
+            && let Some(connection) = &connection
+        {
+            compas.begun = now;
+            connection.send(ClientMessage::Found {
+                frame: site.frame_under(point.x, point.z),
+                voxel: paint,
+            });
+        }
+        return;
     }
     let Some(aim) = compas.target else {
         return;
@@ -369,9 +471,12 @@ fn new_ship(
     rig: Res<CameraRig>,
     connection: Option<Res<Connection>>,
     compas: Res<Compas>,
+    feet: Query<&Footing, With<Player>>,
     bodies: Bodies,
 ) {
-    if !compas.active || !keys.just_pressed(KeyCode::KeyN) {
+    // (Ships are built at the station.)
+    let aboard = feet.single().is_ok_and(|f| f.frame == Frame::Station);
+    if !compas.active || !aboard || !keys.just_pressed(KeyCode::KeyN) {
         return;
     }
     let quarter = std::f32::consts::FRAC_PI_2;
@@ -403,13 +508,17 @@ pub fn apply_remote(
     };
     for edit in remote.0.drain(..) {
         let at = IVec3::from_array(edit.at);
-        if edit.voxel >= ships.core || (edit.ship.is_some() && at == IVec3::ZERO) {
+        if edit.voxel >= ships.core {
             continue;
         }
-        if let Some((_, mut body, _, _)) = bodies
+        if let Some((_, mut body, _, ship)) = bodies
             .iter_mut()
             .find(|(_, _, _, ship)| ship.map(|s| s.id) == edit.ship)
         {
+            // (Not a ship's core.)
+            if at == IVec3::ZERO && ship.is_some_and(|s| s.base.is_none()) {
+                continue;
+            }
             body.set(at, edit.voxel);
         }
     }
@@ -461,9 +570,13 @@ fn spawn_cursor(
 /// The voxel aimed at, lit up; where a new one would go, in its paint.
 #[allow(clippy::type_complexity)]
 fn show_cursor(
+    mut commands: Commands,
     compas: Res<Compas>,
+    ships: Option<Res<ShipGrid>>,
+    players: Query<(&Footing, &ChildOf), With<Player>>,
+    boxes: Query<(Entity, &ChildOf), Or<(With<AimBox>, With<PlaceBox>)>>,
     bodies: Query<
-        (&VoxelBody, &Transform),
+        (Entity, &VoxelBody, &Transform, Option<&Ship>),
         (
             Or<(With<Insides>, With<Ship>)>,
             Without<AimBox>,
@@ -486,12 +599,53 @@ fn show_cursor(
     else {
         return;
     };
+    // In the frame the player stands in.
+    if compas.active
+        && let Ok((_, frame)) = players.single()
+    {
+        for (entity, parent) in &boxes {
+            if parent.parent() != frame.parent() {
+                commands.entity(entity).insert(ChildOf(frame.parent()));
+            }
+        }
+    }
     let target = compas
         .target
         .filter(|_| compas.active)
         .and_then(|t| Some((t, bodies.get(t.body).ok()?)));
+    if let (None, Some(point), true, Ok((footing, _)), Some(ships)) = (
+        &target,
+        compas.ground,
+        compas.active,
+        players.single(),
+        &ships,
+    ) {
+        // On the ground: where the voxel would stand.
+        let found = base_for(
+            over(point),
+            footing.frame,
+            bodies.iter().filter_map(|(e, b, t, s)| Some((e, b, t, s?))),
+        );
+        let size = ships.voxel();
+        *place = match found.and_then(|(e, _, cell)| Some((bodies.get(e).ok()?, cell))) {
+            Some(((_, body, at, _), cell)) => Transform {
+                translation: at.transform_point(body.grid.center(cell)),
+                rotation: at.rotation,
+                scale: Vec3::splat(size * 0.95),
+            },
+            None => Transform::from_translation(point + Vec3::Y * size * 0.5)
+                .with_scale(Vec3::splat(size * 0.95)),
+        };
+        place_seen.set_if_neq(Visibility::Inherited);
+        aim_seen.set_if_neq(Visibility::Hidden);
+        let [r, g, b, _] = ships.color(compas.paint);
+        if let Some(mut m) = materials.get_mut(&material.0) {
+            m.base_color = Color::linear_rgba(r.min(1.0), g.min(1.0), b.min(1.0), 0.6);
+        }
+        return;
+    }
     match target {
-        Some((Aim { cell, normal, .. }, (body, at))) => {
+        Some((Aim { cell, normal, .. }, (_, body, at, _))) => {
             let grid = &body.grid;
             let boxed = |c: IVec3, size: f32| Transform {
                 translation: at.transform_point(grid.center(c)),

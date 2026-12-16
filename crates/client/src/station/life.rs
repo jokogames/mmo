@@ -17,9 +17,7 @@ use crate::player::Player;
 use crate::ship::Helm;
 use crate::sky::MainCamera;
 
-/// How far someone is drawn from the view, in metres.
-const SEEN: f32 = 110.0;
-/// Lights on at once: the nearest rooms' (WebGL2 holds no more, see [`crate::sky::WEB_CLUSTERS`]).
+/// Lights on at once at most: the nearest rooms' (WebGL2 holds no more, see [`crate::sky::WEB_CLUSTERS`]).
 pub const LIGHTS: usize = 56;
 /// A room's name is shown over its door nearer than this, in metres, and this high.
 const NAME_RANGE: f32 = 15.0;
@@ -30,6 +28,7 @@ const NAMES: usize = 6;
 /// Someone who lives aboard.
 #[derive(Component)]
 pub struct Person {
+    pub role: Role,
     heading: f32,
     /// So they do not all sway together.
     phase: f32,
@@ -222,6 +221,7 @@ pub fn spawn_people(
         let tall = 0.95 + (i * 5 % 11) as f32 * 0.01;
         aboard.spawn((
             Person {
+                role: npc.role,
                 heading: npc.heading,
                 phase: i as f32 * 1.7,
             },
@@ -245,6 +245,7 @@ fn view_aboard(station: &GlobalTransform, eye: &GlobalTransform) -> Vec3 {
 
 /// The station's people sway a little as they stand; those far off or behind walls are not drawn.
 pub fn people(
+    graphics: Res<crate::graphics::Graphics>,
     time: Res<Time>,
     sight: Res<Sight>,
     stations: Query<&GlobalTransform, With<Station>>,
@@ -255,9 +256,10 @@ pub fn people(
         return;
     };
     let eye = view_aboard(station, eye);
+    let far = graphics.people();
     let t = time.elapsed_secs();
     for (person, mut at, mut seen) in &mut people {
-        let near = at.translation.distance_squared(eye) < SEEN * SEEN
+        let near = at.translation.distance_squared(eye) < far * far
             && sight.at(at.translation.x, at.translation.z);
         seen.set_if_neq(if near {
             Visibility::Inherited
@@ -346,6 +348,7 @@ pub fn spawn_lights(aboard: &mut ChildSpawnerCommands) {
 pub fn near_lights(
     time: Res<Time>,
     sight: Res<Sight>,
+    graphics: Res<crate::graphics::Graphics>,
     mut wait: Local<f32>,
     stations: Query<&GlobalTransform, With<Station>>,
     eyes: Query<&GlobalTransform, With<MainCamera>>,
@@ -374,8 +377,11 @@ pub fn near_lights(
         })
         .collect();
     order.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let on: std::collections::HashSet<Entity> =
-        order.into_iter().take(LIGHTS).map(|(e, _)| e).collect();
+    let on: std::collections::HashSet<Entity> = order
+        .into_iter()
+        .take(graphics.lamps())
+        .map(|(e, _)| e)
+        .collect();
     for (entity, _, _, mut seen) in &mut lights {
         seen.set_if_neq(if on.contains(&entity) {
             Visibility::Inherited

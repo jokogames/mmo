@@ -24,23 +24,17 @@ use mmo_protocol::PlanetKind;
 use mmo_protocol::nav::{Body, Frame, Site, Way};
 use mmo_protocol::terrain::{CHUNK, Terrain, face_direction, noise};
 
+use crate::graphics::Graphics;
 use crate::ship::{Helmed, Ship};
 use crate::sky::MainCamera;
 use crate::space::{Cosmos, Focus, Origin, Step, WorldPos, dvec, v3};
 use crate::{InGame, Screen, Session};
 
-/// A chunk splits when the camera is nearer than this many times its width; it merges back
-/// beyond the second figure (the gap keeps it from flickering between the two).
-const SPLIT: f64 = 1.8;
-const MERGE: f64 = 2.1;
-/// The finest levels, whose chunks cast shadows: those of the others would fall too far to be seen.
-const SHADOWS: u8 = 4;
+/// A chunk splits when the camera is nearer than some times its width (`Graphics::ground_split`); it
+/// merges back this much beyond (the gap keeps it from flickering between the two).
+const MERGE: f64 = 0.3;
 /// Frames before a new chunk takes the place of a coarser one: its mesh is on the GPU by then.
 const SETTLE: u32 = 3;
-/// Chunks being built at once, at most.
-const IN_FLIGHT: usize = 24;
-/// Chunks handed to the GPU in a frame, at most: many at once would make it stutter.
-const NEW_A_FRAME: usize = 8;
 
 pub struct TerrainPlugin;
 
@@ -407,6 +401,7 @@ fn wanted(
     eyes: &[Eye],
     radius: f64,
     deepest: u8,
+    split: f64,
     before: &HashSet<Node>,
     tree: &mut HashSet<Node>,
 ) {
@@ -417,14 +412,14 @@ fn wanted(
     let middle = node.middle();
     let width = node.width(radius);
     let was_split = before.contains(&node.children()[0]);
-    let reach = if was_split { MERGE } else { SPLIT };
-    let split = eyes.iter().any(|eye| {
+    let reach = split + if was_split { MERGE } else { 0.0 };
+    let splits = eyes.iter().any(|eye| {
         eye.at.distance(middle * radius) < reach * width
             && eye.at.angle_between(middle) < eye.horizon + width / radius
     });
-    if split {
+    if splits {
         for child in node.children() {
-            wanted(child, eyes, radius, deepest, before, tree);
+            wanted(child, eyes, radius, deepest, split, before, tree);
         }
     }
 }
@@ -473,7 +468,7 @@ fn stream_ground(
     time: Res<Time>,
     session: Res<Session>,
     cosmos: Res<Cosmos>,
-    (origin, focus): (Res<Origin>, Res<Focus>),
+    (origin, focus, graphics): (Res<Origin>, Res<Focus>, Res<Graphics>),
     places: Query<&WorldPos, Without<Ground>>,
     mut meshes: ResMut<Assets<Mesh>>,
     camera: Query<&GlobalTransform, With<MainCamera>>,
@@ -496,6 +491,8 @@ fn stream_ground(
         Way::Land { site } => Some(site),
         _ => None,
     });
+    let split = graphics.ground_split();
+    let (most_building, most_new) = graphics.ground_speed();
     let pool = AsyncComputeTaskPool::get();
     let mut in_flight = planets
         .iter()
@@ -526,7 +523,15 @@ fn stream_ground(
         }
         let mut tree = HashSet::new();
         for root in Node::roots() {
-            wanted(root, &eyes, radius, ground.deepest, &ground.tree, &mut tree);
+            wanted(
+                root,
+                &eyes,
+                radius,
+                ground.deepest,
+                split,
+                &ground.tree,
+                &mut tree,
+            );
         }
 
         // Chunks no longer wanted are dropped (and their building with them).
@@ -548,7 +553,7 @@ fn stream_ground(
                     continue;
                 }
             };
-            if new == NEW_A_FRAME || !task.is_finished() {
+            if new == most_new || !task.is_finished() {
                 continue;
             }
             new += 1;
@@ -568,7 +573,7 @@ fn stream_ground(
                 Transform::from_rotation(spin.as_quat()),
                 Visibility::Hidden,
             ));
-            if node.level + SHADOWS <= ground.deepest {
+            if node.level + graphics.ground_shadows() <= ground.deepest {
                 entity.insert(bevy::light::NotShadowCaster);
             }
             *slot = Slot::Ready(entity.id(), 0);
@@ -592,7 +597,7 @@ fn stream_ground(
             })
         });
         for node in missing {
-            if in_flight >= IN_FLIGHT {
+            if in_flight >= most_building {
                 break;
             }
             // A chunk waits for its parent: a coarse cover first, then finer.
@@ -682,6 +687,7 @@ mod tests {
                 std::slice::from_ref(&eye),
                 terrain.radius,
                 terrain.deepest(),
+                Graphics::default().ground_split(),
                 &HashSet::new(),
                 &mut tree,
             );

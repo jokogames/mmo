@@ -23,7 +23,7 @@ use crate::memory;
 use crate::player::{Footing, Player};
 use crate::ship::{Helm, Helmed, Ship};
 use crate::space::Cosmos;
-use crate::travel::{Autopilot, NavPanel, Passage};
+use crate::travel::{Autopilot, NavPanel};
 use crate::ui::{ACCENT, Icon};
 use crate::{Screen, Session};
 
@@ -95,7 +95,6 @@ enum Sound {
     Touchdown,
     Leap,
     FallBack,
-    Portal,
     // Without a break, as loud as the moment asks.
     Engine,
     Fire,
@@ -111,7 +110,7 @@ enum Sound {
 use Sound::*;
 
 /// In the order they are made: what is heard first, first.
-const ALL: [Sound; 28] = [
+const ALL: [Sound; 27] = [
     Click,
     Chords,
     StepDeck(0),
@@ -132,7 +131,6 @@ const ALL: [Sound; 28] = [
     Leap,
     Rush,
     FallBack,
-    Portal,
     Wind,
     Touchdown,
     StepGround(0),
@@ -163,7 +161,6 @@ impl Sound {
             Touchdown => synth::touchdown(),
             Leap => synth::leap(),
             FallBack => synth::fall_back(),
-            Portal => synth::portal(),
             Engine => synth::engine(),
             Fire => synth::fire(),
             Rush => synth::rush(),
@@ -416,7 +413,6 @@ fn flight(
     session: Res<Session>,
     cosmos: Res<Cosmos>,
     helm: Res<Helm>,
-    passage: Res<Passage>,
     flown: Query<&Ship, With<Helmed>>,
     players: Query<&Footing, With<Player>>,
     mut sounds: ResMut<Sounds>,
@@ -468,7 +464,8 @@ fn flight(
             want(Fire, 0.04 * cruise + 0.3 * fast, 0.9 + 0.3 * fast);
         }
     }
-    let rushing = boosted || passage.in_tunnel(time.elapsed_secs_f64());
+    // (A portal's passage makes no sound: the user's wish.)
+    let rushing = boosted;
     want(Rush, if rushing { 0.5 } else { 0.0 }, 1.0);
     let wind = if on_world { 0.3 } else { 0.75 * air };
     want(Wind, wind, 1.0 + 0.5 * air);
@@ -489,7 +486,6 @@ struct Before {
     engaged: bool,
     flying: bool,
     warp: Option<Way>,
-    tunnel: bool,
     hold: u32,
     started: bool,
 }
@@ -501,12 +497,10 @@ fn events(
     journal: Option<Res<Journal>>,
     panel: Res<NavPanel>,
     autopilot: Res<Autopilot>,
-    passage: Res<Passage>,
     helm: Res<Helm>,
     flown: Query<&Ship, With<Helmed>>,
     mut before: Local<Before>,
 ) {
-    let now = player.time.elapsed_secs_f64();
     let ship = flown.single().ok();
     let is = Before {
         panels: [panel.open, journal.as_ref().is_some_and(|j| j.open)],
@@ -514,7 +508,6 @@ fn events(
         engaged: autopilot.engaged(),
         flying: helm.ship.is_some(),
         warp: ship.and_then(|s| s.warp).map(|w| w.way),
-        tunnel: passage.in_tunnel(now),
         hold: ship.map_or(0, |s| s.hold),
         started: true,
     };
@@ -553,11 +546,6 @@ fn events(
             (Some(Way::Land { .. }), None) => player.play(Touchdown, 0.8),
             _ => {}
         }
-    }
-    if is.tunnel && !was.tunnel {
-        player.play(Portal, 0.8);
-    } else if was.tunnel && !is.tunnel {
-        player.play(FallBack, 0.5);
     }
     // The hold unloaded.
     if was.hold > 0 && is.hold == 0 && is.flying && was.flying {

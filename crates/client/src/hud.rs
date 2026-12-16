@@ -9,10 +9,12 @@ use bevy::prelude::*;
 use mmo_protocol::nav::{Frame, Way};
 use mmo_protocol::rules;
 
+use crate::graphics::{Graphics, Param};
 use crate::journal::{FIRST_ORE, Journal, OWN_SHIP, Quest, REACH_SHIP};
 use crate::lang::{french, t};
 use crate::player::Footing;
 use crate::player::Player;
+use crate::settings::Settings;
 use crate::ship::{Helm, Helmed, Ship};
 use crate::sky::MainCamera;
 use crate::space::{Cosmos, distance_text};
@@ -143,6 +145,7 @@ fn spawn_plate(mut commands: Commands, session: Res<Session>, icons: Res<Icons>)
 fn frame_rate(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    mut graphics: ResMut<Graphics>,
     mut rates: Query<(&mut Visibility, &mut Text), With<FrameRate>>,
     mut window: Local<(f32, u32, f32)>,
 ) {
@@ -150,8 +153,10 @@ fn frame_rate(
         return;
     };
     if keys.just_pressed(KeyCode::F3) {
-        *seen = shown(*seen == Visibility::Hidden);
+        let on = graphics.get(Param::Rate);
+        graphics.set(Param::Rate, 1 - on);
     }
+    seen.set_if_neq(shown(graphics.get(Param::Rate) == 1));
     let (elapsed, frames, slowest) = &mut *window;
     let dt = time.delta_secs();
     *elapsed += dt;
@@ -484,6 +489,7 @@ enum Opens {
     Journal,
     Navigation,
     Help,
+    Settings,
 }
 
 /// How high the panels stand over the buttons.
@@ -514,9 +520,21 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
     });
     let mut help = commands.spawn((
         InGame,
-        at(Val::Px(16.0), Val::Auto, Val::Auto, Val::Px(16.0)),
+        Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: Val::Px(8.0),
+            ..at(Val::Px(16.0), Val::Auto, Val::Auto, Val::Px(16.0))
+        },
     ));
     help.with_children(|side| {
+        side.spawn(great_button(
+            &icons,
+            Opens::Settings,
+            Icon::Sliders,
+            t("Graphics", "Graphismes"),
+            "O",
+            40.0,
+        ));
         side.spawn(great_button(
             &icons,
             Opens::Help,
@@ -534,7 +552,7 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(16.0),
-            bottom: Val::Px(66.0),
+            bottom: Val::Px(114.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(7.0),
             ..panel(UiRect::all(Val::Px(15.0)))
@@ -588,6 +606,7 @@ fn open_panels(
     journal: Option<ResMut<Journal>>,
     mut places: ResMut<NavPanel>,
     mut help: ResMut<Help>,
+    mut settings: ResMut<Settings>,
     pressed: Query<(&Interaction, &Opens), Changed<Interaction>>,
     mut buttons: Query<(&Opens, &mut Lights, &mut BorderColor)>,
 ) {
@@ -614,11 +633,19 @@ fn open_panels(
         help.open = !help.open;
         help.until = None;
     }
+    // (Its key is its own: it is open over the menu too.)
+    if pressed
+        .iter()
+        .any(|(i, o)| *o == Opens::Settings && *i == Interaction::Pressed)
+    {
+        settings.open = !settings.open;
+    }
     for (opens, mut lights, mut border) in &mut buttons {
         let open = match opens {
             Opens::Journal => journal.open,
             Opens::Navigation => places.open,
             Opens::Help => help.open,
+            Opens::Settings => settings.open,
         };
         lights.set_if_neq(if open {
             Lights(BUTTON_LIT, BUTTON_LIT)
@@ -1096,12 +1123,20 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
                 t("Hold: free the mouse", "Maintenir : libérer la souris"),
             ),
             (
+                vec![t("Right click", "Clic droit")],
+                t(
+                    "Mouse free: head there, infos",
+                    "Souris libre : y aller, infos",
+                ),
+            ),
+            (
                 vec![t("Wheel", "Molette")],
                 t("Nearer, farther", "Plus près, plus loin"),
             ),
             (vec!["B"], t("Build", "Construire")),
             (vec!["X"], t("Stop the autopilot", "Arrêter le pilote auto")),
             (vec!["M"], t("Music, sound", "Musique, son")),
+            (vec!["O"], t("Graphics settings", "Paramètres graphiques")),
         ],
         Mode::Flight => vec![
             (moves, t("Thrust", "Poussée")),
@@ -1124,8 +1159,16 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
                 vec!["Alt"],
                 t("Hold: free the mouse", "Maintenir : libérer la souris"),
             ),
+            (
+                vec![t("Right click", "Clic droit")],
+                t(
+                    "Mouse free: head there, infos",
+                    "Souris libre : y aller, infos",
+                ),
+            ),
             (vec!["F"], t("Leave the controls", "Quitter les commandes")),
             (vec!["M"], t("Music, sound", "Musique, son")),
+            (vec!["O"], t("Graphics settings", "Paramètres graphiques")),
         ],
         Mode::Build => vec![
             (moves, t("Fly", "Voler")),
@@ -1144,7 +1187,10 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
                 t("Take the material aimed at", "Prendre la matière visée"),
             ),
             (vec![t("Backspace", "Retour")], t("Undo", "Annuler")),
-            (vec!["N"], t("New ship", "Nouveau vaisseau")),
+            (
+                vec!["N"],
+                t("New ship (station)", "Nouveau vaisseau (station)"),
+            ),
             (vec!["B"], t("Put the Compass away", "Ranger le Compas")),
         ],
     }

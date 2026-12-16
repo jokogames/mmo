@@ -351,6 +351,16 @@ async fn aboard(
                         .ok();
                 }
             }
+            Ok(ClientMessage::Found { frame, voxel }) => {
+                let mut galaxy = galaxy.lock().await;
+                let id = galaxy.found(presence, name, frame, voxel);
+                if let Some(base) = id.and_then(|id| galaxy.ship(id)) {
+                    println!("{address}: {name} starts {} ({:?})", base.name, frame);
+                    let ship = Box::new(base);
+                    news.send((EVERYONE, ServerMessage::ShipAdded { ship }))
+                        .ok();
+                }
+            }
             Ok(ClientMessage::Pilot { ship: None })
                 if !galaxy.lock().await.may_leave_controls(name) => {}
             Ok(ClientMessage::Pilot { ship }) => {
@@ -424,8 +434,8 @@ async fn aboard(
                         .ok();
                 }
             }
-            Ok(ClientMessage::Land { ship, body }) => {
-                if let Some(warp) = galaxy.lock().await.land(name, ship, body) {
+            Ok(ClientMessage::Land { ship, body, base }) => {
+                if let Some(warp) = galaxy.lock().await.land(name, ship, body, base) {
                     println!("{address}: {name}: ship {ship} lands at beacon {body}");
                     news.send((EVERYONE, ServerMessage::ShipWarped { ship, warp }))
                         .ok();

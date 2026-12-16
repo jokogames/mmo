@@ -9,9 +9,13 @@ mod blocks;
 mod capture;
 mod cockpit;
 mod compas;
+mod context;
+mod fauna;
+mod graphics;
 mod hud;
 mod journal;
 mod lang;
+mod lens;
 mod loading;
 mod memory;
 mod menu;
@@ -19,6 +23,7 @@ mod names;
 mod net;
 mod others;
 mod player;
+mod settings;
 mod ship;
 mod sky;
 mod sound;
@@ -119,6 +124,8 @@ fn main() {
     let mut name = None;
     let mut capture = None;
     let mut scenario = None;
+    let mut graphics = None;
+    let mut show = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--server"
@@ -135,6 +142,16 @@ fn main() {
             && let Some(value) = args.next()
         {
             scenario = Some(value);
+        }
+        if arg == "--show"
+            && let Some(value) = args.next()
+        {
+            show = Some(value);
+        }
+        if arg == "--graphics"
+            && let Some(value) = args.next()
+        {
+            graphics = Some(value);
         }
         if arg == "--name"
             && let Some(value) = args.next()
@@ -194,13 +211,14 @@ fn main() {
     }
     #[cfg(not(target_arch = "wasm32"))]
     app.insert_resource(capture::Capture(capture))
+        .insert_resource(capture::Show(show))
         .insert_resource(capture::CaptureScenario {
             name: scenario,
             step: 0,
         })
         .add_plugins(capture::CapturePlugin);
     #[cfg(target_arch = "wasm32")]
-    let _ = (capture, scenario);
+    let _ = (capture, scenario, show);
     if let Some(name) = name {
         app.insert_resource(menu::LastName(name));
     }
@@ -227,6 +245,16 @@ fn main() {
             ship::ShipPlugin,
         ))
         .add_plugins(asteroid::AsteroidPlugin)
+        .add_plugins((
+            graphics::GraphicsPlugin {
+                given: graphics,
+                capture: silent,
+            },
+            settings::SettingsPlugin,
+            lens::LensPlugin,
+            context::ContextPlugin,
+            fauna::FaunaPlugin,
+        ))
         .add_plugins(travel::TravelPlugin)
         .add_plugins(sound::SoundPlugin { silent })
         .add_plugins((

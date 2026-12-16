@@ -143,6 +143,10 @@ pub struct Ship {
     pub count: usize,
     /// Its owner's starter ship.
     pub starter: bool,
+    /// Built on a world's ground: the frame it truly stands in, that of the ground under its first
+    /// voxel. `frame` is then the one of who looks at it when they are on the same world, for it to
+    /// be as solid to them as a ship is.
+    pub base: Option<Frame>,
     /// Ore in its hold.
     pub hold: u32,
     /// Until when (game clock) its laser is drawn on the asteroid.
@@ -235,6 +239,15 @@ pub struct ShipGrid {
 }
 
 impl ShipGrid {
+    /// How big a voxel is, metres, and the colour of a paint.
+    pub fn voxel(&self) -> f32 {
+        self.template.scale
+    }
+
+    pub fn color(&self, paint: Voxel) -> [f32; 4] {
+        self.template.color(paint)
+    }
+
     /// A new ship's grid: its core alone.
     fn new_grid(&self) -> Grid {
         let mut grid = self.template.clone();
@@ -385,7 +398,11 @@ fn spawn_ship(
     paints: &ShipGrid,
     ship: &mmo_protocol::Ship,
 ) -> Entity {
-    let mut grid = paints.new_grid();
+    let mut grid = if ship.base {
+        paints.template.clone()
+    } else {
+        paints.new_grid()
+    };
     let starter = ship.starter.then(mmo_protocol::starter::starter_ship);
     for &(at, voxel) in starter.as_ref().unwrap_or(&ship.voxels) {
         if (voxel as usize) < paints.core as usize && voxel != 0 {
@@ -406,6 +423,7 @@ fn spawn_ship(
             extent: 0.0,
             count: 1,
             starter: ship.starter,
+            base: ship.base.then_some(ship.place.frame),
             hold: ship.hold,
             laser_until: 0.0,
             frame: ship.place.frame,
@@ -452,7 +470,16 @@ fn news(
         match message {
             ServerMessage::ShipAdded { ship } => {
                 if find(ship.id).is_none() {
-                    if ship.owner == session.name {
+                    if ship.owner == session.name && ship.base {
+                        helm.said = Some((
+                            t(
+                                "A base begins here: it stays, and everyone can see it",
+                                "Une base commence ici : elle reste, et tout le monde peut la voir",
+                            )
+                            .into(),
+                            now + 6.0,
+                        ));
+                    } else if ship.owner == session.name {
                         helm.said = Some((
                             format!(
                                 "{} {}",
@@ -849,16 +876,17 @@ fn beside_landed(site: &Site, ship: &Transform, ships: &Boarded) -> Vec3 {
 }
 
 /// What a ship flies among, in the frame it is in: spheres (the asteroid, planets, moons, the
-/// belts' rocks) and a portal's ring (its radius and its tube's).
+/// belts' rocks) and a portal's rings (their radius and their tube's).
 struct Obstacles {
     spheres: Vec<(Vec3, f32)>,
-    ring: Option<(f32, f32)>,
+    /// The portal's, then its relays': where, turned how (in their xy plane).
+    rings: Vec<(Transform, f32, f32)>,
 }
 
 /// The obstacles of a frame at `now`.
 fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
     let mut spheres = Vec::new();
-    let mut ring = None;
+    let mut rings = Vec::new();
     match frame {
         Frame::Station => spheres.push((
             Vec3::from_array(ASTEROID_CENTER),
@@ -877,7 +905,15 @@ fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
             {
                 match beacon.anchor {
                     Anchor::Belt(belt) => spheres.extend(crate::system::belt_rocks(belt)),
-                    Anchor::Portal(_) => ring = Some((nav::PORTAL_RADIUS, nav::PORTAL_TUBE)),
+                    Anchor::Portal(_) => {
+                        rings.push((Transform::IDENTITY, nav::PORTAL_RADIUS, nav::PORTAL_TUBE));
+                        rings.extend(nav::relays().into_iter().map(|at| {
+                            let out = Vec3::from_array(at).normalize_or(Vec3::Z);
+                            let gate = Transform::from_translation(out * nav::RELAY_GATE)
+                                .looking_to(-out, out.any_orthonormal_vector());
+                            (gate, nav::RELAY_RADIUS + 90.0, 100.0)
+                        }));
+                    }
                     _ => {}
                 }
             }
@@ -895,7 +931,7 @@ fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
             }
         }
     }
-    Obstacles { spheres, ring }
+    Obstacles { spheres, rings }
 }
 
 /// A ship's middle kept out of the obstacles, `clear` metres off them, sliding along: where it
@@ -910,11 +946,11 @@ fn keep_out(obstacles: &Obstacles, clear: f32, mut position: Vec3, velocity: &mu
             *velocity -= out * velocity.dot(out).min(0.0);
         }
     }
-    if let Some((radius, tube)) = obstacles.ring {
-        // The nearest point of the ring's middle circle (in the frame's xy plane).
-        let flat = Vec2::new(position.x, position.y);
-        let on = flat.normalize_or(Vec2::X) * radius;
-        let near = Vec3::new(on.x, on.y, 0.0);
+    for (gate, radius, tube) in &obstacles.rings {
+        // The nearest point of the ring's middle circle (in its own xy plane).
+        let local = gate.rotation.inverse() * (position - gate.translation);
+        let on = local.xy().normalize_or(Vec2::X) * *radius;
+        let near = gate.translation + gate.rotation * on.extend(0.0);
         let off = position - near;
         let room = tube + clear;
         if off.length_squared() < room * room {
@@ -1425,7 +1461,8 @@ fn place_in_frames(
     beacons: Query<(), With<ShipFrame>>,
     mut ships: Query<(
         Entity,
-        &Ship,
+        &mut Ship,
+        &mut Transform,
         Option<&ChildOf>,
         &mut Visibility,
         Has<Helmed>,
@@ -1460,7 +1497,38 @@ fn place_in_frames(
         });
         Some(entity)
     };
-    for (entity, ship, parent, mut seen, helmed) in &mut ships {
+    // The ground one is on: the bases of that world are seen from its frame.
+    let ground = match helm.ship {
+        Some(flown) => ships.get(flown).ok().map(|s| s.1.frame),
+        None => people
+            .iter()
+            .find(|(.., player)| *player)
+            .map(|(_, f, ..)| f.frame),
+    };
+    let site = ground.and_then(|frame| match frame {
+        Frame::Ground { body, .. } => Some(Site::new(cosmos.nav.body(body)?.2, frame)),
+        _ => None,
+    });
+    for (entity, mut ship, mut at, parent, mut seen, helmed) in &mut ships {
+        if let Some(own) = ship.base {
+            let foot = Vec3::Y * mmo_protocol::BASE_FOOT;
+            let (frame, place) = match site.as_ref().and_then(|s| {
+                let (foot_of, turn) = s.seen_from_here(own)?;
+                Some((s.frame, Vec3::from_array(foot_of), Quat::from_array(turn)))
+            }) {
+                Some((frame, origin, turn)) => (
+                    frame,
+                    Transform::from_translation(origin + turn * foot)
+                        .with_rotation(turn.normalize()),
+                ),
+                None => (own, Transform::from_translation(foot)),
+            };
+            if ship.frame != frame {
+                ship.frame = frame;
+                *at = place;
+            }
+        }
+        let ship = &*ship;
         let mine = helm.ship == Some(entity);
         if mine != helmed {
             if mine {
@@ -1605,15 +1673,16 @@ pub fn within_reach(cell: IVec3) -> bool {
     cell.abs().max_element() <= MAX_SHIP_REACH
 }
 
-/// The ship whose controls one standing there could take, or would see taken: the nearest within
-/// reach that is not someone else's own.
+/// Of the ships in the frame one stands in (the station's, or a world's ground), the one whose
+/// controls one could take, or would see taken: the nearest within reach that is not someone
+/// else's own, nor a base.
 pub fn in_reach<'a>(
     ships: impl Iterator<Item = (&'a Ship, Vec3)>,
     from: Vec3,
     name: &str,
 ) -> Option<&'a Ship> {
     ships
-        .filter(|(s, _)| s.frame == Frame::Station && s.warp.is_none())
+        .filter(|(s, _)| s.warp.is_none() && s.base.is_none())
         .filter(|(s, _)| !s.starter || s.owner == name)
         .map(|(s, at)| (s, at.distance(from)))
         .filter(|(_, d)| *d < REACH)
@@ -1662,7 +1731,7 @@ mod tests {
     fn a_ship_is_kept_out_of_rocks_and_of_the_portal_s_ring() {
         let rocks = Obstacles {
             spheres: vec![(Vec3::ZERO, 100.0)],
-            ring: None,
+            rings: Vec::new(),
         };
         // Into the rock at a slant: put back on it, only what went inward lost.
         let mut velocity = Vec3::new(-50.0, 20.0, 0.0);
@@ -1671,7 +1740,7 @@ mod tests {
         assert!(velocity.distance(Vec3::new(0.0, 20.0, 0.0)) < 1e-3);
         let portal = Obstacles {
             spheres: Vec::new(),
-            ring: Some((nav::PORTAL_RADIUS, nav::PORTAL_TUBE)),
+            rings: vec![(Transform::IDENTITY, nav::PORTAL_RADIUS, nav::PORTAL_TUBE)],
         };
         // Through its middle freely, not through its ring.
         let mut velocity = Vec3::NEG_Z * 100.0;

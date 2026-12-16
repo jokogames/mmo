@@ -41,6 +41,18 @@ pub fn keep_sound(choice: &str) {
     }
 }
 
+/// The graphics settings changed from their defaults (see `graphics.rs`).
+pub fn graphics() -> Option<String> {
+    let on = ON.load(Ordering::Relaxed);
+    on.then(|| read("graphics")).flatten()
+}
+
+pub fn keep_graphics(choices: &str) {
+    if ON.load(Ordering::Relaxed) {
+        write("graphics", choices);
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?

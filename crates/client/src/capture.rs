@@ -71,16 +71,141 @@ fn destination(scenario: &str) -> &'static str {
     }
 }
 
+/// What to open over the picture (`--show`): `settings:<page>`, `menu:x,y` or `infos:x,y` (a right
+/// click there).
+#[derive(Resource)]
+pub struct Show(pub Option<String>);
+
 pub struct CapturePlugin;
 
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (scenario, trip, capture)
+            (scenario, trip, build_house, open_over, capture)
                 .run_if(in_state(Screen::Playing).and_then(crate::loading::loaded)),
+        )
+        .add_systems(
+            PostUpdate,
+            watch
+                .after(crate::player::follow_camera)
+                .before(TransformSystems::Propagate)
+                .run_if(in_state(Screen::Playing)),
         );
     }
+}
+
+/// `base`: the view before the nearest base.
+/// `wild:<size>`: on the ground of a world, the view beside its nearest creature of that size (0 to
+/// 2), the one looked at first kept.
+fn watch(
+    scenario: Res<CaptureScenario>,
+    creatures: Query<(Entity, &crate::fauna::Creature, &GlobalTransform)>,
+    fauna: Res<crate::fauna::Fauna>,
+    bases: Query<(&crate::ship::Ship, &GlobalTransform)>,
+    mut cameras: Query<&mut Transform, With<crate::sky::MainCamera>>,
+    mut kept: Local<Option<Entity>>,
+) {
+    if scenario.name.as_deref() == Some("base")
+        && let Ok(mut camera) = cameras.single_mut()
+        && let Some((_, at)) = bases
+            .iter()
+            .filter(|(s, _)| s.base.is_some())
+            .min_by(|a, b| {
+                let far = |at: &GlobalTransform| at.translation().distance(camera.translation);
+                far(a.1).total_cmp(&far(b.1))
+            })
+    {
+        let (up, back) = (*at.up(), *at.back());
+        let eye = at.translation() + up * 4.5 + back * 12.0 + *at.right() * 6.0;
+        *camera = Transform::from_translation(eye).looking_at(at.translation() + up * 1.5, up);
+        return;
+    }
+    let (Some(size), Ok(mut camera)) = (
+        scenario
+            .name
+            .as_deref()
+            .and_then(|s| s.strip_prefix("wild:"))
+            .and_then(|s| s.parse::<usize>().ok()),
+        cameras.single_mut(),
+    ) else {
+        return;
+    };
+    let from = camera.translation;
+    let of = kept.and_then(|e| creatures.get(e).ok()).or_else(|| {
+        creatures
+            .iter()
+            .filter(|(_, c, _)| c.class == size)
+            .min_by(|a, b| {
+                let far = |at: &GlobalTransform| at.translation().distance(from);
+                far(a.2).total_cmp(&far(b.2))
+            })
+    });
+    let Some((entity, creature, at)) = of else {
+        return;
+    };
+    let Some(species) = fauna.species(creature) else {
+        return;
+    };
+    if *kept != Some(entity) {
+        println!(
+            "wild: {:?} {} {:.1} m long, {:.1} m high, {:.0} m off, of {}",
+            species.plan,
+            species.name,
+            species.long,
+            species.tall,
+            at.translation().distance(from),
+            creatures.iter().count(),
+        );
+        *kept = Some(entity);
+    }
+    let far = species.long.max(species.tall);
+    let up = *at.up();
+    let eye = at.translation()
+        + at.rotation() * Vec3::new(0.75, 0.0, -1.0).normalize() * far * 1.5
+        + up * far * 0.55;
+    *camera = Transform::from_translation(eye)
+        .looking_at(at.translation() + up * species.tall * 0.45, up);
+}
+
+fn open_over(
+    time: Res<Time>,
+    arrived: Res<crate::loading::Arrived>,
+    scenario: Res<CaptureScenario>,
+    mut show: ResMut<Show>,
+    mut settings: ResMut<crate::settings::Settings>,
+    mut context: ResMut<crate::context::Context>,
+) {
+    let elapsed = time.elapsed_secs_f64() - arrived.0;
+    if elapsed < 9.0 || (after(&scenario) > 20.0 && scenario.step < 4) {
+        return;
+    }
+    let Some(what) = show.0.clone() else {
+        return;
+    };
+    let (what, rest) = what.split_once(':').unwrap_or((&what, ""));
+    let numbers: Vec<f32> = rest.split(',').filter_map(|n| n.parse().ok()).collect();
+    match (what, numbers.as_slice()) {
+        ("settings", page) => {
+            let page = page.first().map_or(0, |p| *p as usize).min(3);
+            settings.tab = crate::graphics::TABS[page].0;
+            settings.open = true;
+        }
+        ("infos", _) if context.open.is_some() => {
+            if let Some(open) = &mut context.open {
+                println!("menu: {} / {}", open.kind, open.title);
+                open.unfold();
+            }
+        }
+        ("menu" | "infos", [x, y]) => {
+            context.asked = Some(Vec2::new(*x, *y));
+            if what == "infos" {
+                return;
+            }
+        }
+        _ => {}
+    }
+    show.0 = None;
 }
 
 /// Seconds after arrival (the loading screen gone) when the picture is taken.
@@ -92,7 +217,7 @@ fn after(scenario: &CaptureScenario) -> f64 {
             "warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "return" | "panel"
             | "tunnel" | "stop" | "stopped",
         ) => 600.0,
-        Some(s) if s.starts_with("trip") => 900.0,
+        Some(s) if s.starts_with("trip") || s.starts_with("found") => 900.0,
         Some("ground") => 14.0,
         Some("arrival") => 1.6,
         _ => 14.0,
@@ -156,7 +281,7 @@ fn trip(
     let Some(to) = scenario
         .name
         .as_deref()
-        .and_then(|s| s.strip_prefix("trip"))
+        .and_then(|s| s.strip_prefix("trip").or(s.strip_prefix("found")))
     else {
         return;
     };
@@ -210,10 +335,16 @@ fn trip(
                 );
                 *since = now;
             }
-            if now - *since > 6.0 {
+            // (Time to build, with `found`.)
+            let built = scenario
+                .name
+                .as_deref()
+                .is_some_and(|s| s.starts_with("found"));
+            let wait = if built { 14.0 } else { 2.0 };
+            if now - *since > wait + 4.0 {
                 scenario.step = 9;
             }
-            (now - *since > 2.0).then(|| "there".into())
+            (now - *since > wait).then(|| "there".into())
         }
         _ => None,
     };
@@ -227,6 +358,103 @@ fn trip(
             .observe(save_to_disk(path));
         taken.push(step);
     }
+}
+
+/// `found:<beacon>`: there by the autopilot, then a house built on the ground, voxel by voxel, for
+/// another player to find (`trip:<beacon>` with another name).
+fn build_house(
+    scenario: Res<CaptureScenario>,
+    session: Res<Session>,
+    travel: Res<crate::travel::Autopilot>,
+    connection: Option<Res<crate::net::Connection>>,
+    underfoot: Res<crate::player::Underfoot>,
+    mut players: Query<(&mut Player, &Transform)>,
+    rig: Option<ResMut<CameraRig>>,
+    mut ships: ShipsInScene,
+    mut left: Local<Option<Vec<(IVec3, crate::voxel::Voxel)>>>,
+    mut asked: Local<bool>,
+) {
+    let begun = scenario.step == 1 && !travel.engaged();
+    if !begun
+        || !scenario
+            .name
+            .as_deref()
+            .is_some_and(|s| s.starts_with("found"))
+    {
+        return;
+    }
+    let (Some(site), Some(connection), Some(mut rig), Ok((mut player, at))) =
+        (&underfoot.0, &connection, rig, players.single_mut())
+    else {
+        return;
+    };
+    if !std::mem::replace(&mut *asked, true) {
+        let (x, z) = (at.translation.x, at.translation.z);
+        // Beside the ship's player, away from where the ship stands.
+        let out = Vec2::new(x, z).normalize_or(Vec2::X);
+        let door = Vec2::new(x, z) + out * 9.0;
+        player.heading = (-out.x).atan2(-out.y);
+        (rig.yaw, rig.pitch) = (player.heading, -0.2);
+        rig.distance = 7.0;
+        connection.send(mmo_protocol::ClientMessage::Found {
+            frame: site.frame_under(door.x, door.y),
+            voxel: 1,
+        });
+        return;
+    }
+    let Some((base, mut body, _)) = ships
+        .iter_mut()
+        .find(|(s, _, _)| s.base.is_some() && s.owner == session.name)
+    else {
+        return;
+    };
+    let left = left.get_or_insert_with(|| {
+        println!("travel: a base begun, {} in {:?}", base.id, base.base);
+        little_house(&body.grid)
+    });
+    for _ in 0..40 {
+        let Some((at, voxel)) = left.pop() else {
+            return;
+        };
+        body.set(at, voxel);
+        connection.send(mmo_protocol::ClientMessage::Edit {
+            edit: mmo_protocol::VoxelEdit {
+                at: at.to_array(),
+                voxel,
+                ship: Some(base.id),
+            },
+        });
+    }
+}
+
+/// A house on its foundations: walls, a doorway, panes, a lit edge round its roof.
+fn little_house(grid: &crate::voxel::Grid) -> Vec<(IVec3, crate::voxel::Voxel)> {
+    use crate::voxel::Finish;
+    let pick = |finish: Finish, k: usize| grid.paints_of(finish).get(k).copied().unwrap_or(1);
+    let (wall, beam) = (pick(Finish::Polished, 0), pick(Finish::Metal, 0));
+    let (pane, light) = (pick(Finish::Glass, 0), pick(Finish::Glow, 0));
+    let mut all = Vec::new();
+    for x in -12..=12_i32 {
+        for z in -12..=12_i32 {
+            let edge = x.abs() == 12 || z.abs() == 12;
+            let corner = x.abs() == 12 && z.abs() == 12;
+            for y in -8..=13 {
+                let voxel = match y {
+                    _ if corner => beam,
+                    ..=-1 if edge => beam,
+                    0 => wall,
+                    13 => wall,
+                    12 if edge => light,
+                    1..=11 if edge && z == 12 && x.abs() < 4 && y < 10 => continue,
+                    4..=8 if edge => pane,
+                    1..=11 if edge => wall,
+                    _ => continue,
+                };
+                all.push((IVec3::new(x, y, z), voxel));
+            }
+        }
+    }
+    all
 }
 
 /// A small ship, as a player would set it voxel by voxel around its core: a fuselage tapering to

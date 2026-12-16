@@ -15,7 +15,7 @@ use crate::Screen;
 use crate::journal::Journal;
 use crate::menu::{ACCENT, FAINT, TEXT};
 use crate::player::CameraRig;
-use crate::voxel::{MeshBudget, MeshQueue, TRIANGLES_PER_FRAME, VoxelBody};
+use crate::voxel::{MeshBudget, MeshQueue, VoxelBody};
 
 /// Triangles handed to the GPU each frame while loading: nobody is playing, so more than in game,
 /// but far from the bursts of millions that made the driver give up the device.
@@ -225,6 +225,7 @@ fn progress(
     time: Res<Time>,
     mut loading: ResMut<Loading>,
     mut budget: ResMut<MeshBudget>,
+    graphics: Res<crate::graphics::Graphics>,
     queue: Res<MeshQueue>,
     bodies: Query<&VoxelBody>,
     waiting: Res<WaitingPipelines>,
@@ -243,7 +244,7 @@ fn progress(
     match loading.phase {
         // A frame for the world spawned on entering to be there.
         Phase::Build if work == 0 && loading.frames > 2 => {
-            budget.0 = TRIANGLES_PER_FRAME;
+            budget.0 = graphics.triangles();
             loading.phase = Phase::Sweep {
                 yaw: rig.yaw,
                 pitch: rig.pitch,
@@ -297,7 +298,7 @@ fn progress(
     if let Phase::Sweep { yaw, pitch, .. } = loading.phase {
         (rig.yaw, rig.pitch) = (yaw, pitch);
     }
-    budget.0 = TRIANGLES_PER_FRAME;
+    budget.0 = graphics.triangles();
     commands.remove_resource::<Loading>();
     commands.insert_resource(Arrived(now));
     // The new quest is told once the player can see it.
@@ -373,6 +374,7 @@ fn fade_out(
 fn forget(
     mut commands: Commands,
     mut budget: ResMut<MeshBudget>,
+    graphics: Res<crate::graphics::Graphics>,
     screens: Query<Entity, With<Screenful>>,
 ) {
     for screen in &screens {
@@ -380,7 +382,7 @@ fn forget(
     }
     commands.remove_resource::<Loading>();
     commands.remove_resource::<Arrived>();
-    budget.0 = TRIANGLES_PER_FRAME;
+    budget.0 = graphics.triangles();
 }
 
 fn count_waiting_pipelines(mut main: ResMut<MainWorld>, cache: Res<PipelineCache>) {

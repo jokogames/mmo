@@ -119,6 +119,7 @@ impl Atmospheres<'_> {
                 };
                 (
                     Air,
+                    crate::graphics::DrawnIf(crate::graphics::Param::Air),
                     Mesh3d(meshes.add(mesh)),
                     MeshMaterial3d(self.materials.add(AtmosphereMaterial { air })),
                     // Its bounds would be taken from the mesh; the air is always worth drawing.

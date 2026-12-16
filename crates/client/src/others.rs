@@ -26,8 +26,6 @@ const FOLLOW: f32 = 12.0;
 /// Farther than this, a body jumps to where it is said to be instead of gliding (a fall brought
 /// back, a reconnection).
 const TELEPORT: f32 = 15.0;
-/// A name is shown over a head nearer than this, in metres.
-const NAME_RANGE: f32 = 40.0;
 /// How high over the feet the name floats.
 const NAME_HEIGHT: f32 = 2.15;
 
@@ -60,9 +58,10 @@ pub struct OthersNews(pub Vec<ServerMessage>);
 
 /// Someone else aboard: the body's root, child of the station.
 #[derive(Component)]
-struct Other {
+pub struct Other {
     presence: u64,
-    name: String,
+    pub name: String,
+    pub bot: bool,
     /// Where they were last said to stand, and to face.
     target: Vec3,
     heading: f32,
@@ -122,6 +121,7 @@ fn hear(
                         Other {
                             presence,
                             name: name.clone(),
+                            bot,
                             target: at,
                             heading: place.heading,
                             speed: 0.0,
@@ -263,6 +263,7 @@ fn turn_toward(current: f32, wanted: f32, share: f32) -> f32 {
 #[allow(clippy::type_complexity)]
 fn place_names(
     deck: Res<Deck>,
+    graphics: Res<crate::graphics::Graphics>,
     stations: Query<&GlobalTransform, With<Station>>,
     camera: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
     bodies: Query<(&GlobalTransform, &Transform, &Visibility), With<Other>>,
@@ -290,7 +291,7 @@ fn place_names(
         }
         let head = body.transform_point(Vec3::Y * NAME_HEIGHT);
         let ahead = eye.forward().dot(head - eye.translation()) > 0.0;
-        let near = head.distance(eye.translation()) < NAME_RANGE;
+        let near = head.distance(eye.translation()) < graphics.names();
         match camera.world_to_viewport(eye, head) {
             Ok(at) if ahead && near => {
                 // Centred over the head (the node's size is in physical pixels).

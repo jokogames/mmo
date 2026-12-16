@@ -120,6 +120,23 @@ The project will be renamed (probably "Big Rip").
   recorded file.
 - 2026-12-15: Movements in space must be very smooth: nothing starts, turns or stops at once.
 - 2026-12-15: Every bridge of the station joins two buildings (a test checks both ends).
+- 2026-12-16: The station's bridges have no arches: there is no gravity out there to hold up.
+- 2026-12-16: The Sun is shown as it dazzles, but nobody ever looks at it unprotected: outdoors the
+  visor comes down, and the panes facing space (station, ships) tint themselves the same way.
+- 2026-12-16: Graphics settings, about as many as World of Warcraft has.
+- 2026-12-16: With the mouse free, a right click on anything visible opens a menu; for now "Head
+  there" and "Infos".
+- 2026-12-16: Ultra-boost never goes through a portal: ships arrive at relay points, many and
+  good-looking, around its ring, and take the portal from there, both ways.
+- 2026-12-16: One can build on the planets, and another player who comes later finds it.
+- 2026-12-16: The worlds beyond the solar system have life, generated: from little crawlers to
+  giants, as varied as can be. For now it takes no notice of the player.
+- 2026-12-16: A landed ship is boarded again by hand (E beside it), not only by the autopilot.
+- 2026-12-16: Planets have much more relief.
+- 2026-12-16: The portal makes no sound.
+- 2026-12-16: At random, bots also go exploring, and some of them build simple things on Proxima b.
+- 2026-12-16: The Milky Way lies as the real one does, the same from everywhere (it is in the
+  ecliptic's frame, as the planets are: `milkyway.wgsl`).
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status
@@ -258,5 +275,23 @@ silent: it prints the sounds instead. To hear them in files: `SOUNDS=<folder> ca
 mmo-client write_sounds -- --ignored`. The helm eases thrust and turns (`ship::Helm::gather`), the
 view follows a little behind. Anything placed from both the camera and a planet must take both at
 the same instant (planets go at 30 km/s and more): see `space::ride_rails`.
+
+Then (protocol 14, 2026-12-16): relays round the portals (`nav::relays`, 36 of them, 40 km out; the
+autopilot goes round the ring to its face, `Phase::Round`). Bases on worlds (`Found`): a grid kept
+like a ship's, fixed in `Frame::Ground`, ten at most for each player; the ground itself is not dug.
+`lens.rs` and `lens.wgsl`: the Sun's glare, the visor and the tinted panes, over the whole picture.
+`graphics.rs`: every setting in one table (`SPECS`) with its presets, kept by `memory.rs`; read
+them through `Graphics`; `settings.rs` is their panel (O, and the menu). `context.rs`: the right
+click, what it meets, its menu and infos; the autopilot also flies to a plain point
+(`travel::Goal`). Captures: `--show settings:<page>|menu:x,y|infos:x,y` opens them over any
+scenario, `--graphics` gives settings, scenario `found:<beacon>` builds a house on a world.
+
+Then (2026-12-16): `Terrain::landforms` (ranges, lone massifs, plateaus in steps, canyons, dunes,
+craters; by wavelengths in metres, in regions of their own). `fauna.rs`: creatures of blocks, client
+side only; species from the world's seed, herds from the ground's columns, places from the universe
+clock, so everyone sees the same; they go round bases and ships, and one walks through them.
+`mmo_bots::explore`: expeditions (`MMO_EXPLORE=1` makes every trip one); one base for each bot,
+fourteen in all. A ship lands beside its owner's last base there, else a player's, else a bot's.
+Captures on a world, once a named player has landed there: `wild:<0 to 2>`, `base`.
 
 Next: what NPCs and strolling bots do; more systems; the project's name (probably "Big Rip").

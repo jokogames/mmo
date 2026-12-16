@@ -27,7 +27,7 @@ use crate::voxel::{MeshQueue, VoxelBody};
 use crate::{InGame, Screen, Session};
 use deck::{HANGAR, bounds, rooms};
 
-pub use life::room_here;
+pub use life::{LIGHTS, Person, room_here};
 
 pub struct StationPlugin;
 

@@ -447,25 +447,6 @@ pub fn fall_back() -> Clip {
     tape.done(0.6)
 }
 
-/// Into the portal: a great glass bell turned backwards, then struck.
-pub fn portal() -> Clip {
-    let mut tape = Tape::new(4.6);
-    for (k, n) in [50.0, 57.0, 62.0, 66.0, 73.0].into_iter().enumerate() {
-        let pan = k as f32 * 0.35 - 0.7;
-        tape.add(0.0, 0.9, pan, |t| {
-            bell(note(n), t) * (t / 0.9).powi(3) * ((0.9 - t) * 40.0).min(1.0)
-        });
-        tape.add(0.9, 3.6, pan, |t| {
-            bell(note(n) * (1.0 + 0.004 * sine(5.0, t)), t) * struck(t, 0.004, 1.1)
-        });
-    }
-    tape.add(0.9, 2.5, 0.0, |t| {
-        sine(44.0, t) * struck(t, 0.01, 1.6) * 2.0
-    });
-    tape.echo(0.19, 0.45);
-    tape.done(0.7)
-}
-
 /// The air of a world rushing past the hull, or over its plains.
 pub fn wind() -> Clip {
     let mut tape = Tape::looped(12.0);
@@ -634,7 +615,6 @@ mod tests {
             ("leap", leap()),
             ("rush", rush()),
             ("fall_back", fall_back()),
-            ("portal", portal()),
             ("wind", wind()),
             ("station", station()),
             ("laser", laser()),

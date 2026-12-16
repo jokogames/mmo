@@ -429,8 +429,13 @@ pub const PORTAL_RADIUS: f32 = 20_000.0;
 pub const PORTAL_TUBE: f32 = 1_400.0;
 /// How fast it turns on itself, radians a second.
 pub const PORTAL_SPIN: f32 = 0.05;
-/// Where a ship warping to a portal comes out of the warp: ahead of the ring, on its axis.
-pub const PORTAL_APPROACH: f32 = 40_000.0;
+/// How far from a portal's centre ships warping to it come out of the warp: just behind one of its
+/// relays, whose gate (a ring so wide, so far from the centre) they then fly through.
+pub const PORTAL_RELAY: f32 = 43_000.0;
+pub const RELAY_GATE: f32 = 40_000.0;
+pub const RELAY_RADIUS: f32 = 900.0;
+/// The relays on either side of a portal: rings of so many, so many degrees off its axis.
+const RELAY_RINGS: [(usize, f32); 2] = [(6, 22.0), (12, 50.0)];
 /// Within this of a portal's centre the portal draws ships on: they may fly at its speed.
 pub const PORTAL_ZONE: f32 = 90_000.0;
 pub const PORTAL_SPEED: f32 = 3_000.0;
@@ -441,6 +446,67 @@ pub const PORTAL_EXIT: f32 = 6_000.0;
 pub fn in_portal(local: [f32; 3]) -> bool {
     let [x, y, z] = local;
     z.abs() < 2_000.0 && (x * x + y * y).sqrt() < PORTAL_RADIUS - PORTAL_TUBE * 1.5
+}
+
+/// The relays round a portal, in its frame, on both sides of its ring: a ship coming from anywhere
+/// has one on its own side, and from there flies into the ring.
+pub fn relays() -> Vec<[f32; 3]> {
+    let mut all = Vec::new();
+    for side in [1.0f32, -1.0] {
+        for (ring, (count, off)) in RELAY_RINGS.into_iter().enumerate() {
+            let (out, along) = off.to_radians().sin_cos();
+            for k in 0..count {
+                let a = (k as f32 + 0.5 * ring as f32) / count as f32 * std::f32::consts::TAU;
+                all.push([
+                    PORTAL_RELAY * out * a.cos(),
+                    PORTAL_RELAY * out * a.sin(),
+                    PORTAL_RELAY * along * side,
+                ]);
+            }
+        }
+    }
+    all
+}
+
+/// The relay of a portal a ship coming from that way (in the portal's frame) arrives at.
+fn relay_toward(way: V3) -> [f32; 3] {
+    let way = normalize(way, [0.0, 0.0, 1.0]);
+    let facing = |r: &[f32; 3]| orbit::dot(r.map(f64::from), way);
+    relays()
+        .into_iter()
+        .max_by(|a, b| facing(a).total_cmp(&facing(b)))
+        .unwrap_or([0.0, 0.0, PORTAL_RELAY])
+}
+
+/// Whether the way from a place of a portal's frame meets its ring, or goes through it: straight on
+/// along `way` (a unit vector), or only as far as the ring's middle. `margin`: how far off the
+/// ring's blocks it must pass, metres.
+fn meets_ring(from: V3, way: V3, through: bool, margin: f64) -> bool {
+    let (ring, tube) = (f64::from(PORTAL_RADIUS), f64::from(PORTAL_TUBE));
+    let mut last = from[2];
+    for k in 0..=200 {
+        let p = orbit::add(from, orbit::scale(way, k as f64 * 500.0));
+        let flat = p[0].hypot(p[1]);
+        if (flat - ring).hypot(p[2]) < tube * 2.2 + margin {
+            return true;
+        }
+        if through && last * p[2] <= 0.0 && k > 0 && flat < ring + tube * 3.2 + margin {
+            return true;
+        }
+        if !through && flat < ring * 0.5 {
+            return false;
+        }
+        last = p[2];
+    }
+    false
+}
+
+/// On the way into a portal's ring from a place of its frame: the relay to go round by first, when
+/// the ring's own blocks stand in between.
+pub fn round_to_ring(from: [f32; 3]) -> Option<[f32; 3]> {
+    let from = from.map(f64::from);
+    let way = normalize(orbit::scale(from, -1.0), [0.0, 0.0, -1.0]);
+    meets_ring(from, way, false, 800.0).then(|| relay_toward(from))
 }
 
 /// The beacons, in their order (their index is their id).
@@ -863,9 +929,15 @@ impl Nav {
     }
 
     /// Where to land on a body from a place over it (around its star) at `t`: straight below if it
-    /// is day there, else on its lit side; the nearest ground that is dry, flat and clear of
-    /// boulders.
-    pub fn landing_site(&self, beacon: u16, from: V3, t: f64) -> Option<Frame> {
+    /// is day there, else on its lit side; the nearest ground that is dry, flat, clear of boulders
+    /// and of what is `taken` (the sites things stand on there, and how far round them).
+    pub fn landing_site(
+        &self,
+        beacon: u16,
+        from: V3,
+        t: f64,
+        taken: &[(Frame, f32)],
+    ) -> Option<Frame> {
         let (system, body, terrain) = self.body(beacon)?;
         if !terrain.landable() {
             return None;
@@ -878,46 +950,104 @@ impl Nav {
             over = normalize(orbit::sub(at, center), to_star);
         }
         let over = rotate(conjugate(self.body_spin(system, body, t)), over);
-        let right = normalize(orbit::cross(over, NORTH), [1.0, 0.0, 0.0]);
-        let ahead = orbit::cross(right, over);
-        let near = |d: V3, x: f64, y: f64| {
-            let off = orbit::add(orbit::scale(right, x), orbit::scale(ahead, y));
-            normalize(orbit::add(d, orbit::scale(off, 1.0 / terrain.radius)), d)
-        };
         // Farther and farther round, by a sunflower's spiral.
-        let mut best: Option<(f64, V3)> = None;
-        for k in 0..400 {
-            let a = k as f64 * 2.399_963;
-            let r = 900.0 * (k as f64).powf(1.1);
-            let spot = near(over, r * a.cos(), r * a.sin());
-            let here = terrain.top(spot);
-            if terrain.ocean && here < 4.0 {
-                continue;
-            }
-            let uneven = [(4.0, 6), (11.0, 8), (24.0, 8)]
-                .into_iter()
-                .flat_map(|(r, n)| (0..n).map(move |i| (r, i as f64 / n as f64)))
-                .map(|(r, share)| {
-                    let a = share * std::f64::consts::TAU;
-                    let high = terrain.top(near(spot, r * a.cos(), r * a.sin())) - here;
-                    // What is near, and what stands higher, counts for more.
-                    high.abs() * if r < 12.0 { 2.0 } else { 0.6 }
-                })
-                .fold(0.0, f64::max);
-            if best.is_none_or(|(least, _)| uneven < least) {
-                best = Some((uneven, spot));
-            }
-            if uneven <= 1.2 {
-                break;
-            }
-        }
-        let (_, spot) = best?;
-        let (face, cell) = terrain.cell_of(spot);
-        Some(Frame::Ground {
-            body: beacon,
-            face,
-            cell,
+        site_about(beacon, &terrain, over, taken, |k| {
+            900.0 * (k as f64).powf(1.1)
         })
+    }
+
+    /// Where to land beside what stands on a site of a body's ground, `room` metres round it: the
+    /// nearest place as good.
+    pub fn landing_beside(&self, site: Frame, room: f32, taken: &[(Frame, f32)]) -> Option<Frame> {
+        let Frame::Ground { body: beacon, .. } = site else {
+            return None;
+        };
+        let (_, _, terrain) = self.body(beacon)?;
+        let over = Site::new(terrain, site).up();
+        site_about(beacon, &terrain, over, taken, |k| {
+            f64::from(room) + 12.0 + 1.2 * k as f64
+        })
+    }
+
+    /// Whether a ship warping to a beacon from a place of a portal's frame would meet the portal's
+    /// ring, or go through it, `margin` metres off.
+    pub fn ring_in_the_way(
+        &self,
+        from: Frame,
+        position: [f32; 3],
+        to: u16,
+        t: f64,
+        margin: f64,
+    ) -> bool {
+        self.way_by_ring(from, position, to, t)
+            .is_some_and(|way| meets_ring(position.map(f64::from), way, true, margin))
+    }
+
+    /// The way of a warp leaving a portal's neighbourhood, in the portal's frame.
+    fn way_by_ring(&self, from: Frame, position: [f32; 3], to: u16, t: f64) -> Option<V3> {
+        let Frame::Beacon(gate) = from else {
+            return None;
+        };
+        if gate == to || !matches!(self.beacon(gate)?.anchor, Anchor::Portal(_)) {
+            return None;
+        }
+        let (origin, turn) = self.frame_at(from, t);
+        let there = orbit::sub(self.arrival_world(from, position, to, t, t), origin);
+        let there = rotate(conjugate(turn), there);
+        let way = orbit::sub(there, position.map(f64::from));
+        Some(normalize(way, [0.0, 0.0, -1.0]))
+    }
+
+    /// Leaving a portal for a beacon the ring stands before: the relay to go to first, on the side
+    /// one is on, from which the way is clear. None when it is clear already.
+    pub fn round_the_ring(
+        &self,
+        from: Frame,
+        position: [f32; 3],
+        to: u16,
+        t: f64,
+    ) -> Option<[f32; 3]> {
+        let way = self.way_by_ring(from, position, to, t)?;
+        let here = position.map(f64::from);
+        if !meets_ring(here, way, true, 1_500.0) {
+            return None;
+        }
+        let facing = |r: &[f32; 3]| orbit::dot(r.map(f64::from), way);
+        relays()
+            .into_iter()
+            .filter(|r| r[2] * position[2] >= 0.0)
+            .filter(|r| !meets_ring(r.map(f64::from), way, true, 3_000.0))
+            .max_by(|a, b| facing(a).total_cmp(&facing(b)))
+    }
+
+    /// The point of a beacon's frame where a warp to it, leaving a place at `start`, ends: the
+    /// same for every ship, but by a portal, where it is the relay on the side it comes from.
+    fn arrival_point(&self, from: Frame, position: [f32; 3], to: u16, start: f64) -> [f32; 3] {
+        let Some(beacon) = self.beacon(to) else {
+            return [0.0; 3];
+        };
+        if !matches!(beacon.anchor, Anchor::Portal(_)) {
+            return arrival_base(beacon);
+        }
+        let (origin, turn) = self.frame_at(beacon.frame(to), start);
+        let way = orbit::sub(self.world(from, position, start), origin);
+        relay_toward(rotate(conjugate(turn), way))
+    }
+
+    /// The same, around the system's star, at `t`.
+    pub fn arrival_world(
+        &self,
+        from: Frame,
+        position: [f32; 3],
+        to: u16,
+        start: f64,
+        t: f64,
+    ) -> V3 {
+        let Some(beacon) = self.beacon(to) else {
+            return [0.0; 3];
+        };
+        let point = self.arrival_point(from, position, to, start);
+        self.world(beacon.frame(to), point, t)
     }
 
     /// Where a ship landing or climbing is at `t`: its place around the star, how it is turned, how
@@ -1007,9 +1137,17 @@ impl Nav {
             });
         }
         let beacon = self.beacon(warp.to)?;
+        let base = self.arrival_point(warp.from, warp.from_position, warp.to, warp.start);
+        let rotation = match beacon.anchor {
+            // Facing the middle of the ring.
+            Anchor::Portal(_) => {
+                look_rotation(base.map(|v| -f64::from(v)), NORTH).map(|v| v as f32)
+            }
+            _ => arrival_rotation(beacon),
+        };
         Some(ShipPlace {
-            position: arrival(beacon, ship),
-            rotation: arrival_rotation(beacon),
+            position: arrival(beacon, base, ship),
+            rotation,
             frame: beacon.frame(warp.to),
         })
     }
@@ -1169,6 +1307,69 @@ fn ground_site(terrain: &Terrain, frame: Frame) -> (V3, DQuat) {
     )
 }
 
+/// The nearest good ground to land on about a direction from a body's centre (in its own frame):
+/// dry, flat, clear of boulders and of what is taken; tried round and round, `reach` metres off at
+/// each try.
+fn site_about(
+    beacon: u16,
+    terrain: &Terrain,
+    over: V3,
+    taken: &[(Frame, f32)],
+    reach: impl Fn(usize) -> f64,
+) -> Option<Frame> {
+    let right = normalize(orbit::cross(over, NORTH), [1.0, 0.0, 0.0]);
+    let ahead = orbit::cross(right, over);
+    let near = |d: V3, x: f64, y: f64| {
+        let off = orbit::add(orbit::scale(right, x), orbit::scale(ahead, y));
+        normalize(orbit::add(d, orbit::scale(off, 1.0 / terrain.radius)), d)
+    };
+    let taken: Vec<(V3, f64)> = taken
+        .iter()
+        .filter(|(frame, _)| matches!(frame, Frame::Ground { body, .. } if *body == beacon))
+        .map(|(frame, room)| (Site::new(*terrain, *frame).up(), f64::from(*room)))
+        .collect();
+    let mut best: Option<(f64, V3)> = None;
+    for k in 0..400 {
+        let a = k as f64 * 2.399_963;
+        let r = reach(k);
+        let spot = near(over, r * a.cos(), r * a.sin());
+        let apart = |other: V3| orbit::length(orbit::sub(spot, other)) * terrain.radius;
+        if taken
+            .iter()
+            .any(|(other, room)| apart(*other) < room + 12.0)
+        {
+            continue;
+        }
+        let here = terrain.top(spot);
+        if terrain.ocean && here < 4.0 {
+            continue;
+        }
+        let uneven = [(4.0, 6), (11.0, 8), (24.0, 8)]
+            .into_iter()
+            .flat_map(|(r, n)| (0..n).map(move |i| (r, i as f64 / n as f64)))
+            .map(|(r, share)| {
+                let a = share * std::f64::consts::TAU;
+                let high = terrain.top(near(spot, r * a.cos(), r * a.sin())) - here;
+                // What is near, and what stands higher, counts for more.
+                high.abs() * if r < 12.0 { 2.0 } else { 0.6 }
+            })
+            .fold(0.0, f64::max);
+        if best.is_none_or(|(least, _)| uneven < least) {
+            best = Some((uneven, spot));
+        }
+        if uneven <= 1.2 {
+            break;
+        }
+    }
+    let (_, spot) = best?;
+    let (face, cell) = terrain.cell_of(spot);
+    Some(Frame::Ground {
+        body: beacon,
+        face,
+        cell,
+    })
+}
+
 /// The ground around the origin of a ground's frame, to walk on.
 pub struct Site {
     pub frame: Frame,
@@ -1196,6 +1397,38 @@ impl Site {
     /// Where the frame is from the body's centre, in the body's own frame, and how it is turned.
     pub fn placed(&self) -> (V3, DQuat) {
         (self.foot, self.turn)
+    }
+
+    /// The column of the finest blocks under a point of the frame: the frame of the ground there.
+    pub fn frame_under(&self, x: f32, z: f32) -> Frame {
+        let Frame::Ground { body, .. } = self.frame else {
+            return self.frame;
+        };
+        let (x, z) = (f64::from(x), f64::from(z));
+        let drop = (x * x + z * z) / (2.0 * orbit::length(self.foot));
+        let dir = normalize(
+            orbit::add(self.foot, rotate(self.turn, [x, -drop, z])),
+            [0.0, 1.0, 0.0],
+        );
+        let (face, cell) = self.terrain.cell_of(dir);
+        Frame::Ground { body, face, cell }
+    }
+
+    /// Another site of the same world seen from this one: where its frame's origin is in this
+    /// frame, and how it is turned there. None on another world.
+    pub fn seen_from_here(&self, other: Frame) -> Option<([f32; 3], Quat)> {
+        let (Frame::Ground { body: here, .. }, Frame::Ground { body: there, .. }) =
+            (self.frame, other)
+        else {
+            return None;
+        };
+        if here != there {
+            return None;
+        }
+        let (foot, turn) = ground_site(&self.terrain, other);
+        let back = conjugate(self.turn);
+        let at = rotate(back, orbit::sub(foot, self.foot));
+        Some((at.map(|v| v as f32), turned(back, turn).map(|v| v as f32)))
     }
 
     /// How high the ground is at a point of the frame: the y of the top of the block there.
@@ -1297,24 +1530,25 @@ pub fn lagrange_four(position: V3, velocity: V3) -> V3 {
     orbit::add(orbit::scale(p, r * c), orbit::scale(ahead, r * s))
 }
 
-/// The point of a beacon's frame its arrivals gather round.
+/// The point of a beacon's frame its arrivals gather round; for a portal, its middle: they come to
+/// its [`relays`].
 pub fn arrival_base(beacon: &Beacon) -> [f32; 3] {
     match beacon.anchor {
         Anchor::Station => [6.0, 150.0, -1_600.0],
-        Anchor::Portal(_) => [0.0, 0.0, PORTAL_APPROACH],
         _ => [0.0; 3],
     }
 }
 
 /// Where a ship comes out of a warp to a beacon: around its arrival point, each ship at a place
 /// of its own (from its id) so they do not stack.
-pub fn arrival(beacon: &Beacon, ship: u64) -> [f32; 3] {
-    let [x, y, z] = arrival_base(beacon);
+fn arrival(beacon: &Beacon, [x, y, z]: [f32; 3], ship: u64) -> [f32; 3] {
     let h = ship.wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let a = ((h >> 8) % 1000) as f32 / 1000.0 - 0.5;
     let b = ((h >> 24) % 1000) as f32 / 1000.0 - 0.5;
     match beacon.anchor {
         Anchor::Station => [x + a * 500.0, y + b * 160.0, z],
+        // Within the relay's ring.
+        Anchor::Portal(_) => [x + a * 500.0, y + b * 500.0, z],
         _ => [x + a * 1_200.0, y + b * 1_200.0, z],
     }
 }
@@ -1410,7 +1644,7 @@ impl Nav {
     /// vector).
     pub fn warp_position(&self, warp: &Warp, t: f64) -> (V3, V3) {
         let a = self.world(warp.from, warp.from_position, t);
-        let b = self.beacon_world(warp.to, t);
+        let b = self.arrival_world(warp.from, warp.from_position, warp.to, warp.start, t);
         let gap = orbit::sub(b, a);
         let d = orbit::length(gap);
         let u = (t - warp.start) / warp.duration.max(1e-6);
@@ -1424,7 +1658,7 @@ impl Nav {
     /// The distance a warp from there to a beacon covers, at `t`.
     pub fn warp_distance(&self, from: Frame, position: [f32; 3], to: u16, t: f64) -> f64 {
         orbit::length(orbit::sub(
-            self.beacon_world(to, t),
+            self.arrival_world(from, position, to, t, t),
             self.world(from, position, t),
         ))
     }
@@ -1664,7 +1898,9 @@ mod tests {
         for t in [10.0, 4.55e9] {
             let from = Frame::Beacon(b);
             let here = [300.0, -200.0, 0.0];
-            let site = nav.landing_site(b, nav.world(from, here, t), t).unwrap();
+            let site = nav
+                .landing_site(b, nav.world(from, here, t), t, &[])
+                .unwrap();
             assert_eq!(nav.system_of(site), PROXIMA);
             let land = Warp {
                 from,
@@ -1770,6 +2006,107 @@ mod tests {
         assert!((orbit::length(n[0].1) / LIGHT_YEAR - 4.2465).abs() < 1e-6);
         // Proxima lies far south: the sky's south celestial pole is below the ecliptic.
         assert!(sky_direction(0.0, -90.0)[1] < -0.9);
+    }
+
+    /// No warp to a portal, or away from it by the autopilot's way, goes through its ring.
+    #[test]
+    fn warps_keep_clear_of_the_portals_rings() {
+        let nav = Nav::new();
+        let ring_clear = |warp: &Warp, gate: u16| {
+            for k in 0..=4_000 {
+                // Finely at both ends, where the ring is.
+                let u = k as f64 / 4_000.0;
+                let t = warp.start + warp.duration * u;
+                let (at, _) = nav.warp_position(warp, t);
+                let (origin, turn) = nav.frame_at(Frame::Beacon(gate), t);
+                let p = rotate(conjugate(turn), orbit::sub(at, origin));
+                let flat = p[0].hypot(p[1]);
+                if p[2].abs() < 6_000.0 {
+                    assert!(flat > f64::from(PORTAL_RADIUS) + 4_000.0, "{p:?}");
+                }
+            }
+        };
+        let boost = |from: Frame, at: [f32; 3], to: u16, t: f64| Warp {
+            from,
+            from_position: at,
+            to,
+            start: t,
+            duration: warp_duration(nav.warp_distance(from, at, to, t)),
+            way: Way::Boost,
+        };
+        assert_eq!(relays().len(), 36);
+        for (portal, shape) in PORTALS.iter().enumerate() {
+            let gate = portal_beacon(&nav.beacons, portal);
+            let mut used = std::collections::HashSet::new();
+            for (id, beacon) in (0u16..).zip(&nav.beacons) {
+                if beacon.system != shape.system || id == gate {
+                    continue;
+                }
+                for t in [0.0, 2.0e4, 4.0e6, 9.1e7] {
+                    let here = beacon.frame(id);
+                    let into = boost(here, arrival_base(beacon), gate, t);
+                    ring_clear(&into, gate);
+                    let place = nav.arrival_place(&into, 12).unwrap();
+                    let far = |a: [f32; 3]| (a[0].hypot(a[1])).hypot(a[2]);
+                    assert!((far(place.position) - PORTAL_RELAY).abs() < 400.0);
+                    used.insert(place.position.map(|v| (v / 1_000.0).round() as i32));
+                    // Straight from there into the ring.
+                    assert_eq!(round_to_ring(place.position), None);
+                    // Out of the other portal, and on to anywhere.
+                    let out = portal_exit(7);
+                    let from = match nav.round_the_ring(Frame::Beacon(gate), out, id, t) {
+                        Some(relay) => relay,
+                        None => out,
+                    };
+                    assert!(!nav.ring_in_the_way(Frame::Beacon(gate), from, id, t, 0.0));
+                    ring_clear_after(&nav, &boost(Frame::Beacon(gate), from, id, t), gate);
+                }
+            }
+            assert!(used.len() > 3, "{}", used.len());
+        }
+        // From the ring's own side, round by a relay.
+        assert!(round_to_ring([26_000.0, 0.0, 100.0]).is_some());
+        assert!(round_to_ring([0.0, 2_000.0, 30_000.0]).is_none());
+    }
+
+    /// Leaving from near the ring, a ship does not come back through it.
+    fn ring_clear_after(nav: &Nav, warp: &Warp, gate: u16) {
+        let local = |t: f64| {
+            let (at, _) = nav.warp_position(warp, t);
+            let (origin, turn) = nav.frame_at(Frame::Beacon(gate), t);
+            rotate(conjugate(turn), orbit::sub(at, origin))
+        };
+        let side = local(warp.start)[2].signum();
+        for k in 0..=4_000 {
+            let p = local(warp.start + warp.duration * k as f64 / 4_000.0);
+            if p[2] * side < 0.0 && orbit::length(p) < 120_000.0 {
+                assert!(p[0].hypot(p[1]) > f64::from(PORTAL_RADIUS) + 4_000.0);
+            }
+        }
+    }
+
+    #[test]
+    fn one_lands_beside_what_is_built_and_sees_it_where_it_is() {
+        let nav = Nav::new();
+        let earth = nav.beacons.iter().position(|b| b.en == "Earth").unwrap() as u16;
+        let t = 5.0e6;
+        let over = nav.beacon_world(earth, t);
+        let base = nav.landing_site(earth, over, t, &[]).unwrap();
+        // The same place again is taken.
+        let other = nav.landing_site(earth, over, t, &[(base, 20.0)]).unwrap();
+        assert_ne!(base, other);
+        let beside = nav.landing_beside(base, 15.0, &[(base, 15.0)]).unwrap();
+        let (_, _, terrain) = nav.body(earth).unwrap();
+        let site = Site::new(terrain, beside);
+        let (at, turn) = site.seen_from_here(base).unwrap();
+        let flat = at[0].hypot(at[2]);
+        assert!((25.0..600.0).contains(&flat), "{flat}");
+        // Its foot is on the ground seen from here, and it stands upright.
+        assert!((site.height(at[0], at[2]) - at[1]).abs() < 0.6);
+        assert!(turn[3].abs() > 0.99);
+        // Under that point, the very same column.
+        assert_eq!(site.frame_under(at[0], at[2]), base);
+        assert_eq!(site.seen_from_here(Frame::Station), None);
     }
 
     #[test]

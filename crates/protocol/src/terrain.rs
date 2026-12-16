@@ -202,7 +202,82 @@ impl Terrain {
             PlanetKind::GasGiant => 0.0,
         };
         let e = e.clamp(-1.0, 1.0) * self.relief;
+        let e = e + self.landforms(dir, e, cell);
         e + self.underfoot(dir, e, cell)
+    }
+
+    /// How strong its landforms are, 1 on a world the size of ours: a small moon's are lower.
+    fn vigour(&self) -> f64 {
+        (self.relief / 8_000.0).clamp(0.15, 1.1)
+    }
+
+    /// What makes a landscape, from tens of kilometres down to a few hundred metres: ranges and
+    /// their peaks, canyons, plateaus in steps, dunes, craters where no sea washes them away. Each
+    /// in regions of its own, with plains between them.
+    fn landforms(&self, dir: V3, elevation: f64, cell: f64) -> f64 {
+        if cell > 12_000.0 {
+            return 0.0;
+        }
+        let s = self.seed.wrapping_add(700);
+        let at = |wave: f64| dir.map(|c| c * self.radius / wave);
+        let shows = |wave: f64| wave > cell * 2.0;
+        let region = |k: u64, wave: f64, low: f64, high: f64| {
+            smoothstep(low, high, noise(s.wrapping_add(k), at(wave)))
+        };
+        // The octaves of a landform that show.
+        let keep = |wave: f64, octaves: u32| {
+            ((wave / (2.0 * cell.max(0.1))).max(1.0).log2() as u32 + 1).min(octaves)
+        };
+        let mut sum = 0.0;
+
+        // Ranges, jagged peaks on them.
+        let high = region(1, 210_000.0, -0.12, 0.22);
+        if high > 0.0 && shows(24_000.0) {
+            let crest = ridged(s.wrapping_add(10), at(24_000.0), 5, keep(24_000.0, 5));
+            sum += high * (crest * crest * 2_900.0 - 350.0);
+        }
+        // Lone massifs in the plains.
+        let lone = region(2, 38_000.0, 0.22, 0.5);
+        if lone > 0.0 && shows(5_200.0) {
+            let crest = ridged(s.wrapping_add(20), at(5_200.0), 5, keep(5_200.0, 5));
+            sum += lone * crest * crest * 900.0;
+        }
+        // Plateaus: rises cut in steps, a cliff between two.
+        let steps = region(3, 90_000.0, 0.02, 0.2);
+        if steps > 0.0 && shows(6_400.0) {
+            let rise = fbm(s.wrapping_add(30), at(6_400.0), 4, keep(6_400.0, 4)) * 5.0 + 2.5;
+            let step = rise.floor();
+            sum += steps * (step + smoothstep(0.62, 0.9, rise - step) - 2.5) * 115.0;
+        }
+        // Canyons: where a noise crosses zero, their walls steep and their floor flat.
+        let cut = region(4, 120_000.0, -0.05, 0.12);
+        if cut > 0.0 && shows(2_400.0) {
+            let bend = noise(s.wrapping_add(41), at(3_100.0)) * 0.05;
+            let off = (noise(s.wrapping_add(40), at(17_000.0)) + bend).abs();
+            sum -= cut * (1.0 - smoothstep(0.018, 0.062, off)) * 430.0;
+        }
+        // Hills everywhere, dunes in places.
+        if shows(1_700.0) {
+            sum += fbm(s.wrapping_add(50), at(1_700.0), 3, keep(1_700.0, 3))
+                * (70.0 + 150.0 * region(5, 60_000.0, -0.2, 0.3));
+        }
+        let sand = region(6, 45_000.0, 0.12, 0.3);
+        if sand > 0.0 && shows(260.0) {
+            let long = dir.map(|c| c * self.radius / 260.0);
+            let wave = noise(s.wrapping_add(60), [long[0], long[1] * 3.0, long[2]]);
+            sum += sand * (1.0 - wave.abs() * 2.0).max(0.0) * 16.0;
+        }
+        if !self.ocean {
+            for (k, wide) in [52_000.0, 11_000.0, 2_300.0, 420.0].into_iter().enumerate() {
+                if shows(wide * 0.3) {
+                    sum += crater(s.wrapping_add(80 + k as u64), at(wide)) * wide * 0.055;
+                }
+            }
+            return sum * self.vigour();
+        }
+        // Down to the beaches; canyons never under the sea.
+        let inland = smoothstep(10.0, 500.0, elevation);
+        (sum * self.vigour() * inland).max(-elevation.max(0.0) * 0.8)
     }
 
     /// What a person sees of the ground around them: rises of a few metres over tens or hundreds
@@ -241,7 +316,7 @@ impl Terrain {
         if self.kind == PlanetKind::GasGiant {
             0.0
         } else {
-            self.relief + 45.0
+            self.relief + 5_200.0 * self.vigour() + 45.0
         }
     }
 }
@@ -249,6 +324,32 @@ impl Terrain {
 fn smoothstep(low: f64, high: f64, x: f64) -> f64 {
     let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// Craters of one size class, one at most in each cell of a lattice, whole within it: how high the
+/// ground is there for a crater one cell wide, about -1 in its bowl, its rim above 0.
+fn crater(seed: u64, p: V3) -> f64 {
+    let cell = p.map(f64::floor);
+    let h = hash(seed, cell[0] as i64, cell[1] as i64, cell[2] as i64);
+    if h & 3 == 0 {
+        return 0.0;
+    }
+    let part = |shift: u32| ((h >> shift) & 0x3FF) as f64 / 1_023.0;
+    let radius = 0.12 + 0.3 * part(8) * part(18);
+    let place = |k: usize| radius + (1.0 - 2.0 * radius) * part(28 + 10 * k as u32);
+    let off = [0, 1, 2].map(|k| p[k] - cell[k] - place(k));
+    let d = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt() / radius;
+    if d >= 1.0 {
+        return 0.0;
+    }
+    // A flat floor, a wall up to the rim at 0.7, then down to the ground around.
+    let bowl = -1.0 + 1.35 * smoothstep(0.3, 0.7, d);
+    let shape = if d < 0.7 {
+        bowl
+    } else {
+        0.35 * (1.0 - smoothstep(0.7, 1.0, d))
+    };
+    shape * radius * 2.4
 }
 
 /// A well-mixed 64-bit hash of a lattice corner.
@@ -363,6 +464,34 @@ fn ridged(seed: u64, p: V3, octaves: u32, keep: u32) -> f64 {
 mod tests {
     use super::*;
     use crate::procgen::home_system;
+
+    #[test]
+    fn landscapes_have_relief_that_shows_from_the_ground() {
+        for terrain in [
+            Terrain::of(&crate::nav::proxima().planets[1]),
+            Terrain::of(&crate::sol::sol().planets[crate::nav::MARS]),
+        ] {
+            // How much the ground rises and falls within six kilometres.
+            let mut rises: Vec<f64> = directions(300)
+                .map(|dir| {
+                    let highs = (0..40).map(|k| {
+                        let a = k as f64 * 2.399_963;
+                        let r = 6_000.0 * (k as f64 / 40.0).sqrt() / terrain.radius;
+                        let near = unit([dir[0] + r * a.cos(), dir[1] + r * a.sin(), dir[2]]);
+                        terrain.height(near)
+                    });
+                    let (low, high) =
+                        highs.fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(v), h.max(v)));
+                    high - low
+                })
+                .collect();
+            rises.sort_by(f64::total_cmp);
+            println!("{:?}", [rises[30], rises[150], rises[270], rises[299]]);
+            assert!(rises[150] > 350.0, "half of it is flat: {}", rises[150]);
+            assert!(rises[270] > 900.0, "{}", rises[270]);
+            assert!(rises[15] < 350.0, "plains too: {}", rises[15]);
+        }
+    }
 
     fn directions(n: usize) -> impl Iterator<Item = V3> {
         // A Fibonacci sphere: evenly spread directions.

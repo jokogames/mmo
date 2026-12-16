@@ -76,10 +76,14 @@ pub enum Phase {
     /// Down to the ground asked for, and up from it: then flown as a warp is.
     Landing,
     Climbing,
+    /// Straight to a point of the frame one is in.
+    Flying,
     /// Landed: out of the ship.
     StepOut,
     /// Out of the station's neighbourhood first, up over its deck.
     Leaving,
+    /// Round a portal's ring by one of its relays, to where the way out is clear.
+    Round,
     /// Turning to where the warp goes.
     Align,
     /// Gathering speed up to cruising.
@@ -93,6 +97,15 @@ pub enum Phase {
     Jumping,
 }
 
+/// A point of a frame to fly to, how near it, and what is there.
+#[derive(Clone, Debug)]
+pub struct Goal {
+    pub frame: Frame,
+    pub at: Vec3,
+    pub stop: f32,
+    pub name: String,
+}
+
 /// The autopilot: where it goes, the legs left, what it is doing.
 #[derive(Resource, Default)]
 pub struct Autopilot {
@@ -102,6 +115,10 @@ pub struct Autopilot {
     waypoints: Vec<Vec3>,
     asked_at: f64,
     tries: u32,
+    /// The point flown to, when it is no beacon.
+    pub goal: Option<Goal>,
+    /// The base to land beside, when one was asked for.
+    pub base: Option<u64>,
     /// How fast the ship is being turned, radians a second.
     turning: f32,
     /// On foot: the nearest to the ship so far, and since when no nearer.
@@ -223,8 +240,14 @@ impl Autopilot {
 
     pub fn cancel(&mut self) {
         self.phase = Phase::Idle;
+        self.goal = None;
         self.legs.clear();
         self.waypoints.clear();
+    }
+
+    /// To a beacon, and down beside a base of that world.
+    pub fn beside(&mut self, base: Option<u64>) {
+        self.base = base;
     }
 
     /// Whether it is the player it moves, not their ship.
@@ -246,8 +269,42 @@ impl Autopilot {
         self.tries = 0;
     }
 
+    /// Straight to a point of the frame the ship is in, out of the hangar first.
+    pub fn fly_to(&mut self, goal: Goal, at: Vec3, now: f64) {
+        self.cancel();
+        self.target = None;
+        if at.distance(goal.at) <= goal.stop {
+            self.notice = Some((t("You are there", "Vous y êtes").into(), now + 3.0));
+            return;
+        }
+        if goal.frame == Frame::Station
+            && rules::in_hangar(at.to_array())
+            && !rules::in_hangar(goal.at.to_array())
+        {
+            let high = rules::HANGAR_FLIGHT_HEIGHT;
+            self.waypoints = vec![at.with_y(high), Vec3::new(at.x, high, rules::OUTSIDE_Z)];
+        }
+        self.phase = Phase::Flying;
+        self.stuck_since = now;
+        self.goal = Some(goal);
+    }
+
+    /// The same from on foot: to one's ship first.
+    pub fn fly_to_on_foot(&mut self, goal: Goal, now: f64) {
+        self.cancel();
+        self.target = None;
+        self.goal = Some(goal);
+        self.phase = Phase::Walking;
+        self.nearest = f32::INFINITY;
+        self.stuck_since = now;
+        self.tries = 0;
+    }
+
     /// At the controls, out of the hangar: the trip begun on foot goes on.
     pub fn depart(&mut self, cosmos: &Cosmos, frame: Frame, at: Vec3, now: f64) {
+        if let Some(goal) = self.goal.take().filter(|g| g.frame == frame) {
+            return self.fly_to(goal, at, now);
+        }
         match self.target {
             Some(to) => self.engage(cosmos, to, frame, at, now),
             None => self.cancel(),
@@ -264,6 +321,7 @@ impl Autopilot {
 
     /// Out of the ship, on the ground of where it was going: done.
     pub fn landed(&mut self, now: f64) {
+        self.base = None;
         if self.phase == Phase::StepOut {
             let name = self.name().unwrap_or_default();
             self.notice = Some((
@@ -352,7 +410,12 @@ impl Autopilot {
             Phase::Boarding => t("AUTOPILOT: DEPARTURE", "PILOTE AUTO : DÉPART"),
             Phase::Landing | Phase::StepOut => t("LANDING", "ATTERRISSAGE"),
             Phase::Climbing => t("TAKE-OFF", "DÉCOLLAGE"),
+            Phase::Flying => t("AUTOPILOT: STRAIGHT THERE", "PILOTE AUTO : EN ROUTE"),
             Phase::Leaving => t("LEAVING THE STATION", "SORTIE DE LA STATION"),
+            Phase::Round => t(
+                "AUTOPILOT: ROUND THE PORTAL",
+                "PILOTE AUTO : CONTOURNEMENT DU PORTAIL",
+            ),
             Phase::Align => t("AUTOPILOT: ALIGNING", "PILOTE AUTO : ALIGNEMENT"),
             Phase::Accelerate | Phase::Asked => t(
                 "AUTOPILOT: GATHERING SPEED",
@@ -424,7 +487,11 @@ impl Autopilot {
         };
         // Which way the beacon of the next warp is, in the ship's frame.
         let toward = |id: u16| {
-            let target = DVec3::from_array(cosmos.nav.beacon_world(id, universe));
+            let from = at.translation.to_array();
+            let target = cosmos
+                .nav
+                .arrival_world(frame, from, id, universe, universe);
+            let target = DVec3::from_array(target);
             let here =
                 DVec3::from_array(cosmos.nav.world(frame, at.translation.to_array(), universe));
             let (_, turn) = cosmos.nav.frame_at(frame, universe);
@@ -442,7 +509,68 @@ impl Autopilot {
                 let (turned, _) = face(next - at.translation);
                 Some((ahead, turned, false))
             }
+            (Phase::Flying, _) => {
+                let Some(goal) = self.goal.clone().filter(|g| g.frame == frame) else {
+                    self.cancel();
+                    return None;
+                };
+                if let Some(next) = self.waypoints.first()
+                    && next.distance(at.translation) < 12.0
+                {
+                    self.waypoints.remove(0);
+                }
+                let last = self.waypoints.is_empty();
+                let to = self.waypoints.first().copied().unwrap_or(goal.at) - at.translation;
+                let left = to.length() - if last { goal.stop } else { 0.0 };
+                if last && left < 2.0 {
+                    self.cancel();
+                    self.notice = Some((
+                        format!("{} {}", t("Arrived:", "Arrivée :"), goal.name),
+                        now + 4.0,
+                    ));
+                    return Some((Vec3::ZERO, at.rotation, false));
+                }
+                let (turned, angle) = face(to);
+                if velocity.length() > 2.0 || angle > 0.3 {
+                    self.stuck_since = now;
+                } else if now - self.stuck_since > 5.0 {
+                    self.cancel();
+                    let blocked = t("The way is blocked", "Le chemin est bloqué");
+                    self.notice = Some((blocked.into(), now + 4.0));
+                    return None;
+                }
+                // Fast from afar, and slower as it comes near: it stops there, not beyond.
+                let share = ((left * 90.0).sqrt() / rules::CRUISE_SPEED).clamp(0.04, 1.0);
+                let share = if last { share } else { share.min(0.3) };
+                let thrust = if angle < 0.4 {
+                    ahead * share
+                } else {
+                    Vec3::ZERO
+                };
+                Some((thrust, turned, last && left > 3_000.0 && angle < 0.1))
+            }
+            (Phase::Round, _) => {
+                let Some(&next) = self.waypoints.first() else {
+                    self.phase = Phase::Align;
+                    return Some((Vec3::ZERO, at.rotation, false));
+                };
+                let to = next - at.translation;
+                if to.length() < 1_200.0 {
+                    self.waypoints.remove(0);
+                }
+                let (turned, angle) = face(to);
+                // Round first, then fast, and no faster than it can stop there.
+                let thrust = if angle < 0.5 { ahead } else { Vec3::ZERO };
+                Some((thrust, turned, to.length() > 5_000.0))
+            }
             (Phase::Align, Some(Leg::Warp(id))) => {
+                // Never through a portal's ring.
+                let here = at.translation.to_array();
+                if let Some(relay) = cosmos.nav.round_the_ring(frame, here, id, universe) {
+                    self.waypoints = vec![Vec3::from_array(relay)];
+                    self.phase = Phase::Round;
+                    return Some((Vec3::ZERO, at.rotation, false));
+                }
                 let (turned, angle) = face(toward(id));
                 if angle < 0.04 {
                     self.phase = Phase::Accelerate;
@@ -475,8 +603,13 @@ impl Autopilot {
                 Some((ahead, turned, false))
             }
             (Phase::Approach | Phase::Jumping, Some(Leg::Jump(_))) => {
-                // Into the ring's middle, along its axis.
-                let (turned, _) = face(-at.translation);
+                // Into the ring's middle; from beside the ring, round by a relay first.
+                let here = at.translation;
+                if let Some(relay) = nav::round_to_ring(here.to_array()) {
+                    let (turned, _) = face(Vec3::from_array(relay) - here);
+                    return Some((ahead, turned, true));
+                }
+                let (turned, _) = face(-here);
                 if nav::in_portal(at.translation.to_array()) {
                     if self.phase == Phase::Approach || now - self.asked_at > 0.2 {
                         send(ClientMessage::Jump { ship });
@@ -499,7 +632,11 @@ impl Autopilot {
                     }
                     self.asked_at = now;
                     send(match leg {
-                        Leg::Land(body) => ClientMessage::Land { ship, body },
+                        Leg::Land(body) => ClientMessage::Land {
+                            ship,
+                            body,
+                            base: self.base,
+                        },
                         _ => ClientMessage::Climb { ship },
                     });
                 }
@@ -864,6 +1001,7 @@ fn pick(
         let right = panel.open && buttons.just_pressed(MouseButton::Right);
         if right && *interaction != Interaction::None {
             panel.picked = Some(row.0);
+            autopilot.base = None;
             go = true;
         }
     }
@@ -884,22 +1022,41 @@ fn pick(
         autopilot.notice = Some((pick.into(), now + 3.0));
         return;
     };
-    if helm.ship.is_none() {
-        let from = players.single().map_or(Frame::Station, |f| f.frame);
-        autopilot.engage_on_foot(&cosmos, to, from, now);
-        panel.open = false;
-    } else if let Ok((ship, at)) = ships.single()
-        && !passage.holds(now)
-    {
-        if ship.warp.is_some() {
-            let busy = t("Stop first (X)", "Arrêtez d'abord le vaisseau (X)");
-            autopilot.notice = Some((busy.into(), now + 3.0));
-            return;
-        }
-        autopilot.engage(&cosmos, to, ship.frame, at.translation, now);
-        // Off: the view is the pilot's again.
+    let flown = ships.single().ok().filter(|_| helm.ship.is_some());
+    if helm.ship.is_some() && flown.is_none() {
+        return;
+    }
+    let from = players.single().map_or(Frame::Station, |f| f.frame);
+    if set_off(&mut autopilot, &cosmos, &passage, to, flown, from, now) {
+        // Off: the view is the player's again.
         panel.open = false;
     }
+}
+
+/// Off to a beacon: at the controls of a ship, or on foot to one's ship first. Whether it could.
+pub fn set_off(
+    autopilot: &mut Autopilot,
+    cosmos: &Cosmos,
+    passage: &Passage,
+    to: u16,
+    flown: Option<(&Ship, &Transform)>,
+    feet: Frame,
+    now: f64,
+) -> bool {
+    let Some((ship, at)) = flown else {
+        autopilot.engage_on_foot(cosmos, to, feet, now);
+        return true;
+    };
+    if passage.holds(now) {
+        return false;
+    }
+    if ship.warp.is_some() {
+        let busy = t("Stop first (X)", "Arrêtez d'abord le vaisseau (X)");
+        autopilot.notice = Some((busy.into(), now + 3.0));
+        return false;
+    }
+    autopilot.engage(cosmos, to, ship.frame, at.translation, now);
+    true
 }
 
 /// How near its ship the player asks for its controls, a little short of what the server allows.
@@ -1242,7 +1399,7 @@ fn tunnel(
 
 /// A streak of light of the ultra-boost, where it is about the camera.
 #[derive(Component)]
-struct Streak(Vec3);
+struct Streak(Vec3, f32);
 
 fn spawn_streaks(
     mut commands: Commands,
@@ -1263,13 +1420,16 @@ fn spawn_streaks(
             .wrapping_add(1_442_695_040_888_963_407);
         ((state >> 40) as f32) / (1u64 << 24) as f32
     };
-    for _ in 0..180 {
+    for k in 0..180 {
         let a = random() * std::f32::consts::TAU;
         let r = 6.0 + random() * 40.0;
         let z = -420.0 + random() * 440.0;
         commands.spawn((
             InGame,
-            Streak(Vec3::new(a.cos() * r, a.sin() * r, z)),
+            Streak(
+                Vec3::new(a.cos() * r, a.sin() * r, z),
+                (k as f32 + 0.5) / 180.0,
+            ),
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),
             Transform::default(),
@@ -1283,6 +1443,7 @@ fn streaks(
     time: Res<Time>,
     camera: Query<&Transform, (With<crate::sky::MainCamera>, Without<Streak>)>,
     flown: Query<&Ship, With<Helmed>>,
+    graphics: Res<crate::graphics::Graphics>,
     mut streaks: Query<(&mut Streak, &mut Transform, &mut Visibility)>,
 ) {
     // (Not going down to a world, nor up from it.)
@@ -1293,7 +1454,9 @@ fn streaks(
         return;
     };
     let dt = time.delta_secs();
+    let share = graphics.streaks();
     for (mut streak, mut at, mut seen) in &mut streaks {
+        let warping = warping && streak.1 < share;
         seen.set_if_neq(if warping {
             Visibility::Inherited
         } else {

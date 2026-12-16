@@ -341,6 +341,7 @@ fn voyage(
     autopilot: Res<Autopilot>,
     trail: Res<Trail>,
     flown: Query<(&Ship, &GlobalTransform), With<Helmed>>,
+    places: Query<(&Ship, &Transform), With<Helmed>>,
     mut panels: Query<&mut Visibility, (With<VoyagePanel>, Without<StopHint>)>,
     mut hints: Query<&mut Visibility, With<StopHint>>,
     mut gauges: Query<&mut Gauge, With<VoyageGauge>>,
@@ -351,6 +352,7 @@ fn voyage(
     };
     let universe = session.universe_time(&time);
     let flown = flown.single().ok();
+    let flown_at = places.single().ok();
     let warp = flown.and_then(|(ship, _)| ship.warp);
     let held = warp.is_some_and(|w| !cosmos.nav.may_stop(&w, universe));
     for mut hint in &mut hints {
@@ -370,9 +372,23 @@ fn voyage(
         say(
             &mut texts,
             Says::Destination,
-            beacon.map_or("", |b| b.name(french())),
+            match &autopilot.goal {
+                Some(goal) => &goal.name,
+                None => beacon.map_or("", |b| b.name(french())),
+            },
         );
         say(&mut texts, Says::Left, &left);
+        say(&mut texts, Says::Arrival, "");
+        Gauge::show(&mut gauge, 0.0, ACCENT);
+        return;
+    }
+    if let (Some((_, at)), Some(goal), None) = (flown_at, &autopilot.goal, warp) {
+        // Straight to something near.
+        seen.set_if_neq(Visibility::Inherited);
+        let left = (at.translation.distance(goal.at) - goal.stop).max(0.0);
+        say(&mut texts, Says::Doing, autopilot.doing());
+        say(&mut texts, Says::Destination, &goal.name);
+        say(&mut texts, Says::Left, &distance_text(left.into()));
         say(&mut texts, Says::Arrival, "");
         Gauge::show(&mut gauge, 0.0, ACCENT);
         return;

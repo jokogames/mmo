@@ -211,6 +211,11 @@ fn spawn_menu(
                 row.spawn(button(DiceButton, t("Random", "Au hasard"), false));
             });
             root.spawn(button(ConnectButton, t("BOARD", "EMBARQUER"), true));
+            root.spawn(button(
+                crate::settings::OpensSettings,
+                t("Graphics settings", "Paramètres graphiques"),
+                false,
+            ));
             root.spawn((
                 StatusText,
                 label(

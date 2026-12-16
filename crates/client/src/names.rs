@@ -18,7 +18,8 @@ pub struct NamesPlugin;
 
 impl Plugin for NamesPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(Screen::Playing), spawn_names)
+        app.init_resource::<Labels>()
+            .add_systems(OnEnter(Screen::Playing), spawn_names)
             .add_systems(
                 PostUpdate,
                 name_bodies
@@ -66,10 +67,12 @@ fn spawn_names(mut commands: Commands) {
 
 /// A body that has a name: where it is from the view, its radius, and how much its name matters
 /// (least first).
-struct Named {
-    name: &'static str,
-    from_view: DVec3,
-    radius: f64,
+pub struct Named {
+    pub name: &'static str,
+    /// Its beacon, if one can go there.
+    pub beacon: Option<u16>,
+    pub from_view: DVec3,
+    pub radius: f64,
     rank: u8,
 }
 
@@ -83,8 +86,22 @@ fn hidden(body: &Named, all: &[Named]) -> bool {
     })
 }
 
+/// A star of another system, in the player's language.
+pub fn neighbour_name(name: &'static str) -> &'static str {
+    match name {
+        "Sun" => t("The Sun", "Le Soleil"),
+        "Alpha Centauri A" => t("Alpha Centauri A", "Alpha du Centaure A"),
+        "Alpha Centauri B" => t("Alpha Centauri B", "Alpha du Centaure B"),
+        other => other,
+    }
+}
+
+/// The names written over the view now: where (for a click on one), and whose they are.
+#[derive(Resource, Default)]
+pub struct Labels(pub Vec<(Rect, &'static str, Option<u16>)>);
+
 /// Every body that has a name in the system shown, from a point of it.
-fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u16>) -> Vec<Named> {
+pub fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u16>) -> Vec<Named> {
     let system = cosmos.system();
     let french = french();
     let mut all: Vec<Named> = (0u16..)
@@ -113,6 +130,7 @@ fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u16>) -> V
             };
             Named {
                 name: beacon.name(french),
+                beacon: Some(id),
                 from_view: DVec3::from_array(at) - view,
                 radius,
                 rank: if target == Some(id) { 0 } else { rank },
@@ -121,12 +139,8 @@ fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u16>) -> V
         .collect();
     for (name, at, radius, _) in nav::neighbours(cosmos.shown) {
         all.push(Named {
-            name: match name {
-                "Sun" => t("The Sun", "Le Soleil"),
-                "Alpha Centauri A" => t("Alpha Centauri A", "Alpha du Centaure A"),
-                "Alpha Centauri B" => t("Alpha Centauri B", "Alpha du Centaure B"),
-                other => other,
-            },
+            name: neighbour_name(name),
+            beacon: None,
             from_view: DVec3::from_array(at) - view,
             radius,
             rank: 3,
@@ -137,12 +151,13 @@ fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u16>) -> V
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn name_bodies(
-    time: Res<Time>,
+    (time, graphics): (Res<Time>, Res<crate::graphics::Graphics>),
     session: Res<Session>,
     cosmos: Res<Cosmos>,
     origin: Res<Origin>,
     autopilot: Res<Autopilot>,
     passage: Res<Passage>,
+    mut labels: ResMut<Labels>,
     flown: Query<&Ship, With<Helmed>>,
     cameras: Query<(&Camera, &Transform, &Projection), With<MainCamera>>,
     mut tags: Query<(
@@ -155,6 +170,7 @@ fn name_bodies(
 ) {
     // What is shown: a text, where (its top left corner), and whether it is the destination's.
     let mut shown: Vec<(String, Vec2, bool)> = Vec::new();
+    labels.0.clear();
     if !flown.is_empty()
         && !passage.in_tunnel(time.elapsed_secs_f64())
         && let Ok((camera, eye, projection)) = cameras.single()
@@ -213,9 +229,14 @@ fn name_bodies(
             } else {
                 distance_text(far)
             };
+            let middle = corner + Vec2::new(WIDTH, HEIGHT) * 0.5;
+            let place = Rect::from_center_size(middle, Vec2::new(width(body.name), HEIGHT));
+            labels.0.push((place, body.name, body.beacon));
             shown.push((format!("{}\n{far}", body.name), corner, body.rank == 0));
         }
     }
+    shown.truncate(graphics.bodies());
+    labels.0.truncate(graphics.bodies());
     for (tag, mut text, mut color, mut node, mut seen) in &mut tags {
         let Some((line, at, target)) = shown.get(tag.0) else {
             seen.set_if_neq(Visibility::Hidden);
@@ -251,6 +272,7 @@ mod tests {
         assert!(proxima.iter().any(|b| b.name.contains("Alpha")));
         let at = |x: f64, y: f64, radius: f64| Named {
             name: "",
+            beacon: None,
             from_view: DVec3::new(x, y, 0.0),
             radius,
             rank: 2,

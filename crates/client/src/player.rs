@@ -225,6 +225,8 @@ fn grab_cursor(
     interactions: Query<&Interaction>,
     journal: Option<ResMut<crate::journal::Journal>>,
     mut places: ResMut<crate::travel::NavPanel>,
+    mut settings: ResMut<crate::settings::Settings>,
+    context: Res<crate::context::Context>,
     mut mouse: ResMut<Mouse>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
@@ -241,11 +243,19 @@ fn grab_cursor(
         mouse.taken = false;
     }
     // A click in the game, or Escape, also closes what is open over it.
-    if (click || keys.just_pressed(KeyCode::Escape)) && (journal.open || places.open) {
-        journal.open = false;
-        places.open = false;
+    if click || keys.just_pressed(KeyCode::Escape) {
+        if journal.open {
+            journal.open = false;
+        }
+        if places.open {
+            places.open = false;
+        }
+        if settings.open {
+            settings.open = false;
+        }
     }
-    let held = mouse.taken && !alt && !journal.open && !places.open;
+    let open = journal.open || places.open || settings.open || context.open.is_some();
+    let held = mouse.taken && !alt && !open;
     let wanted = if held {
         CursorGrabMode::Locked
     } else {
@@ -276,6 +286,7 @@ fn look(
     buttons: Res<ButtonInput<MouseButton>>,
     windows: Query<&CursorOptions, With<PrimaryWindow>>,
     compas: Option<Res<crate::compas::Compas>>,
+    settings: Res<crate::settings::Settings>,
     mut rig: ResMut<CameraRig>,
 ) {
     let building = compas.is_some_and(|c| c.active);
@@ -290,7 +301,7 @@ fn look(
         rig.pitch = (rig.pitch - motion.delta.y * LOOK_SENSITIVITY).clamp(low, high);
     }
     // In build mode the wheel goes through the paints.
-    if building {
+    if building || settings.open {
         return;
     }
     let lines = match scroll.unit {
@@ -660,17 +671,17 @@ pub fn follow_camera(
     }
     *flown = None;
     let look = Quat::from_rotation_y(rig.yaw) * Quat::from_rotation_x(rig.pitch);
-    // In build mode, the view is the Compas's own.
-    if let Some(compas) = compas.filter(|c| c.active) {
-        camera.translation = station.translation + station.rotation * compas.at;
-        camera.rotation = station.rotation * look;
-        return;
-    }
     // The frame the player stands in: the station's, or that of a world's ground.
     let frame = parent
         .and_then(|p| frames.get(p.parent()).ok())
         .copied()
         .unwrap_or(*station);
+    // In build mode, the view is the Compas's own.
+    if let Some(compas) = compas.filter(|c| c.active) {
+        camera.translation = frame.translation + frame.rotation * compas.at;
+        camera.rotation = frame.rotation * look;
+        return;
+    }
     let target = player.translation + Vec3::Y * EYE;
     // Pulled in when a wall stands between the player and the camera.
     let back = look * Vec3::Z;

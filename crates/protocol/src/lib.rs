@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 14;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -104,9 +104,18 @@ pub enum ClientMessage {
     },
     /// Down to the ground of the planet or moon whose beacon the ship the player pilots is at, or
     /// up from it: flown as a warp is ([`ServerMessage::ShipWarped`]).
+    /// `base`: beside which of that world's bases; none for the last one started there, if any.
     Land {
         ship: u64,
         body: u16,
+        #[serde(default)]
+        base: Option<u64>,
+    },
+    /// The first voxel of a new base, set on the ground of a world near the player: its frame is
+    /// that of the ground under it. Everyone is told with [`ServerMessage::ShipAdded`].
+    Found {
+        frame: nav::Frame,
+        voxel: u8,
     },
     Climb {
         ship: u64,
@@ -163,6 +172,13 @@ pub const MAX_SHIP_DISTANCE: f32 = 100_000.0;
 /// How far from its core a ship's voxels may be, in voxels (a quarter of a metre: 64 m).
 pub const MAX_SHIP_REACH: i32 = 256;
 
+/// The same for a base's, from its first voxel (120 m).
+pub const MAX_BASE_REACH: i32 = 480;
+
+/// How far from its frame's origin the middle of a base's first voxel is, straight up: half a
+/// voxel, so that it stands on the ground.
+pub const BASE_FOOT: f32 = 0.125;
+
 /// A ship: voxels in a grid of their own around its core (its piloting post, always at the
 /// origin and not among `voxels`), which anyone can fly (one at a time) and build on.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -187,6 +203,10 @@ pub struct Ship {
     /// Ore in its hold.
     #[serde(default)]
     pub hold: u32,
+    /// Built on the ground of a world: it has no core (all its voxels are among `voxels`), nobody
+    /// flies it, and it is gone once its last voxel is taken off.
+    #[serde(default)]
+    pub base: bool,
 }
 
 /// Where a player stands: metres in the station's own frame (its deck at y = 0, its up along +y) or

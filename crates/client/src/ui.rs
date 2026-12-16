@@ -239,9 +239,12 @@ pub enum Icon {
     Keys,
     Build,
     Star,
+    Sun,
+    Sliders,
+    Info,
 }
 
-const ICONS: [Icon; 13] = [
+const ICONS: [Icon; 16] = [
     Icon::Journal,
     Icon::Compass,
     Icon::Ship,
@@ -255,6 +258,9 @@ const ICONS: [Icon; 13] = [
     Icon::Keys,
     Icon::Build,
     Icon::Star,
+    Icon::Sun,
+    Icon::Sliders,
+    Icon::Info,
 ];
 
 /// The icons, white on nothing, tinted where they are used.
@@ -365,6 +371,24 @@ fn inside(icon: Icon, p: Vec2) -> bool {
             [0.90, 0.23],
             [0.25, 0.28],
         ]),
+        // Its disc and eight rays.
+        Icon::Sun => {
+            let r = p.length();
+            let a = p.y.atan2(p.x) / std::f32::consts::FRAC_PI_4;
+            let aside = (a - a.round()).abs() * std::f32::consts::FRAC_PI_4 * r;
+            r < 0.42 || ((0.58..0.9).contains(&r) && aside < 0.085)
+        }
+        // An i in a circle.
+        Icon::Info => {
+            let r = p.length();
+            (0.74..0.92).contains(&r)
+                || disc([0.0, 0.4], 0.13)
+                || line([0.0, 0.08], [0.0, -0.42], 0.1)
+        }
+        // Three lines, a knob on each.
+        Icon::Sliders => [(0.56, -0.36), (0.0, 0.34), (-0.56, -0.1)]
+            .iter()
+            .any(|(y, x)| line([-0.8, *y], [0.8, *y], 0.075) || disc([*x, *y], 0.2)),
         // A shuttle from above, nose up.
         Icon::Ship => shape(&[
             [0.0, 0.88],

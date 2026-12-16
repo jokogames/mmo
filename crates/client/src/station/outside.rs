@@ -398,20 +398,21 @@ fn spokes() -> Vec<Link> {
 }
 
 /// The causeway from the apron's prow to the Nave, straight ahead of the spaceport's mouth: a
-/// road of marble between gilded balustrades and lamps, on arches.
+/// road of white panels between chrome balustrades and lamps. A plain slab: nothing weighs out
+/// here, so nothing holds it up.
 fn causeway(grid: &mut Grid, p: &Paints) {
     let s = grid.scale;
     let (z_near, z_far) = (APRON.2, NAVE.y + NAVE_FRONT);
-    let (half_w, top, bottom, span) = (40.0, -0.5, -320.0, 96.0);
+    let (half_w, top, thick, span) = (40.0, -0.5, 14.0, 96.0);
     grid.shape(
-        Vec3::new(HUB.x - half_w, bottom, z_far),
+        Vec3::new(HUB.x - half_w, top - thick, z_far),
         Vec3::new(HUB.x + half_w, top + 3.0 * s, z_near),
         |c| {
             let across = (c.x - HUB.x).abs();
             let u = (c.z - z_near).rem_euclid(span) / span;
             let edge = across > half_w - s;
             if c.y > top {
-                // Balustrades, and a lamp at every pier.
+                // Balustrades, and a lamp every so often.
                 let lamp = u < s / span;
                 return edge.then_some(if lamp {
                     p.neon_cyan
@@ -430,10 +431,7 @@ fn causeway(grid: &mut Grid, p: &Paints) {
                     p.panel
                 });
             }
-            // Piers between arches, deep at the piers, shallow at mid span.
-            let depth = 12.0 + 140.0 * (2.0 * u - 1.0).powi(2);
-            let pier = !(0.12..=0.88).contains(&u);
-            (pier || c.y > top - depth).then_some(if pier { p.pale } else { p.panel })
+            Some(if edge { p.pale } else { p.panel })
         },
     );
 }
@@ -647,17 +645,16 @@ fn tower(grid: &mut Grid, p: &Paints, foot: Vec3, half: f32, height: f32, seed: 
     );
 }
 
-/// A covered skyway between two towers at a height: a gallery lit along its sides, a gilded
-/// roof, and an arch beneath springing from both towers.
+/// A covered skyway between two towers at a height: a straight gallery lit along its sides, under
+/// a chrome-edged roof. Nothing beneath it: without gravity out here, it needs no arch.
 fn skyway(grid: &mut Grid, p: &Paints, a: Vec2, b: Vec2, y: f32, half_w: f32, gallery_h: f32) {
     let s = grid.scale;
-    let sag = (a.distance(b) * 0.18).min(30.0 * s);
     let along = (b - a).normalize();
     let length = a.distance(b);
     let lo = a.min(b) - Vec2::splat(half_w + s);
     let hi = a.max(b) + Vec2::splat(half_w + s);
     grid.shape(
-        Vec3::new(lo.x, y - sag - s, lo.y),
+        Vec3::new(lo.x, y - s, lo.y),
         Vec3::new(hi.x, y + gallery_h + s, hi.y),
         |c| {
             let q = Vec2::new(c.x, c.z) - a;
@@ -667,11 +664,8 @@ fn skyway(grid: &mut Grid, p: &Paints, a: Vec2, b: Vec2, y: f32, half_w: f32, ga
                 return None;
             }
             let h = c.y - y;
-            let u = t / length;
-            // The arch's underside: down at the towers, up to the gallery in the middle.
-            let arch = -sag * (1.0 - 4.0 * u * (1.0 - u));
             if h < 0.0 {
-                return (h > arch && h < arch + 2.0 * s).then_some(p.pale);
+                return None;
             }
             if h < s {
                 return Some(p.panel);

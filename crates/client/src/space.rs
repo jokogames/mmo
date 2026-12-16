@@ -265,6 +265,11 @@ pub fn distance_live(metres: f64) -> String {
     }
 }
 
+/// A number with so many decimals, as it is written in the player's language.
+pub fn number(value: f64, decimals: usize) -> String {
+    decimal(format!("{value:.decimals$}"))
+}
+
 /// A number as it is written in the player's language.
 fn decimal(number: String) -> String {
     if crate::lang::french() {
