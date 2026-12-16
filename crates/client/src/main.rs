@@ -32,6 +32,9 @@ mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod update;
 mod voxel;
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod window_icon;
 
@@ -101,6 +104,11 @@ fn page_server() -> String {
 }
 
 fn main() {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web::start_once();
+        web::reserve_memory();
+    }
     #[cfg(not(target_arch = "wasm32"))]
     update::on_launch();
     #[cfg(not(target_arch = "wasm32"))]
@@ -232,6 +240,8 @@ fn main() {
     if look_for_updates {
         update::look_in_background();
     }
+    #[cfg(target_arch = "wasm32")]
+    app.add_plugins(web::WebPlugin);
     app.run();
 }
 

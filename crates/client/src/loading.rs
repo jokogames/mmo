@@ -5,6 +5,7 @@
 //! the screen waits until no pipeline is left compiling. It then fades out and the player moves.
 
 use crate::lang::t;
+use bevy::material::descriptor::PipelineDescriptor;
 use bevy::prelude::*;
 use bevy::render::render_resource::PipelineCache;
 use bevy::render::{ExtractSchedule, MainWorld, RenderApp};
@@ -23,6 +24,10 @@ const LOADING_TRIANGLES_PER_FRAME: usize = 100_000;
 const SWEEP_SECONDS: f32 = 2.4;
 /// Frames in a row with nothing left to compile nor to send before the screen goes.
 const CALM_FRAMES: u32 = 10;
+/// Frames in a row with the same pipelines waiting and no other work, in the browser, before they
+/// are left: there a pipeline is compiled within the frame that starts it, so one still waiting
+/// lacks a shader Bevy does not load in a browser, and will wait for ever.
+const STUCK_FRAMES: u32 = 30;
 /// Past this, the screen goes whatever is left: never stuck on a driver that keeps compiling.
 const GIVE_UP_SECONDS: f64 = 90.0;
 const FADE_SECONDS: f64 = 0.8;
@@ -65,7 +70,7 @@ pub struct Arrived(pub f64);
 
 /// Pipelines the render world is still compiling, as it last told.
 #[derive(Resource, Default)]
-struct WaitingPipelines(usize);
+struct WaitingPipelines(Vec<String>);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Phase {
@@ -73,8 +78,9 @@ enum Phase {
     Build,
     /// The view turning around the player, from this yaw and pitch, since then.
     Sweep { yaw: f32, pitch: f32, since: f64 },
-    /// Waiting for the last pipelines, calm for so many frames.
-    Settle { calm: u32 },
+    /// Waiting for the last pipelines, calm for so many frames, so many left unchanged for so
+    /// many.
+    Settle { calm: u32, left: usize, same: u32 },
 }
 
 #[derive(Resource)]
@@ -198,7 +204,7 @@ fn fraction(phase: Phase, work: usize, most_work: usize, turned: f32) -> f32 {
             BUILD_SHARE * built
         }
         Phase::Sweep { .. } => BUILD_SHARE + SWEEP_SHARE * turned.clamp(0.0, 1.0),
-        Phase::Settle { calm } => {
+        Phase::Settle { calm, .. } => {
             BUILD_SHARE
                 + SWEEP_SHARE
                 + (1.0 - BUILD_SHARE - SWEEP_SHARE) * (calm as f32 / CALM_FRAMES as f32).min(1.0)
@@ -249,27 +255,42 @@ fn progress(
             (rig.yaw, rig.pitch) = sweep_view(yaw, t);
             if t >= 1.0 {
                 (rig.yaw, rig.pitch) = (yaw, pitch);
-                loading.phase = Phase::Settle { calm: 0 };
+                loading.phase = Phase::Settle {
+                    calm: 0,
+                    left: 0,
+                    same: 0,
+                };
             }
         }
-        Phase::Settle { calm } => {
-            let calm = if work == 0 && waiting.0 == 0 {
-                calm + 1
-            } else {
-                0
+        Phase::Settle { calm, left, same } => {
+            let now_left = waiting.0.len();
+            loading.phase = Phase::Settle {
+                calm: if work == 0 && now_left == 0 {
+                    calm + 1
+                } else {
+                    0
+                },
+                left: now_left,
+                same: if work == 0 && now_left == left {
+                    same + 1
+                } else {
+                    0
+                },
             };
-            loading.phase = Phase::Settle { calm };
         }
         Phase::Build => {}
     }
-    let done = matches!(loading.phase, Phase::Settle { calm } if calm >= CALM_FRAMES);
-    if !done && !given_up {
+    let done = matches!(loading.phase, Phase::Settle { calm, .. } if calm >= CALM_FRAMES);
+    let stuck = cfg!(target_arch = "wasm32")
+        && matches!(loading.phase, Phase::Settle { same, .. } if same >= STUCK_FRAMES);
+    if !done && !stuck && !given_up {
         return;
     }
-    if given_up && !done {
+    if !done {
         warn!(
-            "loading gave up after {GIVE_UP_SECONDS} s: {work} meshes and {} pipelines left",
-            waiting.0
+            "loading gave up: {work} meshes and {} pipelines left ({})",
+            waiting.0.len(),
+            waiting.0.join(", ")
         );
     }
     info!("loaded in {:.1} s", now - loading.started);
@@ -364,8 +385,23 @@ fn forget(
 
 fn count_waiting_pipelines(mut main: ResMut<MainWorld>, cache: Res<PipelineCache>) {
     if let Some(mut waiting) = main.get_resource_mut::<WaitingPipelines>() {
-        waiting.0 = cache.waiting_pipelines().count();
+        let left: Vec<_> = cache.waiting_pipelines().collect();
+        if left.is_empty() && waiting.0.is_empty() {
+            return;
+        }
+        waiting.0 = left.into_iter().map(|id| name_of(&cache, id)).collect();
     }
+}
+
+/// What a waiting pipeline is for, told when the loading gives up on it.
+fn name_of(cache: &PipelineCache, id: usize) -> String {
+    match cache.pipelines().nth(id).map(|p| &p.descriptor) {
+        Some(PipelineDescriptor::RenderPipelineDescriptor(d)) => d.label.as_deref(),
+        Some(PipelineDescriptor::ComputePipelineDescriptor(d)) => d.label.as_deref(),
+        None => None,
+    }
+    .unwrap_or("unnamed")
+    .to_string()
 }
 
 #[cfg(test)]
@@ -395,7 +431,16 @@ mod tests {
             last = fill;
         }
         for calm in 0..=CALM_FRAMES + 3 {
-            let fill = fraction(Phase::Settle { calm }, 0, 100, 1.0);
+            let fill = fraction(
+                Phase::Settle {
+                    calm,
+                    left: 0,
+                    same: 0,
+                },
+                0,
+                100,
+                1.0,
+            );
             assert!(fill >= last);
             last = fill;
         }

@@ -708,6 +708,10 @@ pub fn redraw_bodies(
 ) {
     let mut budget = most.0;
     for (entity, mut body) in &mut bodies {
+        // (Left untouched, so that what follows its changes does not run every frame.)
+        if budget == 0 || body.dirty.is_empty() {
+            continue;
+        }
         let body = &mut *body;
         while budget > 0 {
             let Some(region) = body.dirty.iter().next().copied() else {

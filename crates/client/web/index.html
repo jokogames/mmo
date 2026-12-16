@@ -37,6 +37,22 @@
     <b lang="en">ETERNAL ENCOUNTER</b><b lang="fr">ÉTERNELLE RENCONTRE</b>
     <span><i lang="en">Loading. The first visit takes a moment: the game prepares its graphics.</i><i lang="fr">Chargement. La première visite prend un moment : le jeu prépare ses graphismes.</i></span>
   </div>
+  <script>
+    // Browsers keep a page silent until it is clicked or a key is pressed: the sound then starts.
+    // Before the game's module is loaded, which takes the browser's AudioContext as it finds it.
+    const Native = window.AudioContext || window.webkitAudioContext;
+    if (Native) {
+      const heard = [];
+      window.AudioContext = class extends Native {
+        constructor(...options) {
+          super(...options);
+          heard.push(this);
+        }
+      };
+      const wake = () => heard.forEach((c) => { if (c.state === "suspended") c.resume(); });
+      for (const event of ["pointerdown", "keydown"]) addEventListener(event, wake, true);
+    }
+  </script>
   <script type="module">
     import init from "./mmo-client.js";
 
@@ -71,20 +87,6 @@
 
     // A right click turns the view: the browser's own menu must not open over the game.
     document.addEventListener("contextmenu", (event) => event.preventDefault());
-
-    // Browsers keep a page silent until it is clicked or a key is pressed: the sound then starts.
-    const Native = window.AudioContext || window.webkitAudioContext;
-    if (Native) {
-      const heard = [];
-      window.AudioContext = class extends Native {
-        constructor(...options) {
-          super(...options);
-          heard.push(this);
-        }
-      };
-      const wake = () => heard.forEach((c) => { if (c.state === "suspended") c.resume(); });
-      for (const event of ["pointerdown", "keydown"]) addEventListener(event, wake, true);
-    }
 
     if (!phone) init().catch((error) => {
       // winit leaves the event loop by throwing; that is not a failure.
