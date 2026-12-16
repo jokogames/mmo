@@ -219,6 +219,7 @@ pub struct Mouse {
     taken: bool,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn grab_cursor(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,

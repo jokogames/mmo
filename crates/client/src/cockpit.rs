@@ -458,6 +458,7 @@ fn prompt(
     players: Query<(&Transform, &Footing), With<Player>>,
     ships: Query<(&Ship, &Transform), Without<Player>>,
     flown: Query<&Ship, With<Helmed>>,
+    context: Res<crate::context::Context>,
     mut panels: Query<&mut Visibility, (With<PromptPanel>, Without<PromptKey>)>,
     mut caps: Query<(&mut Visibility, &mut Node), With<PromptKey>>,
     mut texts: Query<(&Says, &mut Text)>,
@@ -471,7 +472,9 @@ fn prompt(
     let building = compas.is_some_and(|c| c.active);
     let mut usable = false;
     let mut line = String::new();
-    if let Some((said, until)) = &helm.said
+    if context.open.is_some() {
+        // The menu of a right click opens over it, and would let it show through.
+    } else if let Some((said, until)) = &helm.said
         && now < *until
     {
         line.clone_from(said);

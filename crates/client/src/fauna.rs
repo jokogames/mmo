@@ -744,7 +744,7 @@ const LAST: [&str; 10] = [
 
 /// The species of a world, by size, from its seed.
 fn species_of(terrain: &Terrain, meshes: &mut Assets<Mesh>) -> [Vec<Species>; 3] {
-    let mut rng = Rng::new(terrain.seed ^ 0xFA_0A_11FE);
+    let mut rng = Rng::new(terrain.seed ^ 0xFA0A_11FE);
     // The colours of a world's life go together, against its ground's.
     let tone = match terrain.kind {
         PlanetKind::Molten => 350.0,

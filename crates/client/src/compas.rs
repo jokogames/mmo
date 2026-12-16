@@ -569,6 +569,7 @@ fn spawn_cursor(
 
 /// The voxel aimed at, lit up; where a new one would go, in its paint.
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 fn show_cursor(
     mut commands: Commands,
     compas: Res<Compas>,

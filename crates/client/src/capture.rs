@@ -362,6 +362,7 @@ fn trip(
 
 /// `found:<beacon>`: there by the autopilot, then a house built on the ground, voxel by voxel, for
 /// another player to find (`trip:<beacon>` with another name).
+#[allow(clippy::too_many_arguments)]
 fn build_house(
     scenario: Res<CaptureScenario>,
     session: Res<Session>,

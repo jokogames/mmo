@@ -580,6 +580,7 @@ fn light(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn ambient(
     graphics: Res<Graphics>,
     time: Res<Time>,

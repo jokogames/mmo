@@ -1369,7 +1369,7 @@ fn draw(
             menu.spawn(ui::label(open.title.clone(), 18.0, 700, BRIGHT));
             let (words, can) = match &open.go {
                 Ok(_) => (t("Head there", "Se diriger vers"), true),
-                Err(why) if why.is_empty() => (t("Head there", "Se diriger vers"), false),
+                Err("") => (t("Head there", "Se diriger vers"), false),
                 Err(why) => (*why, false),
             };
             for (choice, icon, words, can) in [
