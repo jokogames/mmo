@@ -1129,7 +1129,7 @@ mod tests {
         let nav = nav::Nav::new();
         for id in 0..nav.beacons.len() as u16 {
             if let Some((system, _, terrain)) = nav.body(id) {
-                assert!(!lives(system, &terrain) || system == nav::PROXIMA);
+                assert!(!lives(system, &terrain) || system != nav::SOL);
             }
         }
         assert!(lives(nav::PROXIMA, &proxima_b().1));

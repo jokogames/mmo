@@ -281,7 +281,7 @@ fn draw_stars(
     }
     let catalog = stars::Catalog::parse(stars::BRIGHT).expect("the shipped catalogue is sound");
     let viewer = nav::catalog_position(cosmos.shown);
-    let left_out = nav::drawn_stars(cosmos.shown);
+    let left_out = &nav::drawn_stars(cosmos.shown);
     let mesh = star_mesh(&catalog, viewer, left_out);
     pickable.viewer = viewer;
     pickable.stars = catalog
@@ -401,11 +401,11 @@ mod tests {
         let catalog = stars::Catalog::parse(stars::BRIGHT).unwrap();
         let count = |mesh: &Mesh| mesh.count_vertices() / 4;
         let all = star_mesh(&catalog, [0.0; 3], &[]);
-        let without_sun = star_mesh(&catalog, [0.0; 3], nav::drawn_stars(nav::SOL));
+        let without_sun = star_mesh(&catalog, [0.0; 3], &nav::drawn_stars(nav::SOL));
         // The Sun is in the catalogue, at the viewer: never on the sky's sphere.
         assert_eq!(count(&all), count(&without_sun));
         let proxima = nav::catalog_position(nav::PROXIMA);
-        let there = star_mesh(&catalog, proxima, nav::drawn_stars(nav::PROXIMA));
+        let there = star_mesh(&catalog, proxima, &nav::drawn_stars(nav::PROXIMA));
         let everything = star_mesh(&catalog, proxima, &[stars::PROXIMA_CENTAURI]);
         assert_eq!(count(&there) + 3, count(&everything));
         // Thousands of stars, as on a dark night and a little more.

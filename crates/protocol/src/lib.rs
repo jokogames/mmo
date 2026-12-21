@@ -9,6 +9,7 @@ pub mod milkyway;
 pub mod nav;
 pub mod orbit;
 pub mod procgen;
+pub mod reach;
 pub mod rules;
 pub mod sol;
 pub mod stars;
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 14;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -98,6 +99,12 @@ pub enum ClientMessage {
     /// ([`ServerMessage::ShipPlaced`]).
     Jump {
         ship: u64,
+    },
+    /// Between the stars, the ship the player pilots, from open space at speed, to the star's
+    /// beacon `to` of another system ([`ServerMessage::ShipPlaced`]).
+    Leap {
+        ship: u64,
+        to: u16,
     },
     /// Out of ultra-boost at once, wherever the ship the player pilots is on its way
     /// ([`ServerMessage::ShipPlaced`]); not in the air of a world.

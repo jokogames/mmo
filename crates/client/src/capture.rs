@@ -67,6 +67,7 @@ fn destination(scenario: &str) -> &'static str {
     match scenario {
         "warp" | "portal" | "stop" | "stopped" => "Jupiter's portal",
         "saturn" => "Saturn",
+        "leap" => "Sirius",
         _ => "Proxima Centauri",
     }
 }
@@ -214,7 +215,7 @@ fn after(scenario: &CaptureScenario) -> f64 {
         Some("board") => 30.0,
         Some("launch" | "mine") => 120.0,
         Some(
-            "warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "return" | "panel"
+            "warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "leap" | "return" | "panel"
             | "tunnel" | "stop" | "stopped",
         ) => 600.0,
         Some(s) if s.starts_with("trip") || s.starts_with("found") => 900.0,
@@ -662,7 +663,7 @@ fn scenario(
         (
             Some(
                 "launch" | "mine" | "warp" | "portal" | "saturn" | "proxima" | "proxima-end"
-                | "return" | "panel" | "tunnel" | "stop" | "stopped",
+                | "leap" | "return" | "panel" | "tunnel" | "stop" | "stopped",
             ),
             0,
         ) if elapsed > 1.0 => {
@@ -687,7 +688,7 @@ fn scenario(
         (
             Some(
                 "launch" | "mine" | "warp" | "portal" | "saturn" | "proxima" | "proxima-end"
-                | "return" | "panel" | "tunnel" | "stop" | "stopped",
+                | "leap" | "return" | "panel" | "tunnel" | "stop" | "stopped",
             ),
             1,
         ) => {
@@ -722,8 +723,8 @@ fn scenario(
         }
         (
             Some(
-                name @ ("warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "return"
-                | "panel" | "tunnel" | "stop" | "stopped"),
+                name @ ("warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "leap"
+                | "return" | "panel" | "tunnel" | "stop" | "stopped"),
             ),
             2,
         ) => {
@@ -766,8 +767,8 @@ fn scenario(
         }
         (
             Some(
-                name @ ("warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "return"
-                | "panel" | "tunnel" | "stop" | "stopped"),
+                name @ ("warp" | "portal" | "saturn" | "proxima" | "proxima-end" | "leap"
+                | "return" | "panel" | "tunnel" | "stop" | "stopped"),
             ),
             3,
         ) => {
@@ -794,6 +795,12 @@ fn scenario(
                 }),
                 // Out of the portal, at Proxima.
                 "proxima" => shown == mmo_protocol::nav::PROXIMA && !warping,
+                // Out of the leap, the view clear again.
+                "leap" => {
+                    shown >= mmo_protocol::reach::FIRST
+                        && !travel.engaged()
+                        && !pilot.passage.holds(time.elapsed_secs_f64() - 3.0)
+                }
                 _ => !travel.engaged() && t > 5.0,
             };
             let universe = session.universe_time(&time);
@@ -860,7 +867,10 @@ fn scenario(
             }
         }
         (
-            Some("portal" | "saturn" | "proxima" | "proxima-end" | "return" | "stopped" | "panel"),
+            Some(
+                "portal" | "saturn" | "proxima" | "proxima-end" | "leap" | "return" | "stopped"
+                | "panel",
+            ),
             4,
         ) if elapsed - *started > 3.0 => {
             wanted.step = 9;

@@ -207,6 +207,7 @@ where
             match leg {
                 Leg::Warp(to) => self.warp(to).await?,
                 Leg::Jump(_) => self.jump().await?,
+                Leg::Leap(_) => bail!("bots do not leap between the stars yet"),
                 Leg::Land(body) => {
                     let asked = ClientMessage::Land {
                         ship,

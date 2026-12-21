@@ -376,7 +376,7 @@ impl Autopilot {
             Some(Leg::Land(_)) => Phase::Landing,
             Some(Leg::Climb(_)) => Phase::Climbing,
             Some(Leg::Jump(_)) => Phase::Approach,
-            Some(Leg::Warp(_))
+            Some(Leg::Warp(_) | Leg::Leap(_))
                 if frame == Frame::Station && at.length() < rules::WARP_CLEARANCE + 400.0 =>
             {
                 // Up over the deck, by the bots' way out.
@@ -388,7 +388,7 @@ impl Autopilot {
                     .collect();
                 Phase::Leaving
             }
-            Some(Leg::Warp(_)) => Phase::Align,
+            Some(Leg::Warp(_) | Leg::Leap(_)) => Phase::Align,
         };
     }
 
@@ -413,7 +413,9 @@ impl Autopilot {
     /// The place of the leg under way, while it flies the ship.
     pub fn heading_to(&self) -> Option<u16> {
         match self.legs.first().filter(|_| self.engaged())? {
-            Leg::Warp(id) | Leg::Jump(id) | Leg::Land(id) | Leg::Climb(id) => Some(*id),
+            Leg::Warp(id) | Leg::Jump(id) | Leg::Leap(id) | Leg::Land(id) | Leg::Climb(id) => {
+                Some(*id)
+            }
         }
     }
 
@@ -440,6 +442,10 @@ impl Autopilot {
                 "PILOTE AUTO : PRISE DE VITESSE",
             ),
             Phase::Warping => "ULTRA-BOOST",
+            _ if matches!(self.legs.first(), Some(Leg::Leap(_))) => t(
+                "AUTOPILOT: LEAP BETWEEN THE STARS",
+                "PILOTE AUTO : SAUT INTERSTELLAIRE",
+            ),
             Phase::Approach | Phase::Jumping => t(
                 "AUTOPILOT: INTO THE PORTAL",
                 "PILOTE AUTO : VERS LE PORTAIL",
@@ -515,7 +521,47 @@ impl Autopilot {
             let (_, turn) = cosmos.nav.frame_at(frame, universe);
             dquat(turn).inverse() * (target - here).normalize_or(DVec3::NEG_Z).as_vec3()
         };
+        // To another system's star, as it is seen in the sky.
+        let toward_star = |id: u16| {
+            let there = cosmos.nav.beacon(id).map_or(0, |b| b.system);
+            let (a, b) = (
+                nav::catalog_position(cosmos.nav.system_of(frame)),
+                nav::catalog_position(there),
+            );
+            let way = DVec3::new(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+            let (_, turn) = cosmos.nav.frame_at(frame, universe);
+            dquat(turn).inverse() * way.normalize_or(DVec3::NEG_Z).as_vec3()
+        };
         match (self.phase.clone(), self.legs.first().copied()) {
+            (Phase::Align, Some(Leg::Leap(id))) => {
+                let (turned, angle) = face(toward_star(id));
+                if angle < 0.15 {
+                    self.phase = Phase::Accelerate;
+                }
+                Some((ahead * angle.cos().max(0.0).powi(2), turned, false))
+            }
+            (Phase::Accelerate, Some(Leg::Leap(id))) => {
+                let (turned, _) = face(toward_star(id));
+                if velocity.length() >= rules::WARP_SPEED * 1.1 {
+                    send(ClientMessage::Leap { ship, to: id });
+                    self.phase = Phase::Jumping;
+                    self.asked_at = now;
+                }
+                Some((ahead, turned, false))
+            }
+            (Phase::Jumping, Some(Leg::Leap(id))) => {
+                if now - self.asked_at > 5.0 {
+                    self.tries += 1;
+                    if self.tries > 2 {
+                        self.cancel();
+                        self.notice = Some((t("Leap refused", "Saut refusé").into(), now + 4.0));
+                        return None;
+                    }
+                    self.phase = Phase::Accelerate;
+                }
+                let (turned, _) = face(toward_star(id));
+                Some((ahead, turned, false))
+            }
             (Phase::Leaving, _) => {
                 let Some(&next) = self.waypoints.first() else {
                     self.phase = Phase::Align;
@@ -597,7 +643,7 @@ impl Autopilot {
             }
             (Phase::Accelerate, Some(Leg::Warp(id))) => {
                 let (turned, _) = face(toward(id));
-                if velocity.length() >= rules::CRUISE_SPEED * 0.5 {
+                if velocity.length() >= rules::WARP_SPEED * 1.1 {
                     send(ClientMessage::Warp { ship, to: id });
                     self.phase = Phase::Asked;
                     self.asked_at = now;
@@ -814,10 +860,22 @@ fn spawn_panel(
                 ("SATELLITES", group(&|b| is_moon(b))),
                 (
                     t("PROXIMA, BY THE PORTAL", "PROXIMA, PAR LE PORTAIL"),
-                    group(&|b| b.system != nav::SOL),
+                    group(&|b| b.system == nav::PROXIMA),
                 ),
             ],
         ];
+        // Out among the other stars: the system one is in too.
+        let shown = cosmos.shown;
+        let mut columns = columns;
+        if shown >= mmo_protocol::reach::FIRST {
+            let name = cosmos
+                .nav
+                .beacons
+                .iter()
+                .find(|b| b.system == shown && b.anchor == nav::Anchor::Star)
+                .map_or("", |b| b.en);
+            columns[1].push((name, group(&|b| b.system == shown)));
+        }
         panel
             .spawn(Node {
                 column_gap: Val::Px(16.0),

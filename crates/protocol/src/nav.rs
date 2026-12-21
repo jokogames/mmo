@@ -569,6 +569,7 @@ pub fn beacons() -> Vec<Beacon> {
         PROXIMA,
         Anchor::Portal(1),
     ));
+    all.extend(far_beacons().iter().cloned());
     all
 }
 
@@ -657,7 +658,36 @@ pub fn proxima() -> StarSystem {
 
 /// Every star system there is, by index.
 pub fn systems() -> Vec<StarSystem> {
-    vec![crate::sol::sol(), proxima()]
+    let mut all = vec![crate::sol::sol(), proxima()];
+    all.extend(crate::reach::reachable().iter().map(|r| r.system.clone()));
+    all
+}
+
+/// The beacons of the catalogue's systems ([`crate::reach`]): each star, then its planets.
+fn far_beacons() -> &'static [Beacon] {
+    static ALL: std::sync::OnceLock<Vec<Beacon>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut all = Vec::new();
+        for (k, r) in crate::reach::reachable().iter().enumerate() {
+            let system = crate::reach::FIRST + k;
+            all.push(Beacon {
+                en: r.name,
+                fr: r.name,
+                system,
+                anchor: Anchor::Star,
+            });
+            for (i, p) in r.system.planets.iter().enumerate() {
+                let name: &'static str = Box::leak(p.name.clone().into_boxed_str());
+                all.push(Beacon {
+                    en: name,
+                    fr: name,
+                    system,
+                    anchor: Anchor::Planet(i),
+                });
+            }
+        }
+        all
+    })
 }
 
 /// A turn as a quaternion `[x, y, z, w]`, in double precision.
@@ -1244,13 +1274,21 @@ impl Nav {
             legs.push(Leg::Climb(body));
             at = Frame::Beacon(body);
         }
-        if here != target.system {
-            let Some(gate) = PORTALS
+        let gate = PORTALS
+            .iter()
+            .position(|p| p.system == here && PORTALS[p.twin].system == target.system);
+        if here != target.system && gate.is_none() {
+            // Between the stars, at once, to the star of the other system.
+            let Some(star) = self
+                .beacons
                 .iter()
-                .position(|p| p.system == here && PORTALS[p.twin].system == target.system)
+                .position(|b| b.system == target.system && b.anchor == Anchor::Star)
             else {
                 return Vec::new();
             };
+            legs.push(Leg::Leap(star as u16));
+            at = Frame::Beacon(star as u16);
+        } else if let Some(gate) = gate.filter(|_| here != target.system) {
             let gate_beacon = portal_beacon(&self.beacons, gate);
             if at != Frame::Beacon(gate_beacon) {
                 legs.push(Leg::Warp(gate_beacon));
@@ -1284,6 +1322,8 @@ pub enum Leg {
     Warp(u16),
     /// Through the portal whose beacon this is (the ship is at it).
     Jump(u16),
+    /// Between the stars, from anywhere in open space, to this star's beacon.
+    Leap(u16),
     /// From a body's beacon down to its ground.
     Land(u16),
     /// From a body's ground up to its beacon.
@@ -1709,13 +1749,22 @@ pub fn neighbours(system: usize) -> Vec<(&'static str, V3, f64, [f32; 3])> {
 pub fn catalog_star(system: usize) -> u32 {
     match system {
         PROXIMA => crate::stars::PROXIMA_CENTAURI,
-        _ => crate::stars::SUN,
+        SOL => crate::stars::SUN,
+        _ => crate::reach::reachable()
+            .get(system - crate::reach::FIRST)
+            .map_or(crate::stars::SUN, |r| r.id),
     }
 }
 
 /// Where a system lies, light years from the Sun in the game's frame: its star's, from the
 /// catalogue.
 pub fn catalog_position(system: usize) -> [f64; 3] {
+    if let Some(r) = system
+        .checked_sub(crate::reach::FIRST)
+        .and_then(|k| crate::reach::reachable().get(k))
+    {
+        return r.position;
+    }
     let id = catalog_star(system);
     crate::stars::Catalog::parse(crate::stars::BRIGHT)
         .ok()
@@ -1725,12 +1774,23 @@ pub fn catalog_position(system: usize) -> [f64; 3] {
 
 /// The catalogue stars a system draws as bodies (its own, and [`neighbours`]): the sky leaves
 /// them out.
-pub fn drawn_stars(system: usize) -> &'static [u32] {
+pub fn drawn_stars(system: usize) -> Vec<u32> {
     use crate::stars::{ALPHA_CENTAURI_A, ALPHA_CENTAURI_B, PROXIMA_CENTAURI, SUN};
     match system {
-        PROXIMA => &[PROXIMA_CENTAURI, SUN, ALPHA_CENTAURI_A, ALPHA_CENTAURI_B],
-        _ => &[SUN],
+        PROXIMA => vec![PROXIMA_CENTAURI, SUN, ALPHA_CENTAURI_A, ALPHA_CENTAURI_B],
+        _ => vec![catalog_star(system)],
     }
+}
+
+/// Where a ship comes out of a leap between the stars: at the star's beacon, a little aside by its
+/// id, for ships not to meet.
+pub fn leap_exit(id: u64) -> [f32; 3] {
+    let k = (id % 16) as f32;
+    [
+        (k % 4.0 - 1.5) * 120.0,
+        (k / 4.0).floor() * 60.0 - 90.0,
+        300.0,
+    ]
 }
 
 /// How long a moon takes round its planet by Kepler's law, seconds (to check the table).

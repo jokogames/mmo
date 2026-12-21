@@ -598,11 +598,7 @@ fn sky_star(open: &mut Open, id: u32, here: &Here) {
         "Une vraie étoile, là où les catalogues la placent (AT-HYG : Tycho-2, Gaia, Hipparcos).",
     );
     // The systems one can already go to.
-    let system = match id {
-        stars::SUN => Some(nav::SOL),
-        stars::PROXIMA_CENTAURI => Some(nav::PROXIMA),
-        _ => None,
-    };
+    let system = mmo_protocol::reach::system_of_star(id);
     let star_beacon = system.and_then(|system| {
         here.cosmos
             .nav

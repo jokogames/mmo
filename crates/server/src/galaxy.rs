@@ -1090,6 +1090,44 @@ impl Galaxy {
         Some(out)
     }
 
+    /// Between the stars, asked by a ship's pilot: from open space (clear of the station, not in
+    /// the air of a world), at ultra-boost speed, not already on its way, to another system's
+    /// star. Where it comes out, for everyone.
+    pub fn leap(&mut self, name: &str, id: u64, to: u16) -> Option<ShipPlace> {
+        if self.pilots.get(&id).is_none_or(|p| p != name) {
+            return None;
+        }
+        let now = self.time();
+        let place = self.ships.get(&id)?.place;
+        let beacon = self.nav.beacon(to)?.clone();
+        let flight = self.flights.get(&id)?;
+        let clear = match place.frame {
+            Frame::Station => distance(place.position, [0.0; 3]) >= rules::WARP_CLEARANCE,
+            Frame::Ground { .. } => false,
+            _ => true,
+        };
+        if now < flight.arrives
+            || flight.speed < rules::WARP_SPEED
+            || !clear
+            || beacon.anchor != Anchor::Star
+            || beacon.system == self.nav.system_of(place.frame)
+        {
+            return None;
+        }
+        let out = ShipPlace {
+            position: nav::leap_exit(id),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            frame: Frame::Beacon(to),
+        };
+        let flight = self.flights.get_mut(&id)?;
+        flight.from = out.position;
+        flight.since = now;
+        flight.warp = None;
+        self.ships.get_mut(&id)?.place = out;
+        self.dirty = true;
+        Some(out)
+    }
+
     /// The laser of a ship on the asteroid, said by its pilot: its hold fills with what the laser
     /// took since it was last said (a second at most), if the ship is in range. What its hold has
     /// now, and whether the laser took anything; none when it is not theirs to say.

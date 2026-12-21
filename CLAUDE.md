@@ -132,6 +132,11 @@ The project will be renamed (probably "Big Rip").
 - 2026-12-21: Navigation flows: curves, no visible waypoints, turning toward the goal at once and
   gathering speed while turning; faster ultra-boosts. "Go to" works on nearly everything; a right
   click on a star of the sky gives what the catalogues know of it.
+- 2026-12-21: The near stars are systems one goes to (`mmo_protocol::reach`: named stars within 60
+  light years, or with known planets within 100; their real exoplanets, else generated ones), by a
+  leap between the stars (`Leap`, from open space at speed, the portal's passage seen) to their
+  star's beacon. They come after Sol and Proxima, nearest first: keep that order (saved frames
+  name systems and beacons by number).
 - 2026-12-16: One can build on the planets, and another player who comes later finds it.
 - 2026-12-16: The worlds beyond the solar system have life, generated: from little crawlers to
   giants, as varied as can be. For now it takes no notice of the player.
