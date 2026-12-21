@@ -52,6 +52,7 @@ impl Plugin for HudPlugin {
                     toast,
                     room_title.run_if(crate::loading::loaded),
                     open_panels,
+                    name_on_hover,
                     fill_journal,
                     click_cards,
                     cards,
@@ -114,21 +115,21 @@ fn spawn_plate(mut commands: Commands, session: Res<Session>, icons: Res<Icons>)
             InGame,
             Node {
                 align_items: AlignItems::Center,
-                column_gap: Val::Px(11.0),
-                padding: UiRect::new(Val::Px(9.0), Val::Px(22.0), Val::Px(8.0), Val::Px(8.0)),
+                column_gap: Val::Px(8.0),
+                padding: UiRect::new(Val::Px(7.0), Val::Px(14.0), Val::Px(5.0), Val::Px(5.0)),
                 border: UiRect::all(Val::Px(1.0)),
-                border_radius: ui::corners(14.0),
-                ..at(Val::Px(16.0), Val::Auto, Val::Px(16.0), Val::Auto)
+                border_radius: ui::corners(10.0),
+                ..at(Val::Px(12.0), Val::Auto, Val::Px(12.0), Val::Auto)
             },
-            glass(ACCENT),
+            ui::veil(ACCENT),
         ))
         .with_children(|plate| {
-            plate.spawn((PlateIcon, icon(&icons, Icon::Person, 30.0, ACCENT)));
+            plate.spawn((PlateIcon, icon(&icons, Icon::Person, 20.0, ACCENT)));
             plate.spawn((
                 column(0.0),
                 children![
-                    label(session.name.clone(), 18.0, 700, BRIGHT),
-                    (PlatePlace, label("", 13.0, 500, SOFT)),
+                    label(session.name.clone(), 14.0, 700, BRIGHT),
+                    (PlatePlace, label("", 11.0, 500, SOFT)),
                 ],
             ));
         });
@@ -490,24 +491,23 @@ enum Opens {
     Navigation,
     Help,
     Settings,
+    Quit,
 }
 
 /// How high the panels stand over the buttons.
-pub const OVER_BUTTONS: f32 = 138.0;
+pub const OVER_BUTTONS: f32 = 104.0;
 
-const BUTTON: Color = Color::srgba(0.015, 0.05, 0.08, 0.88);
+const BUTTON: Color = Color::srgba(0.01, 0.03, 0.05, 0.55);
 const BUTTON_LIT: Color = Color::srgba(0.05, 0.28, 0.38, 0.95);
 
 fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
     let mut buttons = commands.spawn((
         InGame,
         Node {
-            width: Val::Px(212.0),
-            ..Node {
-                flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                ..at(Val::Auto, Val::Px(16.0), Val::Auto, Val::Px(16.0))
-            }
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::End,
+            row_gap: Val::Px(6.0),
+            ..at(Val::Auto, Val::Px(12.0), Val::Auto, Val::Px(12.0))
         },
     ));
     buttons.with_children(|side| {
@@ -515,15 +515,16 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
             (Opens::Navigation, Icon::Compass, "Navigation", "Tab"),
             (Opens::Journal, Icon::Journal, "Journal", "J"),
         ] {
-            side.spawn(great_button(&icons, opens, face, name, cap, 52.0));
+            side.spawn(great_button(&icons, opens, face, name, cap, 38.0));
         }
     });
     let mut help = commands.spawn((
         InGame,
         Node {
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(8.0),
-            ..at(Val::Px(16.0), Val::Auto, Val::Auto, Val::Px(16.0))
+            align_items: AlignItems::Start,
+            row_gap: Val::Px(6.0),
+            ..at(Val::Px(12.0), Val::Auto, Val::Auto, Val::Px(12.0))
         },
     ));
     help.with_children(|side| {
@@ -533,7 +534,7 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
             Icon::Sliders,
             t("Graphics", "Graphismes"),
             "O",
-            40.0,
+            32.0,
         ));
         side.spawn(great_button(
             &icons,
@@ -541,7 +542,19 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
             Icon::Keys,
             t("Controls", "Commandes"),
             "H",
-            40.0,
+            32.0,
+        ));
+        side.spawn(great_button(
+            &icons,
+            Opens::Quit,
+            Icon::Power,
+            if cfg!(target_arch = "wasm32") {
+                t("Leave", "Quitter")
+            } else {
+                t("Quit", "Quitter")
+            },
+            "",
+            32.0,
         ));
     });
     commands.spawn((
@@ -552,7 +565,7 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(16.0),
-            bottom: Val::Px(114.0),
+            bottom: Val::Px(132.0),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(7.0),
             ..panel(UiRect::all(Val::Px(15.0)))
@@ -569,7 +582,6 @@ fn great_button(
     cap: &str,
     height: f32,
 ) -> impl Bundle {
-    let big = height > 50.0;
     (
         opens,
         Button,
@@ -577,30 +589,57 @@ fn great_button(
         Node {
             height: Val::Px(height),
             align_items: AlignItems::Center,
-            column_gap: Val::Px(11.0),
-            padding: UiRect::axes(Val::Px(13.0), Val::Px(0.0)),
+            column_gap: Val::Px(8.0),
+            padding: UiRect::axes(Val::Px(8.0), Val::Px(0.0)),
             border: UiRect::all(Val::Px(1.0)),
-            border_radius: ui::corners(12.0),
+            border_radius: ui::corners(9.0),
             ..default()
         },
         BackgroundColor(BUTTON),
-        BorderColor::all(ACCENT.with_alpha(0.55)),
+        BorderColor::all(ACCENT.with_alpha(EDGE)),
         children![
-            icon(icons, face, if big { 28.0 } else { 22.0 }, ACCENT),
+            icon(icons, face, height * 0.55, ACCENT),
+            // Its name shows only while the mouse is over it.
             (
-                label(name, if big { 17.0 } else { 14.0 }, 600, BRIGHT),
+                ButtonName,
+                label(name, 13.0, 600, BRIGHT),
                 Node {
-                    flex_grow: 1.0,
+                    display: Display::None,
                     ..default()
                 },
             ),
-            key(cap),
+            ui::small_key(cap),
         ],
     )
 }
 
-/// The buttons and their keys; the journal and the navigation take each other's place.
+#[derive(Component)]
+struct ButtonName;
+
+/// The buttons' edges, faint unless open.
+const EDGE: f32 = 0.22;
+
+/// A button's name, while the mouse is over it.
 #[allow(clippy::type_complexity)]
+fn name_on_hover(
+    buttons: Query<(&Interaction, &Children), (With<Opens>, Changed<Interaction>)>,
+    mut names: Query<&mut Node, With<ButtonName>>,
+) {
+    for (interaction, children) in &buttons {
+        for child in children.iter() {
+            if let Ok(mut node) = names.get_mut(child) {
+                node.display = if *interaction == Interaction::None {
+                    Display::None
+                } else {
+                    Display::Flex
+                };
+            }
+        }
+    }
+}
+
+/// The buttons and their keys; the journal and the navigation take each other's place.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn open_panels(
     keys: Res<ButtonInput<KeyCode>>,
     journal: Option<ResMut<Journal>>,
@@ -609,6 +648,7 @@ fn open_panels(
     mut settings: ResMut<Settings>,
     pressed: Query<(&Interaction, &Opens), Changed<Interaction>>,
     mut buttons: Query<(&Opens, &mut Lights, &mut BorderColor)>,
+    mut quit: crate::menu::Quit,
 ) {
     let Some(mut journal) = journal else {
         return;
@@ -633,6 +673,12 @@ fn open_panels(
         help.open = !help.open;
         help.until = None;
     }
+    if pressed
+        .iter()
+        .any(|(i, o)| *o == Opens::Quit && *i == Interaction::Pressed)
+    {
+        quit.now();
+    }
     // (Its key is its own: it is open over the menu too.)
     if pressed
         .iter()
@@ -646,6 +692,7 @@ fn open_panels(
             Opens::Navigation => places.open,
             Opens::Help => help.open,
             Opens::Settings => settings.open,
+            Opens::Quit => false,
         };
         lights.set_if_neq(if open {
             Lights(BUTTON_LIT, BUTTON_LIT)
@@ -653,9 +700,9 @@ fn open_panels(
             Lights(BUTTON, BUTTON_LIT)
         });
         border.set_if_neq(BorderColor::all(ACCENT.with_alpha(if open {
-            1.0
+            0.9
         } else {
-            0.55
+            EDGE
         })));
     }
 }
@@ -742,33 +789,33 @@ fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
             Visibility::Hidden,
             Node {
                 position_type: PositionType::Absolute,
-                right: Val::Px(16.0),
-                top: Val::Px(16.0),
-                width: Val::Px(310.0),
+                right: Val::Px(12.0),
+                top: Val::Px(12.0),
+                width: Val::Px(300.0),
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(8.0),
-                ..panel(UiRect::axes(Val::Px(13.0), Val::Px(11.0)))
+                row_gap: Val::Px(6.0),
+                ..panel(UiRect::axes(Val::Px(10.0), Val::Px(7.0)))
             },
-            glass(GO),
+            ui::veil(GO),
         ))
         .with_children(|card| {
             card.spawn((
                 row(12.0),
                 children![
-                    (FollowIcon, icon(&icons, Icon::Ship, 30.0, GO)),
+                    (FollowIcon, icon(&icons, Icon::Ship, 22.0, GO)),
                     (
                         Node {
-                            width: Val::Px(165.0),
-                            ..column(1.0)
+                            width: Val::Px(185.0),
+                            ..column(2.0)
                         },
                         children![
-                            (FollowTitle, label("", 15.0, 700, BRIGHT)),
-                            (FollowLine, label("", 12.5, 400, SOFT)),
+                            (FollowTitle, label("", 13.0, 700, BRIGHT)),
+                            (FollowLine, label("", 11.0, 400, SOFT)),
                         ],
                     ),
                     (
                         FollowDistance,
-                        label("", 18.0, 700, GO),
+                        label("", 15.0, 700, GO),
                         TextLayout::no_wrap(),
                         Node {
                             margin: UiRect::left(Val::Auto),

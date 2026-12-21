@@ -50,6 +50,28 @@ struct ConnectButton;
 struct DiceButton;
 #[derive(Component)]
 struct StatusText;
+#[derive(Component)]
+struct QuitButton;
+
+/// Leaving the game: the program ends; in the browser, where a tab is closed by the browser, the
+/// player goes back to the menu.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Quit<'w, 's> {
+    commands: Commands<'w, 's>,
+    exit: MessageWriter<'w, AppExit>,
+    next: ResMut<'w, NextState<Screen>>,
+}
+
+impl Quit<'_, '_> {
+    pub fn now(&mut self) {
+        if cfg!(target_arch = "wasm32") {
+            self.commands.remove_resource::<Connection>();
+            self.next.set(Screen::Menu);
+        } else {
+            self.exit.write(AppExit::Success);
+        }
+    }
+}
 
 const CALLSIGNS: &[&str] = &[
     "Kestrel",
@@ -206,6 +228,13 @@ fn spawn_menu(
                         },
                         BorderColor::all(FAINT),
                         BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.85)),
+                        // What is selected must show: a deep cyan behind white letters.
+                        bevy::text::TextCursorStyle {
+                            color: ACCENT,
+                            selection_color: Color::srgb(0.05, 0.42, 0.56),
+                            unfocused_selection_color: Color::srgba(0.05, 0.42, 0.56, 0.5),
+                            selected_text_color: Some(Color::WHITE),
+                        },
                     ))
                     .id();
                 row.spawn(button(DiceButton, t("Random", "Au hasard"), false));
@@ -216,6 +245,10 @@ fn spawn_menu(
                 t("Graphics settings", "Paramètres graphiques"),
                 false,
             ));
+            // A browser tab is closed by the browser.
+            if !cfg!(target_arch = "wasm32") {
+                root.spawn(button(QuitButton, t("Quit", "Quitter"), false));
+            }
             root.spawn((
                 StatusText,
                 label(
@@ -278,12 +311,25 @@ fn buttons(
     mut commands: Commands,
     mut status: ResMut<MenuStatus>,
     server: Res<ServerAddress>,
-    pressed: Query<(&Interaction, Has<ConnectButton>, Has<DiceButton>), Changed<Interaction>>,
+    pressed: Query<
+        (
+            &Interaction,
+            Has<ConnectButton>,
+            Has<DiceButton>,
+            Has<QuitButton>,
+        ),
+        Changed<Interaction>,
+    >,
     mut fields: Query<&mut EditableText, With<NameField>>,
+    mut exit: MessageWriter<AppExit>,
 ) {
-    for (interaction, connect_button, dice) in &pressed {
+    for (interaction, connect_button, dice, quit) in &pressed {
         if *interaction != Interaction::Pressed {
             continue;
+        }
+        if quit {
+            exit.write(AppExit::Success);
+            return;
         }
         let Ok(mut field) = fields.single_mut() else {
             return;

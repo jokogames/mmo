@@ -52,6 +52,15 @@ pub fn kicker(value: impl Into<String>, color: Color) -> impl Bundle {
 }
 
 /// Dark glass: what every panel is made of. (Its `Node` is the caller's: see [`panel`].)
+/// What stays on screen while one plays: a faint dark veil, a thin edge, no shadow, so the view
+/// is not hidden behind it.
+pub fn veil(edge: Color) -> impl Bundle {
+    (
+        BackgroundColor(Color::srgba(0.01, 0.03, 0.05, 0.62)),
+        BorderColor::all(edge.with_alpha(0.16)),
+    )
+}
+
 pub fn glass(edge: Color) -> impl Bundle {
     (
         BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(
@@ -109,6 +118,34 @@ pub fn key(name: impl Into<String>) -> impl Bundle {
         BackgroundColor(Color::srgba(0.72, 0.88, 1.0, 0.13)),
         BorderColor::all(Color::srgba(0.75, 0.9, 1.0, 0.5)),
         children![label(name, 12.0, 700, BRIGHT)],
+    )
+}
+
+/// A smaller key, for what stays on screen; none at all when nothing is written on it.
+pub fn small_key(name: &str) -> impl Bundle {
+    (
+        Node {
+            display: if name.is_empty() {
+                Display::None
+            } else {
+                Display::Flex
+            },
+            min_width: Val::Px(20.0),
+            height: Val::Px(19.0),
+            padding: UiRect::axes(Val::Px(5.0), Val::Px(0.0)),
+            border: UiRect {
+                bottom: Val::Px(2.0),
+                ..UiRect::all(Val::Px(1.0))
+            },
+            border_radius: BorderRadius::all(Val::Px(4.0)),
+            justify_content: JustifyContent::Center,
+            align_items: AlignItems::Center,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.72, 0.88, 1.0, 0.08)),
+        BorderColor::all(Color::srgba(0.75, 0.9, 1.0, 0.3)),
+        children![label(name.to_string(), 10.5, 700, BRIGHT)],
     )
 }
 
@@ -242,9 +279,10 @@ pub enum Icon {
     Sun,
     Sliders,
     Info,
+    Power,
 }
 
-const ICONS: [Icon; 16] = [
+const ICONS: [Icon; 17] = [
     Icon::Journal,
     Icon::Compass,
     Icon::Ship,
@@ -261,6 +299,7 @@ const ICONS: [Icon; 16] = [
     Icon::Sun,
     Icon::Sliders,
     Icon::Info,
+    Icon::Power,
 ];
 
 /// The icons, white on nothing, tinted where they are used.
@@ -384,6 +423,12 @@ fn inside(icon: Icon, p: Vec2) -> bool {
             (0.74..0.92).contains(&r)
                 || disc([0.0, 0.4], 0.13)
                 || line([0.0, 0.08], [0.0, -0.42], 0.1)
+        }
+        // The power sign: a ring open at the top, a bar through the gap.
+        Icon::Power => {
+            let r = p.length();
+            ((0.56..0.74).contains(&r) && !(p.y > 0.0 && p.x.abs() < 0.32))
+                || line([0.0, 0.92], [0.0, 0.12], 0.09)
         }
         // Three lines, a knob on each.
         Icon::Sliders => [(0.56, -0.36), (0.0, 0.34), (-0.56, -0.1)]
