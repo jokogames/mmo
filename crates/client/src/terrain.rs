@@ -156,6 +156,21 @@ pub struct Chunk {
     center: DVec3,
 }
 
+/// How much higher the relief is drawn on a chunk of a level: far off, where a chunk's columns are
+/// tens of kilometres wide, the ranges are raised for the world's relief to be seen from space;
+/// near the ground, as it is.
+fn lift(level: u8) -> f64 {
+    match level {
+        0 => 9.0,
+        1 => 6.5,
+        2 => 4.5,
+        3 => 3.0,
+        4 => 2.0,
+        5 => 1.4,
+        _ => 1.0,
+    }
+}
+
 /// Builds a chunk: the columns of its blocks, coloured: the top of each, and its sides where the
 /// next column is lower.
 fn build_chunk(terrain: Terrain, node: Node) -> ChunkMesh {
@@ -169,7 +184,8 @@ fn build_chunk(terrain: Terrain, node: Node) -> ChunkMesh {
             let column = |k: u32, i: usize| i64::from(k * CHUNK) + i as i64 - 1;
             let (dir, top, ground) =
                 terrain.column(node.level, node.face, column(node.x, i), column(node.y, j));
-            columns.push((dvec(dir), top, ground));
+            let lifted = lift(node.level);
+            columns.push((dvec(dir), top * lifted, ground));
         }
     }
     let at = |i: usize, j: usize| (j + 1) * side + i + 1;

@@ -442,8 +442,13 @@ async fn aboard(
                         .ok();
                 }
             }
-            Ok(ClientMessage::Land { ship, body, base }) => {
-                if let Some(warp) = galaxy.lock().await.land(name, ship, body, base) {
+            Ok(ClientMessage::Land {
+                ship,
+                body,
+                base,
+                spot,
+            }) => {
+                if let Some(warp) = galaxy.lock().await.land(name, ship, body, base, spot) {
                     println!("{address}: {name}: ship {ship} lands at beacon {body}");
                     news.send((EVERYONE, ServerMessage::ShipWarped { ship, warp }))
                         .ok();

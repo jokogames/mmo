@@ -10,6 +10,7 @@ mod capture;
 mod cockpit;
 mod compas;
 mod context;
+mod entry;
 mod fauna;
 mod graphics;
 mod hud;
@@ -254,6 +255,7 @@ fn main() {
             lens::LensPlugin,
             context::ContextPlugin,
             fauna::FaunaPlugin,
+            entry::EntryPlugin,
         ))
         .add_plugins(travel::TravelPlugin)
         .add_plugins(sound::SoundPlugin { silent })

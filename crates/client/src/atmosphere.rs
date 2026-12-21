@@ -66,7 +66,7 @@ struct Air;
 
 /// What the air of each kind of world looks like: the colour it scatters, how strongly, and its
 /// scale height (metres over which it thins by e). None for a world without air.
-fn air_of(planet: &Planet) -> Option<([f32; 3], f32, f64)> {
+pub fn air_of(planet: &Planet) -> Option<([f32; 3], f32, f64)> {
     let tint = planet.color;
     match planet.kind {
         PlanetKind::Viable => Some(([0.28, 0.55, 1.0], 1.3, 10_000.0)),

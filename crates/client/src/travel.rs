@@ -119,6 +119,8 @@ pub struct Autopilot {
     pub goal: Option<Goal>,
     /// The base to land beside, when one was asked for.
     pub base: Option<u64>,
+    /// The place of that world picked to land on (the way from its centre, in its own frame).
+    pub spot: Option<[f32; 3]>,
     /// How fast the ship is being turned, radians a second.
     turning: f32,
     /// On foot: the nearest to the ship so far, and since when no nearer.
@@ -266,6 +268,7 @@ impl Autopilot {
     /// To a beacon, and down beside a base of that world.
     pub fn beside(&mut self, base: Option<u64>) {
         self.base = base;
+        self.spot = None;
     }
 
     /// Whether it is the player it moves, not their ship.
@@ -340,6 +343,7 @@ impl Autopilot {
     /// Out of the ship, on the ground of where it was going: done.
     pub fn landed(&mut self, now: f64) {
         self.base = None;
+        self.spot = None;
         if self.phase == Phase::StepOut {
             let name = self.name().unwrap_or_default();
             self.notice = Some((
@@ -700,6 +704,7 @@ impl Autopilot {
                             ship,
                             body,
                             base: self.base,
+                            spot: self.spot,
                         },
                         _ => ClientMessage::Climb { ship },
                     });
@@ -1078,6 +1083,7 @@ fn pick(
         if right && *interaction != Interaction::None {
             panel.picked = Some(row.0);
             autopilot.base = None;
+            autopilot.spot = None;
             go = true;
         }
     }

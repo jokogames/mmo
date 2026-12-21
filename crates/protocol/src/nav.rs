@@ -984,6 +984,19 @@ impl Nav {
         })
     }
 
+    /// Where to land on a body about a place its pilot picked (`over`: the way from its centre, in
+    /// its own turning frame): the nearest good ground there.
+    pub fn landing_at(&self, beacon: u16, over: V3, taken: &[(Frame, f32)]) -> Option<Frame> {
+        let (_, _, terrain) = self.body(beacon)?;
+        if !terrain.landable() {
+            return None;
+        }
+        let over = normalize(over, [0.0, 1.0, 0.0]);
+        site_about(beacon, &terrain, over, taken, |k| {
+            30.0 * (k as f64).powf(1.1)
+        })
+    }
+
     /// Where to land beside what stands on a site of a body's ground, `room` metres round it: the
     /// nearest place as good.
     pub fn landing_beside(&self, site: Frame, room: f32, taken: &[(Frame, f32)]) -> Option<Frame> {

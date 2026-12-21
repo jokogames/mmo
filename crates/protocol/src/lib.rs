@@ -119,6 +119,10 @@ pub enum ClientMessage {
         body: u16,
         #[serde(default)]
         base: Option<u64>,
+        /// Where on that world, when the pilot picked a place: the way from its centre, in its
+        /// own turning frame (the nearest good ground there).
+        #[serde(default)]
+        spot: Option<[f32; 3]>,
     },
     /// The first voxel of a new base, set on the ground of a world near the player: its frame is
     /// that of the ground under it. Everyone is told with [`ServerMessage::ShipAdded`].

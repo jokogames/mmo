@@ -213,6 +213,7 @@ where
                         ship,
                         body,
                         base: None,
+                        spot: None,
                     };
                     let warp = self.sent_off(asked).await?.context("no landing")?;
                     self.ride(warp).await?;

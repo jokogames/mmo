@@ -943,7 +943,14 @@ impl Galaxy {
     /// way somewhere: beside the base asked for, else beside the last one started on that world, for
     /// what is built there to be found, else where the ground is good under the ship. The landing,
     /// for everyone.
-    pub fn land(&mut self, name: &str, id: u64, body: u16, base: Option<u64>) -> Option<Warp> {
+    pub fn land(
+        &mut self,
+        name: &str,
+        id: u64,
+        body: u16,
+        base: Option<u64>,
+        spot: Option<[f32; 3]>,
+    ) -> Option<Warp> {
         if self.pilots.get(&id).is_none_or(|p| p != name) {
             return None;
         }
@@ -979,9 +986,10 @@ impl Galaxy {
                     .or_else(|| built(&|_| true))
             })
             .and_then(|s| self.nav.landing_beside(s.place.frame, s.room(), &taken));
-        let site = match beside {
-            Some(site) => site,
-            None => self.nav.landing_site(body, over, now, &taken)?,
+        let picked = spot.and_then(|s| self.nav.landing_at(body, s.map(f64::from), &taken));
+        let site = match (picked, beside) {
+            (Some(site), _) | (None, Some(site)) => site,
+            (None, None) => self.nav.landing_site(body, over, now, &taken)?,
         };
         self.send_off(
             id,
@@ -1949,14 +1957,17 @@ mod tests {
         let pad = galaxy.ships[&id].place.position;
         galaxy.present.get_mut(&me).unwrap().from = rules::boarding_spot(pad);
         assert_eq!(galaxy.pilot(me, TESTING, Some(id)).len(), 1);
-        assert!(galaxy.climb(TESTING, id).is_none() && galaxy.land(TESTING, id, b, None).is_none());
+        assert!(
+            galaxy.climb(TESTING, id).is_none()
+                && galaxy.land(TESTING, id, b, None, None).is_none()
+        );
         // As if it had come by the portal.
         galaxy.ships.get_mut(&id).unwrap().place = ShipPlace {
             position: [0.0; 3],
             rotation: [0.0, 0.0, 0.0, 1.0],
             frame: Frame::Beacon(b),
         };
-        let warp = galaxy.land(TESTING, id, b, None).unwrap();
+        let warp = galaxy.land(TESTING, id, b, None, None).unwrap();
         let Way::Land { site } = warp.way else {
             panic!("{warp:?}");
         };

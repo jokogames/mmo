@@ -83,6 +83,9 @@ impl Open {
 pub enum Go {
     /// By the autopilot: to a beacon, and down beside a base if one is given.
     Beacon(u16, Option<u64>),
+    /// By the autopilot to a world, and down on it about a place (the way from its centre, in its
+    /// own turning frame).
+    Land(u16, [f32; 3]),
     /// By ship, to a point of the frame one is in.
     Fly(Goal),
     /// On foot, to so near a point of the ground or of the deck.
@@ -163,6 +166,9 @@ enum Thing {
     Neighbour(&'static str),
     /// A star of the sky, by its catalogue id.
     Sky(u32),
+    /// A place on the ground of a world seen from above (its beacon, and the way from its centre
+    /// in its own frame).
+    Surface(u16, [f32; 3]),
     Station(Vec3),
     Asteroid(Vec3),
     Ship(Entity, Vec3),
@@ -433,7 +439,8 @@ fn point(
         let disc = (body.radius / d).min(1.0).asin();
         if aside < disc.max(around) && !(body.radius == 0.0 && d < 3.0e5) {
             let thing = match body.beacon {
-                Some(id) => Thing::Beacon(id),
+                Some(id) => surface(&cosmos, id, body.from_view, way.as_dvec3(), universe)
+                    .map_or(Thing::Beacon(id), |spot| Thing::Surface(id, spot)),
                 None => Thing::Neighbour(body.name),
             };
             found.push(((d - body.radius * 0.999) as f32, thing));
@@ -524,6 +531,24 @@ impl Here<'_, '_, '_> {
         }
         Ok(Go::Walk(at, stop))
     }
+}
+
+/// Where a look meets the ground of a world one can land on, seen from afar: the way from its
+/// centre, in its own turning frame.
+fn surface(cosmos: &Cosmos, id: u16, center: DVec3, way: DVec3, universe: f64) -> Option<[f32; 3]> {
+    let (_, body, terrain) = cosmos.nav.body(id)?;
+    if !terrain.landable() {
+        return None;
+    }
+    let way = way.normalize_or_zero();
+    let along = center.dot(way);
+    let gap = along * along - (center.length_squared() - terrain.radius * terrain.radius);
+    if gap < 0.0 || along <= 0.0 {
+        return None;
+    }
+    let hit = way * (along - gap.sqrt()) - center;
+    let spin = crate::terrain::spin_of(cosmos, body, universe);
+    Some((spin.inverse() * hit.normalize()).as_vec3().to_array())
 }
 
 /// A star of the sky: what the catalogues know of it, and the way there if there is one yet.
@@ -802,6 +827,12 @@ fn describe(thing: Thing, here: &Here, at: Vec2) -> Open {
             }
         }
         Thing::Sky(id) => sky_star(&mut open, id, here),
+        Thing::Surface(id, spot) => {
+            beacon(&mut open, id, here);
+            if open.go.is_ok() {
+                open.go = Ok(Go::Land(id, spot));
+            }
+        }
         Thing::Station(at) => {
             open.kind = t("Station", "Station");
             open.title = station_name.to_string();
@@ -1249,6 +1280,21 @@ fn choose(
                 now,
             );
         }
+        Go::Land(to, spot) => {
+            stroll.moving = false;
+            autopilot.beside(None);
+            autopilot.spot = Some(spot);
+            let flown = ships.single().ok();
+            set_off(
+                &mut autopilot,
+                &cosmos,
+                &passage,
+                to,
+                aboard.then_some(flown).flatten(),
+                footing.frame,
+                now,
+            );
+        }
         Go::Fly(goal) => {
             stroll.moving = false;
             match ships.single() {
@@ -1426,6 +1472,7 @@ fn draw(
             });
             menu.spawn(ui::label(open.title.clone(), 18.0, 700, BRIGHT));
             let (words, can) = match &open.go {
+                Ok(Go::Land(..)) => (t("Land here", "Se poser ici"), true),
                 Ok(_) => (t("Head there", "Se diriger vers"), true),
                 Err("") => (t("Head there", "Se diriger vers"), false),
                 Err(why) => (*why, false),
