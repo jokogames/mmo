@@ -30,16 +30,20 @@ const VOXELS_AT_ONCE: usize = 2;
 pub struct Aim {
     pub to: u16,
     pub build: bool,
+    /// To work on the great work there ([`crate::work`]).
+    pub work: bool,
 }
 
 /// Where to, this time: for nearly half of them Proxima b, the others somewhere of the solar
 /// system. `bases`: how many this bot has, and how many all the bots have.
 pub fn aim(nav: &Nav, rng: &mut Rng, bases: (usize, usize)) -> Option<Aim> {
     let find = |name: &str| nav.beacons.iter().position(|b| b.en == name);
-    if rng.unit() < 0.45 {
+    if rng.unit() < 0.55 {
+        let work = rng.unit() < 0.7;
         return Some(Aim {
             to: find("Proxima b")? as u16,
-            build: bases.0 < BASES_EACH && bases.1 < BASES_ALL,
+            build: !work && bases.0 < BASES_EACH && bases.1 < BASES_ALL,
+            work,
         });
     }
     let near: Vec<u16> = (0u16..)
@@ -51,6 +55,7 @@ pub fn aim(nav: &Nav, rng: &mut Rng, bases: (usize, usize)) -> Option<Aim> {
     Some(Aim {
         to: *rng.pick(&near),
         build: false,
+        work: false,
     })
 }
 
@@ -65,6 +70,10 @@ pub struct Trip<'a, W, R> {
     /// The universe's time when `since` was.
     pub universe: f64,
     pub since: Instant,
+    /// The great work, as this bot knows it.
+    pub great: &'a mut Option<crate::work::Great>,
+    /// The base to land beside, if any.
+    pub beside: Option<u64>,
 }
 
 impl<W, R> Trip<'_, W, R>
@@ -212,7 +221,7 @@ where
                     let asked = ClientMessage::Land {
                         ship,
                         body,
-                        base: None,
+                        base: self.beside,
                         spot: None,
                     };
                     let warp = self.sent_off(asked).await?.context("no landing")?;
@@ -250,6 +259,7 @@ where
 
     /// Out there and back: the ship ends up off the station, its pilot at the controls.
     pub async fn go(&mut self, aim: Aim, rng: &mut Rng) -> Result<()> {
+        self.beside = self.great.as_ref().filter(|_| aim.work).map(|g| g.id);
         self.follow(self.nav.route_down(self.place.frame, aim.to))
             .await?;
         if let Frame::Ground { body, .. } = self.place.frame {
@@ -258,7 +268,9 @@ where
             self.say(ClientMessage::Pilot { ship: None }).await?;
             self.rest(1.0).await?;
             let mut feet = [5.0, site.height(5.0, 0.0), 0.0];
-            if aim.build {
+            if aim.work {
+                self.work(&site, &mut feet, rng).await?;
+            } else if aim.build {
                 self.build(&site, &mut feet, rng).await?;
             }
             for _ in 0..2 + rng.next_u64() % 4 {
@@ -288,6 +300,89 @@ where
             self.rest(f64::from(rng.range(4.0, 15.0))).await?;
         }
         self.follow(self.nav.route(self.place.frame, STATION)).await
+    }
+
+    /// Its share of the great work: beside it, what it lacks from the ground up; or, when there is
+    /// none yet, its first voxel and its mark.
+    async fn work(&mut self, site: &Site, feet: &mut [f32; 3], rng: &mut Rng) -> Result<()> {
+        use crate::work::{Great, MARK, SHARE};
+        if self.great.is_none() {
+            let spot = [rng.range(-40.0, 40.0), 60.0 + rng.range(0.0, 30.0)];
+            let beside = [spot[0], spot[1] - 30.0];
+            self.walk(site, feet, beside).await?;
+            let frame = site.frame_under(spot[0], spot[1]);
+            self.say(ClientMessage::Found {
+                frame,
+                voxel: paint::CHROME,
+            })
+            .await?;
+            let me = self.name.to_string();
+            let base = self
+                .hear(4.0, |m| match m {
+                    ServerMessage::ShipAdded { ship } if ship.base && ship.owner == me => {
+                        Some(ship.id)
+                    }
+                    _ => None,
+                })
+                .await?;
+            let Some(base) = base else {
+                trace(self.name, "the great work could not be begun");
+                return Ok(());
+            };
+            let edit = VoxelEdit {
+                at: MARK.0,
+                voxel: MARK.1,
+                ship: Some(base),
+            };
+            self.say(ClientMessage::Edit { edit }).await?;
+            trace(self.name, "begins the great work");
+            *self.great = Some(Great {
+                id: base,
+                frame,
+                laid: [[0, 0, 0], MARK.0].into_iter().collect(),
+            });
+        }
+        let Some((frame, id, missing)) = self.great.as_ref().map(|g| (g.frame, g.id, g.missing()))
+        else {
+            return Ok(());
+        };
+        // Up to it, on foot.
+        if let Some((at, _)) = site.seen_from_here(frame) {
+            let a = rng.range(0.0, std::f32::consts::TAU);
+            let to = [at[0] + a.cos() * 26.0, at[2] + a.sin() * 26.0];
+            self.walk(site, feet, to).await?;
+        }
+        // Not all on the same voxels: somewhere among the next few shares.
+        let skip = (rng.next_u64() as usize % 3) * SHARE;
+        let share: Vec<_> = missing
+            .iter()
+            .skip(skip.min(missing.len().saturating_sub(SHARE)))
+            .take(SHARE)
+            .copied()
+            .collect();
+        trace(
+            self.name,
+            format!(
+                "lays {} voxels of the great work, {} left",
+                share.len(),
+                missing.len()
+            ),
+        );
+        for some in share.chunks(VOXELS_AT_ONCE * 2) {
+            for &(at, voxel) in some {
+                let edit = VoxelEdit {
+                    at,
+                    voxel,
+                    ship: Some(id),
+                };
+                self.say(ClientMessage::Edit { edit }).await?;
+            }
+            self.rest(0.1).await?;
+        }
+        if let Some(great) = self.great.as_mut() {
+            great.laid.extend(share.iter().map(|(at, _)| *at));
+        }
+        Ok(())
     }
 
     /// Something simple built on the ground, where it is even enough.
@@ -481,11 +576,15 @@ mod tests {
             .filter_map(|_| aim(&nav, &mut rng, (0, 0)))
             .collect();
         assert_eq!(aims.len(), 200);
-        let proxima = aims.iter().filter(|a| a.build).count();
-        assert!((50..140).contains(&proxima), "{proxima}");
+        let proxima = aims.iter().filter(|a| a.build || a.work).count();
+        assert!((60..160).contains(&proxima), "{proxima}");
+        assert!(aims.iter().filter(|a| a.work).count() > proxima / 2);
         for a in &aims {
             assert!(!nav.route(Frame::Station, a.to).is_empty(), "{a:?}");
-            assert_eq!(a.build, nav.beacons[a.to as usize].en == "Proxima b");
+            assert_eq!(
+                a.build || a.work,
+                nav.beacons[a.to as usize].en == "Proxima b"
+            );
         }
         // No more once there are enough.
         assert!((0..50).all(|_| !aim(&nav, &mut rng, (BASES_EACH, 3)).unwrap().build));

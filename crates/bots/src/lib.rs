@@ -16,6 +16,7 @@
 //! They are not the game's characters (NPCs, to come): those will be the world's own people.
 
 pub mod explore;
+pub mod work;
 
 use std::time::Duration;
 
@@ -90,7 +91,7 @@ fn is_bot_name(name: &str) -> bool {
 }
 
 /// The share of their trips on which they explore.
-const EXPLORERS: f32 = 0.3;
+const EXPLORERS: f32 = 0.45;
 
 /// How often a bot thinks, and how often it says where its ship is.
 const TICK: Duration = Duration::from_millis(100);
@@ -234,6 +235,12 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
         bases().filter(|s| s.owner == name).count(),
         bases().filter(|s| is_bot_name(&s.owner)).count(),
     );
+    // The great work on Proxima b, as it stands now.
+    let mut great = nav
+        .beacons
+        .iter()
+        .position(|b| b.en == "Proxima b")
+        .and_then(|body| work::Great::find(&welcome.ships, body as u16));
     let mut ship_place = ship.place;
     let mut feet = welcome.place.map_or(rules::ARRIVAL, |p| p.position);
     let trips = 1 + (rng.next_u64() % 4) as u32;
@@ -400,6 +407,8 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                                     nav: &nav,
                                     universe,
                                     since: joined,
+                                    great: &mut great,
+                                    beside: None,
                                 };
                                 trip.go(aim, rng).await?;
                                 trace(name, "back from its expedition");

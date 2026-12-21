@@ -5,9 +5,9 @@
 //! Everlasting Encounter and which quests they have done.
 //!
 //!     mmo-server [--host 0.0.0.0] [--port 7777] [--galaxy-id milky-0] [--seed 1234] [--data data]
-//!                [--bots 24]
+//!                [--bots 72]
 //!
-//! It runs its own bots (24 by default, `--bots 0` for none): players that play by themselves,
+//! It runs its own bots (72 by default, `--bots 0` for none): players that play by themselves,
 //! connecting to it over its WebSocket like anyone else and held to the same rules (`mmo-bots`).
 //!
 //! Deployed, it listens on the loopback only (`--host 127.0.0.1`), behind Apache, which carries
@@ -51,7 +51,7 @@ fn options() -> Result<Options> {
         galaxy_id: "galaxy-0".into(),
         seed: 0x5EED_0001,
         data: PathBuf::from("data"),
-        bots: 24,
+        bots: 72,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
