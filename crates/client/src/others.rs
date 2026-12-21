@@ -139,7 +139,13 @@ fn hear(
                             Visibility::default(),
                         ))
                         .with_children(|model| {
-                            spawn_avatar(model, &mut meshes, &mut materials, false)
+                            spawn_avatar(
+                                model,
+                                &mut meshes,
+                                &mut materials,
+                                false,
+                                crate::avatar::Style::of_name(&name),
+                            )
                         });
                     })
                     .id();

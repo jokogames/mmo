@@ -205,7 +205,15 @@ fn spawn_player(
                 Transform::from_rotation(Quat::from_rotation_y(place.heading)),
                 Visibility::default(),
             ))
-            .with_children(|model| spawn_avatar(model, &mut meshes, &mut materials, true));
+            .with_children(|model| {
+                spawn_avatar(
+                    model,
+                    &mut meshes,
+                    &mut materials,
+                    true,
+                    crate::avatar::Style::of_name(&session.name),
+                )
+            });
         })
         .id();
     commands.entity(station).add_child(player);
