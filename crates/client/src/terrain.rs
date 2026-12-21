@@ -161,12 +161,13 @@ pub struct Chunk {
 /// near the ground, as it is.
 fn lift(level: u8) -> f64 {
     match level {
-        0 => 9.0,
-        1 => 6.5,
-        2 => 4.5,
-        3 => 3.0,
-        4 => 2.0,
-        5 => 1.4,
+        0 => 24.0,
+        1 => 16.0,
+        2 => 10.0,
+        3 => 6.0,
+        4 => 3.5,
+        5 => 2.0,
+        6 => 1.4,
         _ => 1.0,
     }
 }
@@ -242,7 +243,20 @@ fn build_chunk(terrain: Terrain, node: Node) -> ChunkMesh {
                 corner(i, j + 1),
             ];
             let high = terrain.radius + top;
-            quad(around.map(|c| c * high), dir, color);
+            // Far off, the tops are lit as the slope they make together, for the relief to be
+            // seen from space; near, each block is flat.
+            let lit = if node.level < 6 {
+                let along = (around[1] - around[0]).normalize_or_zero();
+                let side_way = (around[3] - around[0]).normalize_or_zero();
+                let di = (columns[k + 1].1 - columns[k - 1].1) / (2.0 * spacing);
+                let dj = (columns[k + side].1 - columns[k - side].1) / (2.0 * spacing);
+                let slope = (dir - along * di - side_way * dj).normalize_or(dir);
+                let near = f64::from(node.level) / 6.0;
+                (slope * (1.0 - near) + dir * near).normalize_or(dir)
+            } else {
+                dir
+            };
+            quad(around.map(|c| c * high), lit, color);
             // Its sides, each with the column next to it, down to that one's top. At the chunk's
             // edge, a skirt goes on below, deeper than any step to a coarser neighbour: lit as the
             // ground on top, for the seam not to be seen.

@@ -17,37 +17,50 @@ impl Plugin for EntryPlugin {
     }
 }
 
-/// The glows of a ship: its bow's and its trail's, and their materials.
+/// The glows of a ship: shells of fire, each fainter, for the glow to fade at its edge.
 #[derive(Component)]
-struct Glow {
-    bow: Entity,
-    trail: Entity,
-    bow_paint: Handle<StandardMaterial>,
-    trail_paint: Handle<StandardMaterial>,
+struct Glow(Vec<Entity>);
+
+/// One shell: how wide against the ship, how far ahead of its middle (along its nose: its fall),
+/// how drawn out behind, how bright, and its paint.
+#[derive(Component)]
+struct Flame {
+    wide: f32,
+    ahead: f32,
+    stretch: f32,
+    bright: f32,
+    paint: Handle<StandardMaterial>,
 }
 
-#[derive(Component)]
-struct Flame;
+/// The shells: round the bow, then the trail behind.
+const SHELLS: [(f32, f32, f32, f32); 7] = [
+    (0.6, -0.75, 0.5, 0.35),
+    (0.8, -0.7, 0.6, 0.22),
+    (1.0, -0.6, 0.7, 0.14),
+    (1.25, -0.5, 0.8, 0.08),
+    (1.55, -0.4, 0.9, 0.04),
+    (0.55, 2.6, 3.2, 0.10),
+    (0.8, 3.6, 4.5, 0.05),
+];
 
 /// How hot the air is round a ship this high (metres) over a world: none above the air, the most
 /// in its middle layers, none again low down, where the ship has slowed.
 pub fn heat(altitude: f64) -> f32 {
     let top = nav::AIR_TOP;
-    let rise = ((top - altitude) / (top * 0.4)).clamp(0.0, 1.0);
-    let fall = ((altitude - top * 0.1) / (top * 0.22)).clamp(0.0, 1.0);
+    let rise = ((top - altitude) / (top * 0.25)).clamp(0.0, 1.0);
+    let fall = ((altitude - top * 0.12) / (top * 0.23)).clamp(0.0, 1.0);
     let s = |x: f64| x * x * (3.0 - 2.0 * x);
     (s(rise) * s(fall)) as f32
 }
 
 /// The colour of air this hot: dull red, orange, then near white.
 fn fire(heat: f32) -> LinearRgba {
-    let r = 1.0;
-    let g = 0.25 + heat * 0.6;
-    let b = 0.08 + heat * heat * 0.7;
-    LinearRgba::rgb(r, g, b) * (heat * 14.0)
+    let g = 0.3 + heat * 0.25;
+    let b = 0.08 + heat * heat * 0.12;
+    LinearRgba::rgb(1.0, g, b) * (heat * (0.6 + 1.4 * heat))
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn glow(
     mut commands: Commands,
     time: Res<Time>,
@@ -56,7 +69,7 @@ fn glow(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     ships: Query<(Entity, &Ship, Option<&Glow>)>,
-    mut flames: Query<(&mut Transform, &mut Visibility), With<Flame>>,
+    mut flames: Query<(&Flame, &mut Transform, &mut Visibility)>,
 ) {
     let universe = session.universe_time(&time);
     for (entity, ship, glow) in &ships {
@@ -85,43 +98,37 @@ fn glow(
         let Some(glow) = glow else {
             if hot > 0.0 {
                 let ball = meshes.add(Sphere::new(1.0).mesh().uv(24, 12));
-                let paint = |m: &mut Assets<StandardMaterial>| {
-                    m.add(StandardMaterial {
-                        base_color: Color::BLACK,
-                        unlit: true,
-                        alpha_mode: AlphaMode::Add,
-                        cull_mode: None,
-                        ..default()
+                let parts: Vec<Entity> = SHELLS
+                    .iter()
+                    .map(|&(wide, ahead, stretch, bright)| {
+                        let paint = materials.add(StandardMaterial {
+                            base_color: Color::BLACK,
+                            unlit: true,
+                            alpha_mode: AlphaMode::Add,
+                            cull_mode: None,
+                            ..default()
+                        });
+                        commands
+                            .spawn((
+                                Flame {
+                                    wide,
+                                    ahead,
+                                    stretch,
+                                    bright,
+                                    paint: paint.clone(),
+                                },
+                                Mesh3d(ball.clone()),
+                                MeshMaterial3d(paint),
+                                Transform::default(),
+                                Visibility::Hidden,
+                            ))
+                            .id()
                     })
-                };
-                let (bow_paint, trail_paint) = (paint(&mut materials), paint(&mut materials));
-                let bow = commands
-                    .spawn((
-                        Flame,
-                        Mesh3d(ball.clone()),
-                        MeshMaterial3d(bow_paint.clone()),
-                        Transform::default(),
-                        Visibility::Hidden,
-                    ))
-                    .id();
-                let trail = commands
-                    .spawn((
-                        Flame,
-                        Mesh3d(ball),
-                        MeshMaterial3d(trail_paint.clone()),
-                        Transform::default(),
-                        Visibility::Hidden,
-                    ))
-                    .id();
+                    .collect();
                 commands
                     .entity(entity)
-                    .add_children(&[bow, trail])
-                    .insert(Glow {
-                        bow,
-                        trail,
-                        bow_paint,
-                        trail_paint,
-                    });
+                    .add_children(&parts)
+                    .insert(Glow(parts));
             }
             continue;
         };
@@ -129,11 +136,8 @@ fn glow(
         let t = time.elapsed_secs();
         // It flickers, as fire does.
         let flicker = 1.0 + 0.12 * (t * 23.0).sin() * (t * 7.3).cos();
-        for (part, paint, stretch, ahead, k) in [
-            (glow.bow, &glow.bow_paint, 0.55, -0.85, 1.0),
-            (glow.trail, &glow.trail_paint, 4.5, 3.6, 0.45),
-        ] {
-            let Ok((mut at, mut seen)) = flames.get_mut(part) else {
+        for &part in &glow.0 {
+            let Ok((flame, mut at, mut seen)) = flames.get_mut(part) else {
                 continue;
             };
             *seen = if hot > 0.01 {
@@ -141,13 +145,12 @@ fn glow(
             } else {
                 Visibility::Hidden
             };
-            let width = size * (1.25 + hot * 0.35) * flicker;
-            at.translation = Vec3::new(0.0, 0.0, ahead * size);
-            at.scale = Vec3::new(width, width, size * stretch * (0.6 + hot));
-            if let Some(mut m) = materials.get_mut(paint) {
-                let c = fire(hot * k);
+            let width = size * flame.wide * (0.9 + hot * 0.3) * flicker;
+            at.translation = Vec3::new(0.0, 0.0, flame.ahead * size);
+            at.scale = Vec3::new(width, width, size * flame.stretch * (0.6 + hot));
+            if let Some(mut m) = materials.get_mut(&flame.paint) {
                 // Unlit and added: its colour is its light.
-                m.base_color = Color::LinearRgba(c * flicker);
+                m.base_color = Color::LinearRgba(fire(hot) * (flame.bright * flicker));
             }
         }
     }
@@ -162,6 +165,7 @@ mod tests {
         assert_eq!(heat(nav::AIR_TOP * 1.2), 0.0);
         assert_eq!(heat(nav::AIR_TOP * 0.05), 0.0);
         assert!(heat(nav::AIR_TOP * 0.5) > 0.9);
+        assert!(heat(nav::AIR_TOP * 0.9) > 0.1);
         assert!(heat(nav::AIR_TOP * 0.8) > 0.0);
     }
 }

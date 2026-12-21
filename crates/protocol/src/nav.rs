@@ -2185,6 +2185,23 @@ mod tests {
     }
 
     #[test]
+    fn one_lands_where_one_pointed() {
+        let nav = Nav::new();
+        let earth = nav.beacons.iter().position(|b| b.en == "Earth").unwrap() as u16;
+        let (_, _, terrain) = nav.body(earth).unwrap();
+        for wanted in [[0.3, 0.8, -0.5], [-0.9, 0.1, 0.4]] {
+            let wanted = normalize(wanted, [0.0, 1.0, 0.0]);
+            let site = nav.landing_at(earth, wanted, &[]).unwrap();
+            let up = Site::new(terrain, site).up().map(f64::from);
+            // Within a few kilometres of the place picked.
+            let off = orbit::length(orbit::sub(up, wanted)) * terrain.radius;
+            assert!(off < 20_000.0, "{off}");
+        }
+        let jupiter = nav.beacons.iter().position(|b| b.en == "Jupiter").unwrap() as u16;
+        assert!(nav.landing_at(jupiter, [0.0, 1.0, 0.0], &[]).is_none());
+    }
+
+    #[test]
     fn one_lands_beside_what_is_built_and_sees_it_where_it_is() {
         let nav = Nav::new();
         let earth = nav.beacons.iter().position(|b| b.en == "Earth").unwrap() as u16;
