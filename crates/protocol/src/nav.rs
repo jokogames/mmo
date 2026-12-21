@@ -1113,11 +1113,6 @@ impl Nav {
         // From rest up there, gathering speed over the first third; then at an even pace (each
         // second, the same share of the height left), which touches the ground at a walking pace.
         let ease = 0.35;
-        let gone = if gone < ease {
-            gone * gone / (ease * (2.0 - ease))
-        } else {
-            (2.0 * gone - ease) / (2.0 - ease)
-        };
         let (foot, level) = ground_site(&terrain, site);
         let rest = if climbing {
             warp.from_position.map(f64::from)
@@ -1132,23 +1127,52 @@ impl Nav {
         };
         let space = rotate(conjugate(spin), orbit::sub(space, center));
         let (low, high) = (orbit::length(rest), orbit::length(space));
-        let altitude = ((high - low).max(1.0) + 1.0).powf(1.0 - gone) - 1.0;
         let (down, up) = (
             normalize(rest, [0.0, 1.0, 0.0]),
             normalize(space, [0.0, 1.0, 0.0]),
         );
-        // Over its site well before the air, then straight down.
-        let dir = turn_toward(up, down, smooth((gone * 2.6).min(1.0)));
-        let at = orbit::scale(dir, low + altitude);
-        // Nose to the ground (or the sky), then level.
-        let way = orbit::scale(dir, if climbing { 1.0 } else { -1.0 });
-        let dive = look_rotation(
-            way,
-            rotate(level, [0.0, 0.0, if climbing { 1.0 } else { -1.0 }]),
+        // The way it lands facing, along the ground; it comes from behind, gliding down a slope
+        // ([`GLIDE`] metres along for each one down), straight down from far above.
+        let ahead = rotate(level, [0.0, 0.0, -1.0]);
+        let behind = normalize(
+            orbit::sub(orbit::scale(down, orbit::dot(down, ahead)), ahead),
+            [1.0, 0.0, 0.0],
         );
-        let flat =
-            ((altitude.max(1.0).ln() - 900f64.ln()) / (45_000f64 / 900.0).ln()).clamp(0.0, 1.0);
-        let mut turn = turned(spin, slerp(level, dive, smooth(flat)));
+        let reach = 1.5 * AIR_TOP;
+        let path = |gone: f64| {
+            let eased = if gone < ease {
+                gone * gone / (ease * (2.0 - ease))
+            } else {
+                (2.0 * gone - ease) / (2.0 - ease)
+            };
+            let altitude = ((high - low).max(1.0) + 1.0).powf(1.0 - eased) - 1.0;
+            let back = GLIDE * reach / low * (1.0 - (-altitude / reach).exp());
+            let over = orbit::add(
+                orbit::scale(down, back.cos()),
+                orbit::scale(behind, back.sin()),
+            );
+            // Over its site well before the air, then down.
+            let dir = turn_toward(up, over, smooth((gone * 2.6).min(1.0)));
+            (orbit::scale(dir, low + altitude), altitude)
+        };
+        let (at, altitude) = path(gone);
+        // Its nose along its way (the fire of the air ahead of it), its top to the sky; level
+        // over the last few hundred metres.
+        let step = 1e-3;
+        let (a, b) = (
+            path((gone - step).max(0.0)).0,
+            path((gone + step).min(1.0)).0,
+        );
+        let way = orbit::sub(b, a);
+        let way = if climbing {
+            orbit::scale(way, -1.0)
+        } else {
+            way
+        };
+        let sky = normalize(at, [0.0, 1.0, 0.0]);
+        let along = look_rotation(way, orbit::add(sky, orbit::scale(ahead, 0.5)));
+        let flat = ((altitude.max(1.0).ln() - 60f64.ln()) / (3_000f64 / 60.0).ln()).clamp(0.0, 1.0);
+        let mut turn = turned(spin, slerp(level, along, smooth(flat)));
         if climbing {
             // Round to face the body as it comes to its beacon.
             let (_, beacon) = self.frame_at(Frame::Beacon(warp.to), t);
@@ -1534,6 +1558,9 @@ fn turn_toward(a: V3, b: V3, k: f64) -> V3 {
     let (s, c) = (angle * k).sin_cos();
     orbit::add(orbit::scale(a, c), orbit::scale(side, s))
 }
+
+/// How far along the ground a landing ship glides for each metre down, in the air.
+const GLIDE: f64 = 2.5;
 
 /// Below this over the ground a ship is in a world's air, where nothing stops it, metres.
 pub const AIR_TOP: f64 = 100_000.0;
@@ -2018,6 +2045,15 @@ mod tests {
                 let high = nav.altitude(&land, now).unwrap();
                 assert!(high <= last && high > -0.01, "{high}");
                 assert_eq!(nav.may_stop(&land, now), high > AIR_TOP);
+                if (2_000.0..AIR_TOP).contains(&high) {
+                    // Through the air it glides, nose first along its way, a little down.
+                    let (at, turn) = nav.warp_pose(&land, now);
+                    let center = nav.body_position(PROXIMA, Body::Planet(1), now);
+                    let sky = normalize(orbit::sub(at, center), NORTH);
+                    let nose = rotate(turn, [0.0, 0.0, -1.0]);
+                    let below = orbit::dot(nose, sky).asin().to_degrees();
+                    assert!((-40.0..-8.0).contains(&below), "{high}: {below}°");
+                }
                 if high > AIR_TOP {
                     let place = nav.stop_place(&land, now);
                     assert!(place.is_sane(), "{place:?}");

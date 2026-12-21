@@ -9,7 +9,7 @@
 //! - `journal`: the journal open; `places`: the navigation open, on foot.
 //! - `build`: build mode, the Compas over the promenade, a small column of gold set before it.
 //! - `logic`: the same, before a row of logic voxels linked together and a door, its activator
-//!   turned on.
+//!   turned on (all taken away again on the server just before the picture).
 //! - `ship`: a small ship started with the Compas on the first pad and built voxel by voxel, then
 //!   seen from the deck.
 //! - `launch`: the player runs the guided way to their shuttle and takes its controls: the
@@ -689,8 +689,28 @@ fn scenario(
                     });
                 }
                 connection.send(mmo_protocol::ClientMessage::Press { ship: None, at: a });
+                *route = voxels
+                    .iter()
+                    .map(|(at, _)| IVec3::from_array(*at).as_vec3())
+                    .collect();
             }
             wanted.step = 1;
+        }
+        (Some("logic"), 1) if elapsed > 13.0 => {
+            // Taken away again on the server just before the picture (the game keeps them until
+            // then), so that the promenade stays clear for everyone.
+            if let Some(connection) = &pilot.connection {
+                for at in route.drain(..) {
+                    connection.send(mmo_protocol::ClientMessage::Edit {
+                        edit: mmo_protocol::VoxelEdit {
+                            at: at.as_ivec3().to_array(),
+                            voxel: 0,
+                            ship: None,
+                        },
+                    });
+                }
+            }
+            wanted.step = 2;
         }
         (Some("ship"), 0) if elapsed > 1.0 => {
             // On the first pad, a step up off the deck: the ship rests on its lowest voxels.
