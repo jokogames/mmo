@@ -59,6 +59,16 @@ pub fn aim(nav: &Nav, rng: &mut Rng, bases: (usize, usize)) -> Option<Aim> {
     })
 }
 
+/// To Proxima b, to begin the great work there.
+pub fn founding(nav: &Nav) -> Option<Aim> {
+    let to = nav.beacons.iter().position(|b| b.en == "Proxima b")? as u16;
+    Some(Aim {
+        to,
+        build: false,
+        work: true,
+    })
+}
+
 /// A bot on an expedition, at the controls of its ship or on foot beside it.
 pub struct Trip<'a, W, R> {
     pub write: &'a mut W,
@@ -306,6 +316,12 @@ where
     /// none yet, its first voxel and its mark.
     async fn work(&mut self, site: &Site, feet: &mut [f32; 3], rng: &mut Rng) -> Result<()> {
         use crate::work::{Great, MARK, SHARE};
+        // One bot alone begins it (the others find it the next time they come aboard), or each
+        // would begin one of its own.
+        let founder = self.name == crate::NAMES[0];
+        if self.great.is_none() && !founder {
+            return Ok(());
+        }
         if self.great.is_none() {
             let spot = [rng.range(-40.0, 40.0), 60.0 + rng.range(0.0, 30.0)];
             let beside = [spot[0], spot[1] - 30.0];

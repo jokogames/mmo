@@ -281,7 +281,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                             if pilot.as_deref() == Some(name) {
                                 trace(name, "at the controls, taking off");
                                 speed = 0.0;
-                                doing = set_out(pad, &nav, bases, rng);
+                                doing = set_out(pad, &nav, bases, name == NAMES[0] && great.is_none(), rng);
                             } else {
                                 bail!("its ship's controls were refused");
                             }
@@ -470,7 +470,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                             },
                         };
                     } else {
-                        doing = set_out(pad, &nav, bases, rng);
+                        doing = set_out(pad, &nav, bases, name == NAMES[0] && great.is_none(), rng);
                     }
                 }
             }
@@ -491,11 +491,20 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
 }
 
 /// Out of the hangar from a pad: to mine most of the time, now and then to explore.
-fn set_out(pad: [f32; 3], nav: &Nav, bases: (usize, usize), rng: &mut Rng) -> Doing {
+/// `founding`: the bot that begins the great work, while there is none: it goes to do so.
+fn set_out(
+    pad: [f32; 3],
+    nav: &Nav,
+    bases: (usize, usize),
+    founding: bool,
+    rng: &mut Rng,
+) -> Doing {
     let mut path = rules::launch_path(pad);
     path.extend(rules::route_out(pad[0]));
     let exploring = std::env::var_os("MMO_EXPLORE").is_some() || rng.unit() < EXPLORERS;
-    let aim = if exploring {
+    let aim = if founding {
+        explore::founding(nav)
+    } else if exploring {
         explore::aim(nav, rng, bases)
     } else {
         None
