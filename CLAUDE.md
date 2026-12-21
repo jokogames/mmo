@@ -23,8 +23,8 @@ The project will be renamed (probably "Big Rip").
   Éternelle Rencontre), humanity's first giant station, this far out, at the Sun–Earth L2 point
   where JWST flew; the arrival and departure point, for a long time to come, of every explorer.
   It has gravity: nobody floats at the start.
-- 2026-12-01: Aboard, it is "night": the deck looks out at the Milky Way, from a real sky map
-  (CC0 or free), always oriented as the real sky is.
+- 2026-12-01: Aboard, it is "night": the deck looks out at the Milky Way, always oriented as the
+  real sky is (since 2026-12-21 made of the real stars, not a map).
 - 2026-12-01: The player can move at once on arrival. A message, "Rejoignez votre vaisseau sur le
   spatioport", fades out quickly; a quest is added to the journal, with a very discreet "Une quête
   a été ajoutée" by the journal's button. Clear directions lead to the ship in under two minutes
@@ -135,8 +135,12 @@ The project will be renamed (probably "Big Rip").
 - 2026-12-16: Planets have much more relief.
 - 2026-12-16: The portal makes no sound.
 - 2026-12-16: At random, bots also go exploring, and some of them build simple things on Proxima b.
-- 2026-12-16: The Milky Way lies as the real one does, the same from everywhere (it is in the
-  ecliptic's frame, as the planets are: `milkyway.wgsl`).
+- 2026-12-16: The Milky Way lies as the real one does (in the ecliptic's frame, as the planets are).
+- 2026-12-21: No picture of the sky any more: the Milky Way is ours, made of every star we know
+  (AT-HYG: Tycho-2, Gaia DR3, Hipparcos; the NASA Exoplanet Archive), each placed where it truly
+  is, so every star the player sees is a real far system; beyond the catalogues, the rest of the
+  galaxy is generated. What is far costs nothing (cells, brightest first, drawn as points or not
+  at all). See `mmo_protocol::stars` and `crates/protocol/stars/README.md`.
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status

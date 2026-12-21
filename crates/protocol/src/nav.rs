@@ -1707,6 +1707,34 @@ pub fn neighbours(system: usize) -> Vec<(&'static str, V3, f64, [f32; 3])> {
     }
 }
 
+/// The catalogue star (`crate::stars`) a system is round.
+pub fn catalog_star(system: usize) -> u32 {
+    match system {
+        PROXIMA => crate::stars::PROXIMA_CENTAURI,
+        _ => crate::stars::SUN,
+    }
+}
+
+/// Where a system lies, light years from the Sun in the game's frame: its star's, from the
+/// catalogue.
+pub fn catalog_position(system: usize) -> [f64; 3] {
+    let id = catalog_star(system);
+    crate::stars::Catalog::parse(crate::stars::BRIGHT)
+        .ok()
+        .and_then(|c| c.stars().find(|s| s.id == id))
+        .map_or([0.0; 3], |s| s.position_ly())
+}
+
+/// The catalogue stars a system draws as bodies (its own, and [`neighbours`]): the sky leaves
+/// them out.
+pub fn drawn_stars(system: usize) -> &'static [u32] {
+    use crate::stars::{ALPHA_CENTAURI_A, ALPHA_CENTAURI_B, PROXIMA_CENTAURI, SUN};
+    match system {
+        PROXIMA => &[PROXIMA_CENTAURI, SUN, ALPHA_CENTAURI_A, ALPHA_CENTAURI_B],
+        _ => &[SUN],
+    }
+}
+
 /// How long a moon takes round its planet by Kepler's law, seconds (to check the table).
 pub fn kepler_period(planet_mass: f64, distance: f64) -> f64 {
     std::f64::consts::TAU * (distance.powi(3) / (G * planet_mass)).sqrt()

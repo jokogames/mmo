@@ -10,13 +10,15 @@
 //! ```
 //!
 //! It writes `all.bin` (every star placed), and into the out folder's `shipped/` what the game
-//! carries (`bright.bin`, `names.tsv`, `planets.tsv`; copied to `crates/protocol/stars/`).
+//! carries (`bright.bin`, `names.tsv`, `planets.tsv`, copied to `crates/protocol/stars/`, and `glow.bin`,
+//! the sky's diffuse glow from the Sun, copied to `crates/client/assets/`).
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use mmo_protocol::milkyway;
 use mmo_protocol::stars::{
     Catalog, CatalogStar, FLAG_NAMED, FLAG_PLANETS, LY_PER_PARSEC, equatorial_to_game,
     spectral_color_index,
@@ -98,6 +100,10 @@ fn main() -> Result<()> {
         planets.push('\n');
     }
     std::fs::write(out.join("shipped/planets.tsv"), planets)?;
+
+    // The glow of the uncatalogued galaxy, seen from the Sun.
+    let map = milkyway::sky_map([0.0; 3], milkyway::MAP_WIDTH, milkyway::MAP_HEIGHT);
+    std::fs::write(out.join("shipped/glow.bin"), milkyway::encode_map(&map))?;
     Ok(())
 }
 

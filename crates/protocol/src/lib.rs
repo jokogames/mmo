@@ -5,6 +5,7 @@
 //! change while the game takes shape. It will move to a binary encoding once the messages settle.
 
 pub mod deck;
+pub mod milkyway;
 pub mod nav;
 pub mod orbit;
 pub mod procgen;
