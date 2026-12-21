@@ -8,6 +8,8 @@
 //! - `sky`: the view tilted up, at the night sky over the deck.
 //! - `journal`: the journal open; `places`: the navigation open, on foot.
 //! - `build`: build mode, the Compas over the promenade, a small column of gold set before it.
+//! - `logic`: the same, before a row of logic voxels linked together and a door, its activator
+//!   turned on.
 //! - `ship`: a small ship started with the Compas on the first pad and built voxel by voxel, then
 //!   seen from the deck.
 //! - `launch`: the player runs the guided way to their shuttle and takes its controls: the
@@ -621,6 +623,72 @@ fn scenario(
                         }
                     }
                 }
+            }
+            wanted.step = 1;
+        }
+        (Some("logic"), 0) if elapsed > 1.0 => {
+            if let (Some(mut compas), Ok(mut body), Some(connection)) =
+                (compas, insides.single_mut(), &pilot.connection)
+            {
+                use mmo_protocol::logic::Kind;
+                transform.translation = Vec3::new(14.0, 0.0, -34.0);
+                compas.fly_out(Vec3::new(6.4, 2.3, -38.5));
+                rig.yaw = 0.0;
+                rig.pitch = -0.2;
+                let z = -186;
+                let cell = |x: i32, y: i32| [x, y, z];
+                let gates = [
+                    (12, Kind::Activator),
+                    (16, Kind::Pulse),
+                    (20, Kind::Or),
+                    (24, Kind::Not),
+                    (28, Kind::And),
+                    (32, Kind::Xor),
+                ];
+                let mut voxels: Vec<([i32; 3], u8)> = gates
+                    .iter()
+                    .map(|(x, k)| (cell(*x, 5), k.paint()))
+                    .collect();
+                // Their stands, and a door of panels.
+                for (x, _) in gates {
+                    for y in 0..5 {
+                        voxels.push((cell(x, y), 3));
+                    }
+                }
+                let door: Vec<[i32; 3]> = (36..40)
+                    .flat_map(|x| (0..12).map(move |y| cell(x, y)))
+                    .collect();
+                voxels.extend(door.iter().map(|at| (*at, 1)));
+                // Cleared first, with whatever links they had (from an earlier run).
+                let cleared: Vec<_> = voxels.iter().map(|(at, _)| (*at, 0)).collect();
+                for (at, voxel) in cleared.iter().chain(&voxels) {
+                    body.set(IVec3::from_array(*at), *voxel);
+                    connection.send(mmo_protocol::ClientMessage::Edit {
+                        edit: mmo_protocol::VoxelEdit {
+                            at: *at,
+                            voxel: *voxel,
+                            ship: None,
+                        },
+                    });
+                }
+                let (a, p, r, n, and, xor) = (
+                    cell(12, 5),
+                    cell(16, 5),
+                    cell(20, 5),
+                    cell(24, 5),
+                    cell(28, 5),
+                    cell(32, 5),
+                );
+                let mut links = vec![(a, r), (a, n), (a, and), (p, and), (a, xor), (p, xor)];
+                links.extend(door.iter().map(|d| (r, *d)));
+                for (from, to) in links {
+                    connection.send(mmo_protocol::ClientMessage::Link {
+                        ship: None,
+                        from,
+                        to,
+                    });
+                }
+                connection.send(mmo_protocol::ClientMessage::Press { ship: None, at: a });
             }
             wanted.step = 1;
         }

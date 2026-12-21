@@ -1160,7 +1160,13 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
             (moves, t("Walk", "Marcher")),
             (vec![shift], t("Run", "Courir")),
             (vec![space], t("Jump", "Sauter")),
-            (vec!["E"], t("Use, interact", "Utiliser, interagir")),
+            (
+                vec!["E"],
+                t(
+                    "Use, interact, turn an activator",
+                    "Utiliser, interagir, actionner un activateur",
+                ),
+            ),
             (
                 vec![t("Click", "Clic")],
                 t("Look around with the mouse", "Regarder à la souris"),
@@ -1234,6 +1240,13 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
                 t("Take the material aimed at", "Prendre la matière visée"),
             ),
             (vec![t("Backspace", "Retour")], t("Undo", "Annuler")),
+            (
+                vec!["V"],
+                t(
+                    "Link a logic gate to a voxel",
+                    "Relier une porte logique à un voxel",
+                ),
+            ),
             (
                 vec!["N"],
                 t("New ship (station)", "Nouveau vaisseau (station)"),

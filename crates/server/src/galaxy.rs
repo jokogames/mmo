@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use mmo_protocol::deck;
+use mmo_protocol::logic::{self, Circuit};
 use mmo_protocol::nav::{self, Anchor, Frame, Nav, Warp, Way};
 use mmo_protocol::procgen::galaxy_info;
 use mmo_protocol::rules::{self, distance};
@@ -172,6 +173,11 @@ struct Saved {
     ships: BTreeMap<u64, SavedShip>,
     #[serde(default)]
     next_ship: u64,
+    /// The station's logic: its links, and the activators on.
+    #[serde(default)]
+    station_links: Vec<([i32; 3], [i32; 3])>,
+    #[serde(default)]
+    station_latched: Vec<[i32; 3]>,
 }
 
 /// A ship on disk: its voxels as a list (JSON keys are strings only).
@@ -187,6 +193,10 @@ struct SavedShip {
     hold: u32,
     #[serde(default)]
     base: bool,
+    #[serde(default)]
+    links: Vec<([i32; 3], [i32; 3])>,
+    #[serde(default)]
+    latched: Vec<[i32; 3]>,
 }
 
 pub struct Galaxy {
@@ -210,6 +220,8 @@ pub struct Galaxy {
     homes: HashMap<u64, [f32; 3]>,
     /// The cosmos as navigation knows it: where every beacon is, at any time.
     nav: Nav,
+    /// The logic of each grid that has some: the station's (none) and the ships' and bases'.
+    circuits: BTreeMap<Option<u64>, Circuit>,
     dirty: bool,
 }
 
@@ -246,6 +258,30 @@ impl Galaxy {
                         }
                     }
                     let renamed = rename_bots(&mut saved);
+                    if replanned {
+                        saved.station_links.clear();
+                        saved.station_latched.clear();
+                    }
+                    let mut circuits = BTreeMap::new();
+                    circuits.insert(
+                        None,
+                        Circuit::new(
+                            saved.station_edits.iter().map(|e| (e.at, e.voxel)),
+                            saved.station_links.iter().copied(),
+                            saved.station_latched.iter().copied(),
+                        ),
+                    );
+                    for (&id, ship) in &saved.ships {
+                        circuits.insert(
+                            Some(id),
+                            Circuit::new(
+                                ship.voxels.iter().copied(),
+                                ship.links.iter().copied(),
+                                ship.latched.iter().copied(),
+                            ),
+                        );
+                    }
+                    circuits.retain(|_, c| !c.is_empty());
                     return Ok(Self {
                         info: galaxy_info(&saved.id, saved.seed),
                         path,
@@ -279,6 +315,7 @@ impl Galaxy {
                         flights: HashMap::new(),
                         homes: HashMap::new(),
                         nav: Nav::new(),
+                        circuits,
                         dirty: replanned || renamed,
                     });
                 }
@@ -307,6 +344,7 @@ impl Galaxy {
             flights: HashMap::new(),
             homes: HashMap::new(),
             nav: Nav::new(),
+            circuits: BTreeMap::new(),
             dirty: true,
         })
     }
@@ -404,6 +442,16 @@ impl Galaxy {
                 .collect(),
             ore: record.ore,
             bookmarks: record.bookmarks.clone().unwrap_or_default(),
+            station_links: self
+                .circuits
+                .get(&None)
+                .map(Circuit::links)
+                .unwrap_or_default(),
+            station_lit: self
+                .circuits
+                .get(&None)
+                .map(Circuit::lit)
+                .unwrap_or_default(),
         };
         (welcome, out)
     }
@@ -575,10 +623,11 @@ impl Galaxy {
     }
 
     /// A voxel of the station changed. Whether it was taken (nonsense and too many are not).
-    pub fn edit(&mut self, edit: VoxelEdit) -> bool {
+    pub fn edit(&mut self, mut edit: VoxelEdit) -> bool {
         if edit.ship.is_some() {
             return false;
         }
+        edit.voxel = logic::unlit(edit.voxel);
         let sane = edit.at.iter().all(|c| c.abs() <= MAX_EDIT_REACH) && edit.voxel <= MAX_PAINT;
         let room =
             self.station_edits.len() < MAX_EDITS || self.station_edits.contains_key(&edit.at);
@@ -586,8 +635,81 @@ impl Galaxy {
             return false;
         }
         self.station_edits.insert(edit.at, edit.voxel);
+        self.circuits
+            .entry(None)
+            .or_default()
+            .set(edit.at, edit.voxel);
         self.dirty = true;
         true
+    }
+
+    /// Whether a connection is where a grid is: aboard for the station's, in the ship's or base's
+    /// frame (or at its controls) for theirs.
+    fn at_grid(&self, presence: u64, ship: Option<u64>) -> bool {
+        let Some(here) = self.present.get(&presence) else {
+            return false;
+        };
+        match ship {
+            None => here.frame == Frame::Station,
+            Some(id) => self.ships.get(&id).is_some_and(|s| {
+                !s.starter
+                    && (s.place.frame == here.frame
+                        || self.pilots.get(&id).is_some_and(|p| *p == here.name))
+            }),
+        }
+    }
+
+    /// A link of a grid's logic made or taken away: whether it is there now, `None` if refused.
+    pub fn link(
+        &mut self,
+        presence: u64,
+        ship: Option<u64>,
+        from: [i32; 3],
+        to: [i32; 3],
+    ) -> Option<bool> {
+        if !self.at_grid(presence, ship) {
+            return None;
+        }
+        let made = self.circuits.get_mut(&ship)?.link(from, to)?;
+        self.dirty = true;
+        Some(made)
+    }
+
+    /// E on an activator: whether it was one.
+    pub fn press(&mut self, presence: u64, ship: Option<u64>, at: [i32; 3]) -> bool {
+        if !self.at_grid(presence, ship) {
+            return false;
+        }
+        let pressed = self.circuits.get_mut(&ship).is_some_and(|c| c.press(at));
+        self.dirty |= pressed;
+        pressed
+    }
+
+    /// A tick of every grid's logic: what changed, to tell everyone.
+    pub fn tick_logic(&mut self) -> Vec<ServerMessage> {
+        let mut told = Vec::new();
+        for (&ship, circuit) in &mut self.circuits {
+            if !circuit.busy() {
+                continue;
+            }
+            let changed = circuit.step();
+            if changed.is_empty() {
+                continue;
+            }
+            if changed
+                .iter()
+                .any(|(at, _)| circuit.kind(*at) == Some(logic::Kind::Activator))
+            {
+                self.dirty = true;
+            }
+            let (on, off): (Vec<_>, Vec<_>) = changed.into_iter().partition(|(_, on)| *on);
+            told.push(ServerMessage::Signals {
+                ship,
+                on: on.into_iter().map(|(at, _)| at).collect(),
+                off: off.into_iter().map(|(at, _)| at).collect(),
+            });
+        }
+        told
     }
 
     /// A ship as it is sent.
@@ -604,6 +726,16 @@ impl Galaxy {
             home: self.homes.get(&id).copied(),
             hold: record.hold as u32,
             base: record.base,
+            links: self
+                .circuits
+                .get(&Some(id))
+                .map(Circuit::links)
+                .unwrap_or_default(),
+            lit: self
+                .circuits
+                .get(&Some(id))
+                .map(Circuit::lit)
+                .unwrap_or_default(),
         })
     }
 
@@ -698,7 +830,8 @@ impl Galaxy {
 
     /// A voxel of a ship changed. Its core (at the origin) cannot be changed, but taken off when
     /// nothing else is left and nobody pilots it: the ship is gone then.
-    pub fn edit_ship(&mut self, edit: VoxelEdit) -> ShipEdit {
+    pub fn edit_ship(&mut self, mut edit: VoxelEdit) -> ShipEdit {
+        edit.voxel = logic::unlit(edit.voxel);
         let Some(id) = edit.ship else {
             return ShipEdit::Refused;
         };
@@ -712,6 +845,7 @@ impl Galaxy {
         if edit.at == [0, 0, 0] && !ship.base {
             if edit.voxel == 0 && ship.voxels.is_empty() && !piloted {
                 self.ships.remove(&id);
+                self.circuits.remove(&Some(id));
                 self.dirty = true;
                 return ShipEdit::Removed;
             }
@@ -735,7 +869,13 @@ impl Galaxy {
         self.dirty = true;
         if ship.base && ship.voxels.is_empty() {
             self.ships.remove(&id);
+            self.circuits.remove(&Some(id));
             return ShipEdit::Removed;
+        }
+        let circuit = self.circuits.entry(Some(id)).or_default();
+        circuit.set(edit.at, edit.voxel);
+        if circuit.is_empty() {
+            self.circuits.remove(&Some(id));
         }
         ShipEdit::Taken
     }
@@ -1254,11 +1394,31 @@ impl Galaxy {
                         starter: ship.starter,
                         hold: ship.hold as u32,
                         base: ship.base,
+                        links: self
+                            .circuits
+                            .get(&Some(id))
+                            .map(Circuit::links)
+                            .unwrap_or_default(),
+                        latched: self
+                            .circuits
+                            .get(&Some(id))
+                            .map(Circuit::latched)
+                            .unwrap_or_default(),
                     };
                     (id, saved)
                 })
                 .collect(),
             next_ship: self.next_ship,
+            station_links: self
+                .circuits
+                .get(&None)
+                .map(Circuit::links)
+                .unwrap_or_default(),
+            station_latched: self
+                .circuits
+                .get(&None)
+                .map(Circuit::latched)
+                .unwrap_or_default(),
         };
         // Written aside, then moved over the old file: a crash mid-write loses nothing.
         let temporary = self.path.with_extension("json.tmp");

@@ -291,7 +291,7 @@ impl Grid {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn paints_of(&self, finish: Finish) -> Vec<Voxel> {
         (1..self.palette.len())
-            .filter(|&i| self.palette[i].finish == finish)
+            .filter(|&i| self.palette[i].finish == finish && !self.is_spare(i as Voxel))
             .map(|i| i as Voxel)
             .collect()
     }
@@ -299,6 +299,24 @@ impl Grid {
     /// How many paints the grid has (air included).
     pub fn paint_count(&self) -> usize {
         self.palette.len()
+    }
+
+    /// The palette filled up to `index` (the next paint's) with spare paints: unseen, offered
+    /// by no wheel, there so that the paints after them have the indices they must have.
+    pub fn pad_to(&mut self, index: usize) {
+        while self.palette.len() < index {
+            self.palette.push(Paint {
+                color: [0.0; 4],
+                finish: Finish::Glass,
+            });
+        }
+    }
+
+    /// Whether a paint is one of those spare ones.
+    pub fn is_spare(&self, voxel: Voxel) -> bool {
+        self.palette
+            .get(voxel as usize)
+            .is_some_and(|p| p.color == [0.0; 4] && p.finish == Finish::Glass)
     }
 
     /// A paint's colour.

@@ -96,6 +96,21 @@ async fn main() -> Result<()> {
         }
     });
 
+    // The logic of every grid, ten ticks a second.
+    let ticker = (galaxy.clone(), news.clone());
+    tokio::spawn(async move {
+        let (galaxy, news) = ticker;
+        let mut tick =
+            tokio::time::interval(Duration::from_secs_f64(1.0 / mmo_protocol::logic::RATE));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            for told in galaxy.lock().await.tick_logic() {
+                news.send((EVERYONE, told)).ok();
+            }
+        }
+    });
+
     let listener = TcpListener::bind((options.host.as_str(), options.port))
         .await
         .with_context(|| format!("listening on {}:{}", options.host, options.port))?;
@@ -463,6 +478,21 @@ async fn aboard(
             }
             Ok(ClientMessage::Bookmark { beacon, kept }) => {
                 galaxy.lock().await.bookmark(name, beacon, kept);
+            }
+            Ok(ClientMessage::Link { ship, from, to }) => {
+                let made = galaxy.lock().await.link(presence, ship, from, to);
+                if let Some(made) = made {
+                    let told = ServerMessage::Linked {
+                        ship,
+                        from,
+                        to,
+                        made,
+                    };
+                    news.send((EVERYONE, told)).ok();
+                }
+            }
+            Ok(ClientMessage::Press { ship, at }) => {
+                galaxy.lock().await.press(presence, ship, at);
             }
             Ok(ClientMessage::Hello { .. }) => {}
             Err(error) => println!("{address}: unreadable message: {error}"),

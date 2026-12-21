@@ -150,6 +150,11 @@ The project will be renamed (probably "Big Rip").
   is, so every star the player sees is a real far system; beyond the catalogues, the rest of the
   galaxy is generated. What is far costs nothing (cells, brightest first, drawn as points or not
   at all). See `mmo_protocol::stars` and `crates/protocol/stars/README.md`.
+- 2026-12-21: Logic voxels, linked parent to child (`mmo_protocol::logic`): AND, OR (the relay),
+  NOT, XOR, the pulse (a beat a second) and the activator (E turns it, a signal coming turns it
+  too). The server works every grid's circuit out, ten ticks a second, and tells everyone; a
+  plain voxel linked is a door, open while its parents are on. In build mode the wheel offers
+  them after the paints, V links (V on a gate, then V on its child; again to unlink).
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status

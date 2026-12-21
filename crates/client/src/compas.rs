@@ -88,16 +88,16 @@ pub struct Compas {
 /// A voxel aimed at: of which body (the station's insides, or a ship by id), which voxel, and
 /// the face of it the aim meets.
 #[derive(Clone, Copy, Debug)]
-struct Aim {
-    body: Entity,
-    ship: Option<u64>,
-    cell: IVec3,
-    normal: IVec3,
+pub struct Aim {
+    pub body: Entity,
+    pub ship: Option<u64>,
+    pub cell: IVec3,
+    pub normal: IVec3,
 }
 
 /// The bodies the Compas changes: the station's insides, the ships and the bases, where they are (in
 /// their frames).
-type Bodies<'w, 's> = Query<
+pub type Bodies<'w, 's> = Query<
     'w,
     's,
     (
@@ -110,6 +110,16 @@ type Bodies<'w, 's> = Query<
 >;
 
 impl Compas {
+    /// The voxel aimed at: its body, its grid (`None` for the station's) and where.
+    pub fn aimed(&self) -> Option<(Entity, Option<u64>, IVec3)> {
+        self.target.map(|a| (a.body, a.ship, a.cell))
+    }
+
+    /// The paint it sets now.
+    pub fn paint(&self) -> Option<Voxel> {
+        self.active.then_some(self.paint)
+    }
+
     /// Out of the holder, at once, there (for the capture scenarios).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn fly_out(&mut self, at: Vec3) {
@@ -255,7 +265,29 @@ fn aim(
     let look = look_of(&rig) * Vec3::NEG_Z;
     let from = compas.at;
     let here = feet.single().map_or(Frame::Station, |f| f.frame);
-    let met = bodies
+    let met = meet_with_distance(&bodies, from, look, REACH, here);
+    let ground = underfoot
+        .0
+        .as_ref()
+        .and_then(|site| meet_ground(site, from, look, REACH))
+        .filter(|d| met.is_none_or(|(_, voxel)| *d < voxel));
+    compas.ground = ground.map(|d| from + look * d);
+    compas.target = met.filter(|_| ground.is_none()).map(|(aim, _)| aim);
+}
+
+/// The first voxel a ray meets among the bodies of the frame one is in, within `reach` metres.
+pub fn meet(bodies: &Bodies, from: Vec3, look: Vec3, reach: f32, here: Frame) -> Option<Aim> {
+    meet_with_distance(bodies, from, look, reach, here).map(|(aim, _)| aim)
+}
+
+fn meet_with_distance(
+    bodies: &Bodies,
+    from: Vec3,
+    look: Vec3,
+    reach: f32,
+    here: Frame,
+) -> Option<(Aim, f32)> {
+    bodies
         .iter()
         // (The station's insides are no ship.)
         .filter(|(_, _, _, ship)| match ship {
@@ -267,7 +299,7 @@ fn aim(
             let local = inverse.transform_point3(from);
             let (cell, normal) =
                 body.grid
-                    .raycast(local, inverse.transform_vector3(look), REACH)?;
+                    .raycast(local, inverse.transform_vector3(look), reach)?;
             let distance = body.grid.center(cell).distance(local);
             let aim = Aim {
                 body: entity,
@@ -277,14 +309,7 @@ fn aim(
             };
             Some((aim, distance))
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1));
-    let ground = underfoot
-        .0
-        .as_ref()
-        .and_then(|site| meet_ground(site, from, look, REACH))
-        .filter(|d| met.is_none_or(|(_, voxel)| *d < voxel));
-    compas.ground = ground.map(|d| from + look * d);
-    compas.target = met.filter(|_| ground.is_none()).map(|(aim, _)| aim);
+        .min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// The base a voxel set on the ground there would go to, and which of its voxels: the nearest with
@@ -338,22 +363,21 @@ fn act(
     if !compas.active {
         return;
     }
-    // The station's paints: a ship's core's is not among them.
-    let paints = match &ships {
-        Some(ships) => ships.core as i32,
-        None => bodies
-            .iter()
-            .find(|(_, _, _, ship)| ship.is_none())
-            .map_or(1, |(_, b, _, _)| b.grid.paint_count() as i32),
-    };
-    let count = paints - 1;
+    // The station's paints and the logic's: a ship's core's is not among them.
+    let choices = bodies
+        .iter()
+        .find(|(_, _, _, ship)| ship.is_none())
+        .map(|(_, b, _, _)| crate::logic::choices(&b.grid))
+        .unwrap_or_else(|| (1..ships.as_ref().map_or(2, |s| s.core)).collect());
     let lines = match scroll.unit {
         MouseScrollUnit::Line => scroll.delta.y,
         MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
     };
-    if lines.abs() > 0.01 && count > 0 {
+    if lines.abs() > 0.01 && !choices.is_empty() {
         let step = -lines.signum() as i32;
-        compas.paint = ((compas.paint as i32 - 1 + step).rem_euclid(count) + 1) as Voxel;
+        let here = choices.iter().position(|v| *v == compas.paint).unwrap_or(0) as i32;
+        let next = (here + step).rem_euclid(choices.len() as i32);
+        compas.paint = choices[next as usize];
     }
     if !ready {
         return;
@@ -457,8 +481,8 @@ fn act(
     if buttons.just_pressed(MouseButton::Middle)
         && let Ok((_, body, _, _)) = bodies.get(aim.body)
     {
-        let paint = body.grid.get(aim.cell);
-        if paint != AIR && (paint as i32) < paints {
+        let paint = mmo_protocol::logic::unlit(body.grid.get(aim.cell));
+        if choices.contains(&paint) {
             compas.paint = paint;
         }
     }

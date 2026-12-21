@@ -5,6 +5,7 @@
 //! change while the game takes shape. It will move to a binary encoding once the messages settle.
 
 pub mod deck;
+pub mod logic;
 pub mod milkyway;
 pub mod nav;
 pub mod orbit;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -138,6 +139,20 @@ pub enum ClientMessage {
         beacon: u16,
         kept: bool,
     },
+    /// A link from a logic voxel to another voxel of the same grid (the station's, or a ship's
+    /// or a base's), or taken away when it was there ([`logic`]).
+    Link {
+        #[serde(default)]
+        ship: Option<u64>,
+        from: [i32; 3],
+        to: [i32; 3],
+    },
+    /// E on an activator.
+    Press {
+        #[serde(default)]
+        ship: Option<u64>,
+        at: [i32; 3],
+    },
 }
 
 /// A voxel of Everlasting Encounter changed: where (in voxels of its insides' grid, a quarter of a
@@ -220,6 +235,11 @@ pub struct Ship {
     /// flies it, and it is gone once its last voxel is taken off.
     #[serde(default)]
     pub base: bool,
+    /// Its logic's links, parent to child, and what of it is on.
+    #[serde(default)]
+    pub links: Vec<([i32; 3], [i32; 3])>,
+    #[serde(default)]
+    pub lit: Vec<[i32; 3]>,
 }
 
 /// Where a player stands: metres in the station's own frame (its deck at y = 0, its up along +y) or
@@ -272,6 +292,23 @@ pub enum ServerMessage {
     ShipWarped { ship: u64, warp: nav::Warp },
     /// A ship was put somewhere by the server, out of a portal or stopped in ultra-boost (sent to everyone, its pilot too).
     ShipPlaced { ship: u64, place: ShipPlace },
+    /// A link of a grid's logic made or taken away (sent to everyone).
+    Linked {
+        #[serde(default)]
+        ship: Option<u64>,
+        from: [i32; 3],
+        to: [i32; 3],
+        made: bool,
+    },
+    /// Voxels of a grid's logic that turned on or off (sent to everyone).
+    Signals {
+        #[serde(default)]
+        ship: Option<u64>,
+        #[serde(default)]
+        on: Vec<[i32; 3]>,
+        #[serde(default)]
+        off: Vec<[i32; 3]>,
+    },
     /// Reserved for linking galaxies: the player leaves this server for another one, which knows
     /// them by `ticket`. Not sent yet (see docs/galaxies.md).
     Transfer {
@@ -308,6 +345,11 @@ pub struct Welcome {
     /// The places they keep in their bookmarks, by their beacons.
     #[serde(default)]
     pub bookmarks: Vec<u16>,
+    /// The station's logic: its links, parent to child, and what of it is on.
+    #[serde(default)]
+    pub station_links: Vec<([i32; 3], [i32; 3])>,
+    #[serde(default)]
+    pub station_lit: Vec<[i32; 3]>,
 }
 
 /// The name of the player kept for tests: each time they come, they start again deep in the

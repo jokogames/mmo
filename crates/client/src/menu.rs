@@ -442,6 +442,16 @@ fn receive(
                 });
             }
             NetEvent::Message(
+                message @ (ServerMessage::Linked { .. } | ServerMessage::Signals { .. }),
+            ) => {
+                commands.queue(move |world: &mut World| {
+                    world
+                        .resource_mut::<crate::logic::LogicNews>()
+                        .0
+                        .push(message);
+                });
+            }
+            NetEvent::Message(
                 message @ (ServerMessage::ShipAdded { .. }
                 | ServerMessage::ShipRemoved { .. }
                 | ServerMessage::ShipMoved { .. }
@@ -451,6 +461,15 @@ fn receive(
                 | ServerMessage::ShipWarped { .. }
                 | ServerMessage::ShipPlaced { .. }),
             ) => {
+                if matches!(
+                    message,
+                    ServerMessage::ShipAdded { .. } | ServerMessage::ShipRemoved { .. }
+                ) {
+                    let copy = message.clone();
+                    commands.queue(move |world: &mut World| {
+                        world.resource_mut::<crate::logic::LogicNews>().0.push(copy);
+                    });
+                }
                 commands.queue(move |world: &mut World| {
                     world
                         .resource_mut::<crate::ship::ShipNews>()

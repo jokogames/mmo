@@ -65,6 +65,8 @@ pub fn station(deck: &Deck) -> Grid {
     ] {
         futurist::chandelier(&mut grid, &p, ROSE + Vec2::new(x, z), ceiling);
     }
+    // The logic's paints, last, at the indices the protocol gives them.
+    crate::logic::paints(&mut grid);
     grid
 }
 

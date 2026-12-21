@@ -18,6 +18,7 @@ mod journal;
 mod lang;
 mod lens;
 mod loading;
+mod logic;
 mod memory;
 mod menu;
 mod names;
@@ -256,6 +257,7 @@ fn main() {
             context::ContextPlugin,
             fauna::FaunaPlugin,
             entry::EntryPlugin,
+            logic::LogicPlugin,
         ))
         .add_plugins(travel::TravelPlugin)
         .add_plugins(sound::SoundPlugin { silent })

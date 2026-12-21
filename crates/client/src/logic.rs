@@ -1,0 +1,508 @@
+//! Logic voxels in the game ([`mmo_protocol::logic`]): their paints, dim off and bright on; the
+//! links, drawn while building; V in build mode links a gate (the parent) to another voxel (its
+//! child), V on it again cancels, and V on a link already there takes it away; E on foot, aimed
+//! at an activator, turns it. The server works the circuits out and tells everyone what turned
+//! on or off: a gate's look changes, a plain voxel linked opens as a door (it is not there while
+//! its parents say so).
+
+use std::collections::{BTreeSet, HashMap};
+
+use bevy::prelude::*;
+use mmo_protocol::logic::{self, Cell, FIRST, KINDS, Kind, LIT};
+use mmo_protocol::{ClientMessage, ServerMessage};
+
+use crate::Session;
+use crate::compas::{Bodies, Compas, meet};
+use crate::lang::t;
+use crate::net::Connection;
+use crate::player::{CameraRig, Footing, Player};
+use crate::voxel::{AIR, Finish, Grid, Voxel};
+use crate::{InGame, Screen};
+
+/// Each kind's colour, off then lit.
+const COLORS: [[f32; 3]; 6] = [
+    [0.15, 0.45, 1.6], // AND, blue
+    [0.2, 1.5, 0.45],  // OR, green
+    [1.7, 0.18, 0.12], // NOT, red
+    [1.1, 0.25, 1.7],  // XOR, violet
+    [1.8, 0.95, 0.1],  // pulse, amber
+    [1.5, 1.6, 1.7],   // activator, white
+];
+
+/// How far from the eyes an activator is turned, metres.
+const PRESS_REACH: f32 = 4.0;
+
+/// The logic's paints, at the indices the protocol gives them: the grid's palette is filled up to
+/// there with spare paints, which no wheel offers.
+pub fn paints(grid: &mut Grid) {
+    assert!(
+        grid.paint_count() <= FIRST as usize,
+        "the station's paints run into the logic's"
+    );
+    grid.pad_to(FIRST as usize);
+    for c in COLORS {
+        let dim = [c[0] * 0.07 + 0.02, c[1] * 0.07 + 0.02, c[2] * 0.07 + 0.02];
+        grid.paint(dim, Finish::Glow);
+    }
+    for c in COLORS {
+        grid.paint([c[0] * 2.0, c[1] * 2.0, c[2] * 2.0], Finish::Glow);
+    }
+}
+
+/// The paints the Compas offers, in the order of its wheel: the station's, then the logic's.
+pub fn choices(grid: &Grid) -> Vec<Voxel> {
+    (1..grid.paint_count().min(FIRST as usize) as Voxel)
+        .filter(|v| !grid.is_spare(*v))
+        .chain(KINDS.iter().map(|k| k.paint()))
+        .collect()
+}
+
+/// What the logic of each grid is, as the server tells it (the station's grid is `None`).
+#[derive(Resource, Default)]
+pub struct Wiring {
+    links: HashMap<Option<u64>, BTreeSet<(Cell, Cell)>>,
+    /// Looks still to be put on the voxels: a grid not drawn yet waits for it, a while.
+    pending: Vec<(Option<u64>, Cell, bool, f64)>,
+    /// The doors open: their paints, to close them again.
+    open: HashMap<(Option<u64>, Cell), Voxel>,
+    /// The gate picked as a parent in build mode.
+    parent: Option<(Option<u64>, IVec3)>,
+}
+
+impl Wiring {
+    fn lit(
+        &mut self,
+        ship: Option<u64>,
+        cells: impl IntoIterator<Item = Cell>,
+        on: bool,
+        now: f64,
+    ) {
+        self.pending
+            .extend(cells.into_iter().map(|c| (ship, c, on, now + 30.0)));
+    }
+}
+
+/// What the server says of the logic, waiting to be applied.
+#[derive(Resource, Default)]
+pub struct LogicNews(pub Vec<ServerMessage>);
+
+#[derive(Component)]
+struct PressHint;
+
+#[derive(Component)]
+struct ParentHint;
+
+#[derive(Component)]
+struct ParentText;
+
+pub struct LogicPlugin;
+
+impl Plugin for LogicPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Wiring>()
+            .init_resource::<LogicNews>()
+            .add_systems(Startup, beams)
+            .add_systems(OnEnter(Screen::Playing), (start, spawn_hints))
+            .add_systems(
+                Update,
+                (receive, apply, link, press, draw)
+                    .chain()
+                    .after(crate::compas::apply_remote)
+                    .run_if(in_state(Screen::Playing)),
+            );
+    }
+}
+
+fn start(session: Res<Session>, time: Res<Time>, mut wiring: ResMut<Wiring>) {
+    let now = time.elapsed_secs_f64();
+    *wiring = Wiring::default();
+    let welcome = &session.welcome;
+    wiring
+        .links
+        .insert(None, welcome.station_links.iter().copied().collect());
+    wiring.lit(None, welcome.station_lit.iter().copied(), true, now);
+    for ship in &welcome.ships {
+        wiring
+            .links
+            .insert(Some(ship.id), ship.links.iter().copied().collect());
+        wiring.lit(Some(ship.id), ship.lit.iter().copied(), true, now);
+    }
+}
+
+fn receive(time: Res<Time>, mut news: ResMut<LogicNews>, mut wiring: ResMut<Wiring>) {
+    let now = time.elapsed_secs_f64();
+    for message in news.0.drain(..) {
+        match message {
+            ServerMessage::Linked {
+                ship,
+                from,
+                to,
+                made,
+            } => {
+                let links = wiring.links.entry(ship).or_default();
+                if made {
+                    links.insert((from, to));
+                } else {
+                    links.remove(&(from, to));
+                }
+            }
+            ServerMessage::Signals { ship, on, off } => {
+                wiring.lit(ship, on, true, now);
+                wiring.lit(ship, off, false, now);
+            }
+            ServerMessage::ShipAdded { ship } => {
+                wiring
+                    .links
+                    .insert(Some(ship.id), ship.links.iter().copied().collect());
+                wiring.lit(Some(ship.id), ship.lit.iter().copied(), true, now);
+            }
+            ServerMessage::ShipRemoved { ship } => {
+                wiring.links.remove(&Some(ship));
+                wiring.open.retain(|(s, _), _| *s != Some(ship));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The looks put on the voxels, on the grids drawn.
+fn apply(time: Res<Time>, mut wiring: ResMut<Wiring>, mut bodies: Bodies) {
+    if wiring.pending.is_empty() {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    let pending = std::mem::take(&mut wiring.pending);
+    for (ship, cell, on, until) in pending {
+        let Some((_, mut body, _, _)) = bodies
+            .iter_mut()
+            .find(|(_, _, _, s)| s.map(|s| s.id) == ship)
+        else {
+            if until > now {
+                wiring.pending.push((ship, cell, on, until));
+            }
+            continue;
+        };
+        let at = IVec3::from_array(cell);
+        let voxel = body.grid.get(at);
+        if Kind::of(voxel).is_some() {
+            let look = logic::look(voxel, on);
+            if look != voxel {
+                body.set(at, look);
+            }
+        } else if on && voxel != AIR {
+            // A door opens.
+            wiring.open.insert((ship, cell), voxel);
+            body.set(at, AIR);
+        } else if !on
+            && let Some(was) = wiring.open.remove(&(ship, cell))
+            && voxel == AIR
+        {
+            body.set(at, was);
+        }
+    }
+}
+
+/// V in build mode: the gate aimed at becomes the parent; V on another voxel links it to it (or
+/// unlinks it); V on the parent again lets it go.
+fn link(
+    keys: Res<ButtonInput<KeyCode>>,
+    compas: Option<Res<Compas>>,
+    connection: Option<Res<Connection>>,
+    mut wiring: ResMut<Wiring>,
+    bodies: Bodies,
+) {
+    let Some(compas) = compas else {
+        return;
+    };
+    if !compas.active {
+        wiring.parent = None;
+        return;
+    }
+    if !keys.just_pressed(KeyCode::KeyV) {
+        return;
+    }
+    let Some((body, ship, cell)) = compas.aimed() else {
+        wiring.parent = None;
+        return;
+    };
+    let is_gate = bodies
+        .get(body)
+        .is_ok_and(|(_, b, _, _)| Kind::of(b.grid.get(cell)).is_some());
+    match wiring.parent {
+        Some(parent) if parent == (ship, cell) => wiring.parent = None,
+        Some((grid, from)) if grid == ship => {
+            if let Some(connection) = &connection {
+                connection.send(ClientMessage::Link {
+                    ship,
+                    from: from.to_array(),
+                    to: cell.to_array(),
+                });
+            }
+        }
+        _ if is_gate => wiring.parent = Some((ship, cell)),
+        _ => wiring.parent = None,
+    }
+}
+
+/// E on foot, aimed at an activator near: it turns.
+#[allow(clippy::too_many_arguments)]
+fn press(
+    keys: Res<ButtonInput<KeyCode>>,
+    rig: Res<CameraRig>,
+    compas: Option<Res<Compas>>,
+    helm: Res<crate::ship::Helm>,
+    connection: Option<Res<Connection>>,
+    players: Query<(&Transform, &Footing), With<Player>>,
+    bodies: Bodies,
+    mut hints: Query<&mut Visibility, With<PressHint>>,
+) {
+    let building = compas.as_ref().is_some_and(|c| c.active);
+    let aimed = if let (false, None, Ok((at, footing))) = (building, helm.ship, players.single()) {
+        let look = Quat::from_rotation_y(rig.yaw) * Quat::from_rotation_x(rig.pitch) * Vec3::NEG_Z;
+        let eyes = at.translation + Vec3::Y * 1.6;
+        let from = eyes - look * rig.distance;
+        meet(
+            &bodies,
+            from,
+            look,
+            rig.distance + PRESS_REACH,
+            footing.frame,
+        )
+        .filter(|aim| {
+            bodies.get(aim.body).is_ok_and(|(_, b, t, _)| {
+                Kind::of(b.grid.get(aim.cell)) == Some(Kind::Activator)
+                    && t.transform_point(b.grid.center(aim.cell)).distance(eyes) < PRESS_REACH
+            })
+        })
+    } else {
+        None
+    };
+    for mut hint in &mut hints {
+        hint.set_if_neq(if aimed.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+    if let (Some(aim), true, Some(connection)) =
+        (aimed, keys.just_pressed(KeyCode::KeyE), &connection)
+    {
+        connection.send(ClientMessage::Press {
+            ship: aim.ship,
+            at: aim.cell.to_array(),
+        });
+    }
+}
+
+/// A link drawn: a thin beam of light from parent to child, a child of the body.
+#[derive(Component)]
+struct LinkBeam;
+
+/// What links are drawn with.
+#[derive(Resource)]
+struct Beams {
+    mesh: Handle<Mesh>,
+    off: Handle<StandardMaterial>,
+    on: Handle<StandardMaterial>,
+    parent: Handle<StandardMaterial>,
+}
+
+fn beams(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let glow = |c: LinearRgba| StandardMaterial {
+        base_color: c.into(),
+        emissive: c,
+        unlit: true,
+        ..default()
+    };
+    commands.insert_resource(Beams {
+        mesh: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
+        off: materials.add(glow(LinearRgba::rgb(0.03, 0.12, 0.3))),
+        on: materials.add(glow(LinearRgba::rgb(0.25, 0.8, 1.0))),
+        parent: materials.add(glow(LinearRgba::rgb(1.5, 1.0, 0.2))),
+    });
+}
+
+/// While building: the links of the grids near, from parent to child (a bead near the child),
+/// and the parent picked; drawn again when they change, or a parent turns.
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    mut commands: Commands,
+    time: Res<Time>,
+    compas: Option<Res<Compas>>,
+    wiring: Res<Wiring>,
+    beams: Option<Res<Beams>>,
+    bodies: Bodies,
+    drawn: Query<Entity, With<LinkBeam>>,
+    mut hints: Query<&mut Visibility, With<ParentHint>>,
+    mut texts: Query<&mut Text, With<ParentText>>,
+    mut last: Local<(bool, f64)>,
+) {
+    let active = compas.as_ref().is_some_and(|c| c.active);
+    let now = time.elapsed_secs_f64();
+    let again = active != last.0 || wiring.is_changed() || (active && now - last.1 > 0.3);
+    if again {
+        *last = (active, now);
+        for entity in &drawn {
+            commands.entity(entity).despawn();
+        }
+    }
+    let (Some(compas), Some(beams)) = (compas.filter(|c| c.active), beams) else {
+        for mut v in &mut hints {
+            v.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    };
+    if again {
+        for (entity, body, at, ship) in bodies.iter() {
+            let grid = ship.map(|s| s.id);
+            let local = at.compute_affine().inverse().transform_point3(compas.at);
+            let near = |c: Vec3| c.distance(local) < 60.0;
+            let mut beam = |a: Vec3, b: Vec3, width: f32, material: &Handle<StandardMaterial>| {
+                let length = a.distance(b);
+                if length < 1e-3 {
+                    return;
+                }
+                let way = (b - a) / length;
+                commands.spawn((
+                    LinkBeam,
+                    ChildOf(entity),
+                    Mesh3d(beams.mesh.clone()),
+                    MeshMaterial3d(material.clone()),
+                    Transform::from_translation((a + b) / 2.0)
+                        .with_rotation(Quat::from_rotation_arc(Vec3::Z, way))
+                        .with_scale(Vec3::new(width, width, length)),
+                    bevy::light::NotShadowCaster,
+                ));
+            };
+            if let Some(links) = wiring.links.get(&grid) {
+                for (from, to) in links {
+                    let (from, to) = (IVec3::from_array(*from), IVec3::from_array(*to));
+                    let (a, b) = (body.grid.center(from), body.grid.center(to));
+                    if !(near(a) || near(b)) {
+                        continue;
+                    }
+                    let lit = body.grid.get(from);
+                    let on = Kind::of(lit).is_some() && lit >= FIRST + LIT;
+                    let material = if on { &beams.on } else { &beams.off };
+                    beam(a, b, 0.015, material);
+                    let way = (b - a).normalize_or_zero() * body.grid.scale * 0.6;
+                    beam(b - way * 1.6, b - way * 0.9, 0.045, material);
+                }
+            }
+            if let Some((g, cell)) = wiring.parent
+                && g == grid
+            {
+                let c = body.grid.center(cell);
+                let r = body.grid.scale * 0.7;
+                for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                    beam(c - axis * r, c + axis * r, 0.05, &beams.parent);
+                }
+            }
+        }
+    }
+    let name = compas
+        .paint()
+        .and_then(Kind::of)
+        .map(|k| k.name(crate::lang::french()));
+    let line = match (wiring.parent.is_some(), name) {
+        (true, _) => t(
+            "V on a voxel: link it to the gate (V again: unlink)",
+            "V sur un voxel : le relier à la porte (V à nouveau : délier)",
+        )
+        .to_string(),
+        (false, Some(name)) => format!(
+            "{name}  ·  {}",
+            t(
+                "V on a gate: pick it as parent",
+                "V sur une porte : la choisir comme parent"
+            )
+        ),
+        (false, None) => String::new(),
+    };
+    for mut v in &mut hints {
+        v.set_if_neq(if line.is_empty() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+    for mut text in &mut texts {
+        if text.0 != line {
+            text.0.clone_from(&line);
+        }
+    }
+}
+
+fn spawn_hints(mut commands: Commands) {
+    use crate::ui::{self, BRIGHT, SOFT, WARM};
+    for (hint, top, words) in [
+        (
+            true,
+            58.0,
+            t("E  ·  turn the activator", "E  ·  actionner l'activateur"),
+        ),
+        (false, 84.0, ""),
+    ] {
+        let mut bar = commands.spawn((
+            InGame,
+            Visibility::Hidden,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                top: Val::Percent(top),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ));
+        bar.with_children(|bar| {
+            bar.spawn((
+                Node {
+                    ..ui::panel(UiRect::axes(Val::Px(12.0), Val::Px(6.0)))
+                },
+                ui::glass(if hint { BRIGHT } else { WARM }),
+            ))
+            .with_children(|panel| {
+                if hint {
+                    panel.spawn(ui::label(words, 14.0, 500, BRIGHT));
+                } else {
+                    panel.spawn((ParentText, ui::label(words, 13.0, 500, SOFT)));
+                }
+            });
+        });
+        if hint {
+            bar.insert(PressHint);
+        } else {
+            bar.insert(ParentHint);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_logic_paints_are_where_the_protocol_says() {
+        let mut grid = Grid::new(0.25);
+        grid.paint([0.5, 0.5, 0.5], Finish::Matte);
+        paints(&mut grid);
+        for kind in KINDS {
+            let off = kind.paint();
+            let on = logic::look(off, true);
+            assert!((off as usize) < grid.paint_count() && (on as usize) < grid.paint_count());
+            let (a, b) = (grid.color(off), grid.color(on));
+            assert!(
+                b[0] + b[1] + b[2] > 4.0 * (a[0] + a[1] + a[2]),
+                "{kind:?} lights up"
+            );
+        }
+        let wheel = choices(&grid);
+        assert_eq!(wheel.len(), 1 + KINDS.len(), "no spare paint offered");
+        assert!(wheel.iter().all(|v| !grid.is_spare(*v)));
+    }
+}
