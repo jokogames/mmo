@@ -231,7 +231,25 @@ impl Passage {
 }
 
 /// How fast the autopilot turns the ship, radians a second.
-const TURN: f32 = 1.2;
+const TURN: f32 = 1.8;
+/// How far before a waypoint the autopilot turns for the next one: it cuts the corner, in a curve.
+const CORNER: f32 = 260.0;
+
+/// Where to steer to follow waypoints in a curve: a point of the way ahead some way beyond the
+/// ship, on the line to the waypoint, or already bending toward the one after it as it comes near.
+fn pursue(at: Vec3, waypoints: &[Vec3], end: Option<Vec3>) -> Option<Vec3> {
+    let next = *waypoints.first()?;
+    let after = waypoints.get(1).copied().or(end);
+    let near = at.distance(next);
+    match after {
+        Some(after) if near < CORNER * 2.0 => {
+            // Between the two, the nearer the waypoint the more toward the next one.
+            let k = 1.0 - (near / (CORNER * 2.0)).clamp(0.0, 1.0);
+            Some(next.lerp(after, k * 0.5))
+        }
+        _ => Some(next),
+    }
+}
 
 impl Autopilot {
     pub fn engaged(&self) -> bool {
@@ -503,10 +521,11 @@ impl Autopilot {
                     self.phase = Phase::Align;
                     return Some((Vec3::ZERO, at.rotation, false));
                 };
-                if next.distance(at.translation) < 60.0 {
+                if next.distance(at.translation) < CORNER * 0.5 {
                     self.waypoints.remove(0);
                 }
-                let (turned, _) = face(next - at.translation);
+                let aim = pursue(at.translation, &self.waypoints, None).unwrap_or(next);
+                let (turned, _) = face(aim - at.translation);
                 Some((ahead, turned, false))
             }
             (Phase::Flying, _) => {
@@ -515,12 +534,13 @@ impl Autopilot {
                     return None;
                 };
                 if let Some(next) = self.waypoints.first()
-                    && next.distance(at.translation) < 12.0
+                    && next.distance(at.translation) < 30.0
                 {
                     self.waypoints.remove(0);
                 }
                 let last = self.waypoints.is_empty();
-                let to = self.waypoints.first().copied().unwrap_or(goal.at) - at.translation;
+                let aim = pursue(at.translation, &self.waypoints, Some(goal.at)).unwrap_or(goal.at);
+                let to = aim - at.translation;
                 let left = to.length() - if last { goal.stop } else { 0.0 };
                 if last && left < 2.0 {
                     self.cancel();
@@ -542,11 +562,8 @@ impl Autopilot {
                 // Fast from afar, and slower as it comes near: it stops there, not beyond.
                 let share = ((left * 90.0).sqrt() / rules::CRUISE_SPEED).clamp(0.04, 1.0);
                 let share = if last { share } else { share.min(0.3) };
-                let thrust = if angle < 0.4 {
-                    ahead * share
-                } else {
-                    Vec3::ZERO
-                };
+                // Thrust eases in as the nose comes round: it curves there, never stops to turn.
+                let thrust = ahead * share * angle.cos().max(0.0).powi(2);
                 Some((thrust, turned, last && left > 3_000.0 && angle < 0.1))
             }
             (Phase::Round, _) => {
@@ -555,13 +572,13 @@ impl Autopilot {
                     return Some((Vec3::ZERO, at.rotation, false));
                 };
                 let to = next - at.translation;
-                if to.length() < 1_200.0 {
+                if to.length() < 6_000.0 {
+                    // Near enough: on to the warp, turning on the way.
                     self.waypoints.remove(0);
                 }
                 let (turned, angle) = face(to);
-                // Round first, then fast, and no faster than it can stop there.
-                let thrust = if angle < 0.5 { ahead } else { Vec3::ZERO };
-                Some((thrust, turned, to.length() > 5_000.0))
+                let thrust = ahead * angle.cos().max(0.0).powi(2);
+                Some((thrust, turned, to.length() > 5_000.0 && angle < 0.3))
             }
             (Phase::Align, Some(Leg::Warp(id))) => {
                 // Never through a portal's ring.
@@ -571,15 +588,16 @@ impl Autopilot {
                     self.phase = Phase::Round;
                     return Some((Vec3::ZERO, at.rotation, false));
                 }
+                // Speed gathered while the nose comes round: a curve, not a turn on the spot.
                 let (turned, angle) = face(toward(id));
-                if angle < 0.04 {
+                if angle < 0.15 {
                     self.phase = Phase::Accelerate;
                 }
-                Some((Vec3::ZERO, turned, false))
+                Some((ahead * angle.cos().max(0.0).powi(2), turned, false))
             }
             (Phase::Accelerate, Some(Leg::Warp(id))) => {
                 let (turned, _) = face(toward(id));
-                if velocity.length() >= rules::CRUISE_SPEED * 0.92 {
+                if velocity.length() >= rules::CRUISE_SPEED * 0.5 {
                     send(ClientMessage::Warp { ship, to: id });
                     self.phase = Phase::Asked;
                     self.asked_at = now;

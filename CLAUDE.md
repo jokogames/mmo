@@ -227,7 +227,7 @@ scenarios `launch` and `mine`.
 
 Then (protocol 10, 2026-12-15): frames and beacons (`mmo_protocol::nav`: the Sun, the planets,
 15 moons, the belts, the two portals, Proxima and its three planets), each ship in the frame of
-the station or of a beacon; ultra-boost (`Warp`, checked and timed by the server, 6 to 60 s) and
+the station or of a beacon; ultra-boost (`Warp`, checked and timed by the server, 4 to 40 s since 2026-12-21) and
 the portal (`Jump`, from within its ring); the boost gauge; collisions (`ship.rs`); the system
 drawn (`system.rs`: rings, moons, belts as points and rocks at their beacons, the portals, the
 stars of the neighbouring systems); the navigation list and the autopilot (`travel.rs`). Capture

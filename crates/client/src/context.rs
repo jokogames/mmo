@@ -161,7 +161,6 @@ struct Beast {
 enum Thing {
     Beacon(u16),
     Neighbour(&'static str),
-    Relay(u16, usize, Vec3),
     Station(Vec3),
     Asteroid(Vec3),
     Ship(Entity, Vec3),
@@ -399,7 +398,7 @@ fn point(
             d += (over * 0.4).clamp(0.1, 25.0);
         }
     }
-    // The portals' rings and their relays.
+    // The portals' rings.
     for (id, beacon) in (0u16..).zip(&cosmos.nav.beacons) {
         if !matches!(beacon.anchor, Anchor::Portal(_)) || beacon.system != cosmos.shown {
             continue;
@@ -409,21 +408,6 @@ fn point(
         };
         let into = place.affine().inverse();
         let (start, look) = (into.transform_point3(from), into.transform_vector3(way));
-        for (k, relay) in nav::relays().into_iter().enumerate() {
-            let gate = Vec3::from_array(relay).normalize_or(Vec3::Z) * nav::RELAY_GATE;
-            let to = gate - start;
-            let d = to.length();
-            if d < 1.5e6
-                && hides(
-                    to,
-                    nav::RELAY_RADIUS * 1.15 + d * 0.004,
-                    look,
-                    f32::INFINITY,
-                )
-            {
-                found.push((d, Thing::Relay(id, k, Vec3::from_array(relay))));
-            }
-        }
         let d = -start.z / look.z;
         let across = (start + look * d).xy().length();
         if d > 0.0 && across < nav::PORTAL_RADIUS + nav::PORTAL_TUBE + d * 0.008 {
@@ -529,12 +513,10 @@ impl Here<'_, '_, '_> {
     }
 
     /// On foot, to so near a point of the deck or of the ground.
+    /// At the controls, the ship goes there instead, as near as it can.
     fn walk(&self, at: Vec3, stop: f32) -> Result<Go, &'static str> {
         if self.flying.is_some() {
-            return Err(t(
-                "Leave the controls first (F)",
-                "Quittez d'abord les commandes (F)",
-            ));
+            return self.fly(at, stop.max(20.0), t("There", "Là-bas"));
         }
         Ok(Go::Walk(at, stop))
     }
@@ -725,24 +707,6 @@ fn describe(thing: Thing, here: &Here, at: Vec2) -> Open {
                     open.go = Ok(Go::Beacon(star as u16, None));
                 }
             }
-        }
-        Thing::Relay(portal, k, at) => {
-            open.kind = t("Relay point", "Point relais");
-            open.title = format!("{} {}", t("Relay", "Relais"), k + 1);
-            open.distance = from_eye(at);
-            open.lines = vec![(
-                t("Diameter", "Diamètre"),
-                distance_text(f64::from(nav::RELAY_RADIUS) * 2.0),
-            )];
-            open.words = t(
-                "One of the gates round a portal where ships come out of ultra-boost; its lights lead on to the ring.",
-                "L'une des portes autour d'un portail où les vaisseaux sortent d'ultra-boost ; ses lumières mènent à l'anneau.",
-            );
-            open.go = if here.frame == Frame::Beacon(portal) {
-                here.fly(at, 0.0, &open.title)
-            } else {
-                Ok(Go::Beacon(portal, None))
-            };
         }
         Thing::Station(at) => {
             open.kind = t("Station", "Station");
@@ -1051,14 +1015,10 @@ fn beacon(open: &mut Open, id: u16, here: &Here) {
                     t("Diameter", "Diamètre"),
                     distance_text(f64::from(nav::PORTAL_RADIUS) * 2.0),
                 ),
-                (
-                    t("Relay points", "Points relais"),
-                    nav::relays().len().to_string(),
-                ),
             ];
             open.words = t(
-                "Ships stop at a relay, then fly into the ring.",
-                "On s'arrête à un relais, puis on vole dans l'anneau.",
+                "Ships come out of ultra-boost before the ring, then fly into it.",
+                "On sort d'ultra-boost devant l'anneau, puis on vole dedans.",
             );
             if here.frame == Frame::Beacon(id) && here.flying.is_some() {
                 open.go = here.fly(Vec3::ZERO, nav::PORTAL_RADIUS * 1.4, &open.title);
@@ -1116,7 +1076,11 @@ fn a_ship(open: &mut Open, entity: Entity, ship: &Ship, at: Vec3, here: &Here) {
     } else if ship.warp.is_some() {
         Err(t("It is in ultra-boost", "Il est en ultra-boost"))
     } else if ship.frame != here.frame {
-        Err(t("Out of reach for now", "Hors d'atteinte pour l'instant"))
+        // Where it is: the beacon it is by, or the world it stands on.
+        match ship.frame {
+            Frame::Beacon(id) | Frame::Ground { body: id, .. } => Ok(Go::Beacon(id, None)),
+            _ => Err(t("Out of reach for now", "Hors d'atteinte pour l'instant")),
+        }
     } else if here.flying.is_none() && at.y < rules::HANGAR_HEIGHT {
         here.walk(at, (ship.extent + 1.0).min(rules::BOARD_REACH - 1.5))
     } else {

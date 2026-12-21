@@ -421,7 +421,6 @@ fn spawn_portal(
                 ring.spawn((Mesh3d(meshes.add(part.mesh())), MeshMaterial3d(material)));
             }
         });
-    spawn_relays(frame, meshes, materials);
     // The shimmer across its middle: faint, added light.
     frame.spawn((
         Mesh3d(meshes.add(Circle::new(r - tube))),
@@ -436,113 +435,6 @@ fn spawn_portal(
         Transform::default(),
         bevy::light::NotShadowCaster,
     ));
-}
-
-/// The relays round a portal, where ships come out of ultra-boost: each a gate of blocks turned to the
-/// portal, lit cyan or magenta, and a lane of lights leading on from it into the ring.
-fn spawn_relays(
-    frame: &mut ChildSpawnerCommands,
-    meshes: &mut Assets<Mesh>,
-    materials: &mut Assets<StandardMaterial>,
-) {
-    let hull = materials.add(StandardMaterial {
-        base_color: Color::WHITE,
-        metallic: 0.5,
-        perceptual_roughness: 0.4,
-        ..default()
-    });
-    let mut neon = |c: [f32; 3], k: f32| {
-        materials.add(StandardMaterial {
-            base_color: Color::linear_rgb(c[0] * k, c[1] * k, c[2] * k),
-            unlit: true,
-            ..default()
-        })
-    };
-    let lights = [
-        neon([0.25, 0.95, 1.0], 3.2),
-        neon([1.0, 0.28, 0.85], 2.8),
-        neon([1.0, 0.82, 0.5], 2.4),
-    ];
-    let [body, rim, beads] = relay_blocks().map(|b| meshes.add(b.mesh()));
-    let lane = meshes.add(lane_blocks().mesh());
-    for (k, at) in nav::relays().into_iter().enumerate() {
-        let out = Vec3::from_array(at).normalize_or(Vec3::Z);
-        let gate = Transform::from_translation(out * nav::RELAY_GATE)
-            .looking_to(-out, out.any_orthonormal_vector());
-        let light = lights[k % 2].clone();
-        frame
-            .spawn((gate, Visibility::default()))
-            .with_children(|relay| {
-                relay
-                    .spawn((
-                        PortalRing,
-                        Transform::from_rotation(Quat::from_rotation_z(k as f32)),
-                        Visibility::default(),
-                    ))
-                    .with_children(|ring| {
-                        ring.spawn((Mesh3d(body.clone()), MeshMaterial3d(hull.clone())));
-                        ring.spawn((Mesh3d(rim.clone()), MeshMaterial3d(light.clone())));
-                        ring.spawn((Mesh3d(beads.clone()), MeshMaterial3d(lights[2].clone())));
-                    });
-                relay.spawn((
-                    Mesh3d(lane.clone()),
-                    MeshMaterial3d(light),
-                    bevy::light::NotShadowCaster,
-                    DrawnIf(Param::Lanes),
-                ));
-            });
-    }
-}
-
-/// A relay's blocks, its gate in the xy plane: the ring with its four arms, its lit inner rim, and
-/// the lamps at the arms' ends.
-fn relay_blocks() -> [Blocks; 3] {
-    let size = 36.0;
-    let r = nav::RELAY_RADIUS;
-    let mut parts = [Blocks::new(size), Blocks::new(size), Blocks::new(size)];
-    let reach = (r * 1.7 / size) as i32;
-    for y in -reach..reach {
-        for x in -reach..reach {
-            let flat = (Vec2::new(x as f32, y as f32) + 0.5) * size;
-            let off = flat.length() - r;
-            let along = flat.abs().max_element();
-            let aside = flat.abs().min_element();
-            for z in -4..4 {
-                let deep = (z as f32 + 0.5).abs() * size;
-                let at = IVec3::new(x, y, z);
-                let shade = 0.16 + (crate::voxel::hash(at, 9) % 100) as f32 * 0.0008;
-                if (0.0..40.0).contains(&off) && deep < 60.0 {
-                    parts[1].add(at, [1.0; 3]);
-                } else if (40.0..170.0).contains(&off) && deep < 130.0 - off * 0.3 {
-                    parts[0].add(at, [shade, shade * 1.05, shade * 1.15]);
-                } else if off > 160.0 && aside < 60.0 && deep < 70.0 && along < r * 1.5 {
-                    parts[0].add(at, [shade * 0.6, shade * 0.62, shade * 0.7]);
-                } else if aside < 80.0 && deep < 80.0 && (r * 1.5..r * 1.58).contains(&along) {
-                    parts[2].add(at, [1.0; 3]);
-                }
-            }
-        }
-    }
-    parts
-}
-
-/// The lights from a relay's gate toward the portal (-z), four lines of them drawing together.
-fn lane_blocks() -> Blocks {
-    let size = 45.0;
-    let mut lane = Blocks::new(size);
-    for k in 1..=18 {
-        let ahead = k as f32 * 900.0;
-        let wide = nav::RELAY_RADIUS * (1.0 - k as f32 * 0.03);
-        for quarter in 0..4 {
-            let a = (quarter as f32 + 0.5) * std::f32::consts::FRAC_PI_2;
-            let at = Vec3::new(a.cos() * wide, a.sin() * wide, -ahead) / size;
-            let at = at.floor().as_ivec3();
-            for z in 0..3 {
-                lane.add(at + IVec3::Z * z, [1.0; 3]);
-            }
-        }
-    }
-    lane
 }
 
 /// A portal's blocks: its hull with the struts round it, its cyan light, its magenta one.
@@ -757,16 +649,6 @@ mod tests {
             let rocks = belt_rocks(belt);
             assert_eq!(rocks.len(), 240);
             assert!(rocks.iter().all(|(p, r)| p.length() - r > 2_000.0));
-        }
-    }
-
-    #[test]
-    fn a_relay_is_open_in_its_middle() {
-        let parts = relay_blocks();
-        for part in parts.iter().chain([&lane_blocks()]) {
-            assert!((8..9_000).contains(&part.len()), "{}", part.len());
-            let clear = |p: Vec3| p.truncate().length() > nav::RELAY_RADIUS * 0.42;
-            assert!(part.middles().all(clear));
         }
     }
 

@@ -429,12 +429,10 @@ pub const PORTAL_RADIUS: f32 = 20_000.0;
 pub const PORTAL_TUBE: f32 = 1_400.0;
 /// How fast it turns on itself, radians a second.
 pub const PORTAL_SPIN: f32 = 0.05;
-/// How far from a portal's centre ships warping to it come out of the warp: just behind one of its
-/// relays, whose gate (a ring so wide, so far from the centre) they then fly through.
+/// How far from a portal's centre ships warping to it come out of the warp: at one of its relay
+/// points, plain places in space (nothing is built there), from which they fly into the ring.
 pub const PORTAL_RELAY: f32 = 43_000.0;
-pub const RELAY_GATE: f32 = 40_000.0;
-pub const RELAY_RADIUS: f32 = 900.0;
-/// The relays on either side of a portal: rings of so many, so many degrees off its axis.
+/// The relay points on either side of a portal: rings of so many, so many degrees off its axis.
 const RELAY_RINGS: [(usize, f32); 2] = [(6, 22.0), (12, 50.0)];
 /// Within this of a portal's centre the portal draws ships on: they may fly at its speed.
 pub const PORTAL_ZONE: f32 = 90_000.0;
@@ -1571,10 +1569,10 @@ pub fn portal_exit(ship: u64) -> [f32; 3] {
 }
 
 /// How long a warp over `distance` metres lasts, seconds: longer the farther, but slowly (it grows
-/// with the distance's logarithm), from 6 s to a minute.
+/// with the distance's logarithm), from 4 s to 40.
 pub fn warp_duration(distance: f64) -> f64 {
     let d = distance.max(1.0e6);
-    (6.0 + 5.5 * (d / 1.0e6).log10()).clamp(6.0, 60.0)
+    (4.0 + 3.6 * (d / 1.0e6).log10()).clamp(4.0, 40.0)
 }
 
 /// How far along a warp a ship is, from 0 to 1, a share `u` of its duration in: speeding up as an
@@ -1811,11 +1809,11 @@ mod tests {
     }
 
     #[test]
-    fn warps_take_from_seconds_to_a_minute_and_go_smoothly() {
-        assert!((warp_duration(1.0e5) - 6.0).abs() < 1e-9);
+    fn warps_take_from_seconds_to_under_a_minute_and_go_smoothly() {
+        assert!((warp_duration(1.0e5) - 4.0).abs() < 1e-9);
         let jupiter = warp_duration(6.0e11);
-        assert!((30.0..45.0).contains(&jupiter), "{jupiter}");
-        assert!(warp_duration(1.0e17) <= 60.0);
+        assert!((20.0..30.0).contains(&jupiter), "{jupiter}");
+        assert!(warp_duration(1.0e17) <= 40.0);
         let d = 6.0e11;
         assert_eq!(warp_fraction(0.0, d), 0.0);
         assert!((warp_fraction(0.5, d) - 0.5).abs() < 1e-12);

@@ -879,7 +879,7 @@ fn beside_landed(site: &Site, ship: &Transform, ships: &Boarded) -> Vec3 {
 /// belts' rocks) and a portal's rings (their radius and their tube's).
 struct Obstacles {
     spheres: Vec<(Vec3, f32)>,
-    /// The portal's, then its relays': where, turned how (in their xy plane).
+    /// The portal's: where, turned how (in its xy plane).
     rings: Vec<(Transform, f32, f32)>,
 }
 
@@ -907,12 +907,6 @@ fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
                     Anchor::Belt(belt) => spheres.extend(crate::system::belt_rocks(belt)),
                     Anchor::Portal(_) => {
                         rings.push((Transform::IDENTITY, nav::PORTAL_RADIUS, nav::PORTAL_TUBE));
-                        rings.extend(nav::relays().into_iter().map(|at| {
-                            let out = Vec3::from_array(at).normalize_or(Vec3::Z);
-                            let gate = Transform::from_translation(out * nav::RELAY_GATE)
-                                .looking_to(-out, out.any_orthonormal_vector());
-                            (gate, nav::RELAY_RADIUS + 90.0, 100.0)
-                        }));
                     }
                     _ => {}
                 }

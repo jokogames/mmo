@@ -226,9 +226,6 @@ settings! {
     Streaks World true 3 Some([1, 2, 3, 3]), ("Ultra-boost streaks", "Traînées de l'ultra-boost"),
         ("The lights rushing past.", "Les lumières qui défilent."),
         [("Off", "Aucune"), ("Few", "Peu"), ("Many", "Beaucoup"), ("All", "Toutes")];
-    Lanes World true 1 Some([0, 1, 1, 1]), ("Portal lanes", "Balisage des portails"),
-        ("The lights from the relays to the ring.", "Les lumières qui mènent des relais à l'anneau."),
-        [("Off", "Masqué"), ("On", "Affiché")];
     People World true 2 Some([0, 1, 2, 3]), ("People's distance", "Distance des personnages"),
         ("How far the station's people are drawn.", "Jusqu'où les habitants de la station sont dessinés."),
         [("40 m", "40 m"), ("70 m", "70 m"), ("110 m", "110 m"), ("200 m", "200 m")];

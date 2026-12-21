@@ -427,8 +427,8 @@ fn inside(icon: Icon, p: Vec2) -> bool {
         // The power sign: a ring open at the top, a bar through the gap.
         Icon::Power => {
             let r = p.length();
-            ((0.56..0.74).contains(&r) && !(p.y > 0.0 && p.x.abs() < 0.32))
-                || line([0.0, 0.92], [0.0, 0.12], 0.09)
+            ((0.52..0.76).contains(&r) && !(p.y > 0.0 && p.x.abs() < 0.34))
+                || line([0.0, 0.84], [0.0, 0.1], 0.1)
         }
         // Three lines, a knob on each.
         Icon::Sliders => [(0.56, -0.36), (0.0, 0.34), (-0.56, -0.1)]
