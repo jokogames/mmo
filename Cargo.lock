@@ -3451,6 +3451,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mmo-starmap"
+version = "0.10.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "mmo-protocol",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

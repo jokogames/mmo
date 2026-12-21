@@ -1,0 +1,11 @@
+[package]
+name = "mmo-starmap"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Builds the game's star catalogues from the published tables (see crates/protocol/stars/README.md).
+[dependencies]
+anyhow.workspace = true
+mmo-protocol.workspace = true
+flate2 = "1.1.11"

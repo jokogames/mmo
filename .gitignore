@@ -2,3 +2,4 @@ target/
 data/
 *.log
 CLAUDE.local.md
+catalogs/

@@ -10,6 +10,7 @@ pub mod orbit;
 pub mod procgen;
 pub mod rules;
 pub mod sol;
+pub mod stars;
 pub mod starter;
 pub mod terrain;
 
