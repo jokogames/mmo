@@ -126,8 +126,12 @@ The project will be renamed (probably "Big Rip").
 - 2026-12-16: Graphics settings, about as many as World of Warcraft has.
 - 2026-12-16: With the mouse free, a right click on anything visible opens a menu; for now "Head
   there" and "Infos".
-- 2026-12-16: Ultra-boost never goes through a portal: ships arrive at relay points, many and
-  good-looking, around its ring, and take the portal from there, both ways.
+- 2026-12-16: Ultra-boost never goes through a portal: ships arrive at relay points around its
+  ring, and take the portal from there, both ways. (2026-12-21: the relays' gates and lanes of
+  lights are gone; the points are plain places in space.)
+- 2026-12-21: Navigation flows: curves, no visible waypoints, turning toward the goal at once and
+  gathering speed while turning; faster ultra-boosts. "Go to" works on nearly everything; a right
+  click on a star of the sky gives what the catalogues know of it.
 - 2026-12-16: One can build on the planets, and another player who comes later finds it.
 - 2026-12-16: The worlds beyond the solar system have life, generated: from little crawlers to
   giants, as varied as can be. For now it takes no notice of the player.

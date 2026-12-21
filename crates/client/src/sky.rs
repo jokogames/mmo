@@ -47,6 +47,7 @@ impl Plugin for SkyPlugin {
                 ..default()
             })
             .init_resource::<SkySeen>()
+            .init_resource::<SkyStars>()
             .add_systems(Startup, (spawn_camera, spawn_glow))
             .add_systems(Update, draw_stars)
             .add_systems(Update, drift_in_menu.run_if(in_state(Screen::Menu)))
@@ -229,12 +230,43 @@ const FAINTEST: f64 = 8.5;
 #[derive(Resource, Default)]
 struct SkySeen(Option<usize>);
 
+/// The stars a click on the sky can pick: their way from the viewer (the game's frame, which is
+/// the scene's), how bright they look, their catalogue id; the viewer, light years from the Sun.
+#[derive(Resource, Default)]
+pub struct SkyStars {
+    pub viewer: [f64; 3],
+    pub stars: Vec<(Vec3, f32, u32)>,
+}
+
+/// Fainter than this, a star is not picked by a click.
+const PICKED: f64 = 7.0;
+
+impl SkyStars {
+    /// The star a look along `way` points at: the brightest near enough to it, within some
+    /// pixels' worth (`around`, radians).
+    pub fn at(&self, way: Vec3, around: f32) -> Option<u32> {
+        let way = way.normalize_or_zero();
+        self.stars
+            .iter()
+            .filter_map(|(dir, magnitude, id)| {
+                let aside = dir.angle_between(way);
+                // Bright stars are picked from a little further off.
+                let reach = around * (1.0 + (PICKED as f32 - magnitude).max(0.0) * 0.3);
+                (aside < reach).then_some((magnitude + aside / around, *id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, id)| id)
+    }
+}
+
 /// The sky from the shown system: every catalogued star bright enough from there, each a small
 /// square on the sky's sphere that the shader turns into a point of its brightness and colour.
+#[allow(clippy::too_many_arguments)]
 fn draw_stars(
     mut commands: Commands,
     cosmos: Res<crate::space::Cosmos>,
     mut seen: ResMut<SkySeen>,
+    mut pickable: ResMut<SkyStars>,
     graphics: Res<crate::graphics::Graphics>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StarsMaterial>>,
@@ -251,6 +283,18 @@ fn draw_stars(
     let viewer = nav::catalog_position(cosmos.shown);
     let left_out = nav::drawn_stars(cosmos.shown);
     let mesh = star_mesh(&catalog, viewer, left_out);
+    pickable.viewer = viewer;
+    pickable.stars = catalog
+        .stars()
+        .filter(|s| !left_out.contains(&s.id))
+        .filter_map(|s| {
+            let magnitude = s.magnitude_from(viewer);
+            let p = s.position_ly();
+            let way = DVec3::new(p[0] - viewer[0], p[1] - viewer[1], p[2] - viewer[2]);
+            (magnitude <= PICKED && way.length() > 1e-3)
+                .then(|| (way.normalize().as_vec3(), magnitude as f32, s.id))
+        })
+        .collect();
     commands.spawn((
         Sky,
         Mesh3d(meshes.add(mesh)),
@@ -366,6 +410,21 @@ mod tests {
         assert_eq!(count(&there) + 3, count(&everything));
         // Thousands of stars, as on a dark night and a little more.
         assert!(count(&all) > 20_000, "{}", count(&all));
+    }
+
+    #[test]
+    fn a_click_picks_the_brightest_star_it_points_at() {
+        let sky = SkyStars {
+            viewer: [0.0; 3],
+            stars: vec![
+                (Vec3::X, 5.0, 1),
+                (Vec3::new(1.0, 0.003, 0.0).normalize(), 1.0, 2),
+                (Vec3::Y, -1.0, 3),
+            ],
+        };
+        assert_eq!(sky.at(Vec3::X, 0.002), Some(2));
+        assert_eq!(sky.at(Vec3::new(1.0, -0.001, 0.0), 0.001), Some(1));
+        assert_eq!(sky.at(Vec3::Z, 0.002), None);
     }
 
     #[test]

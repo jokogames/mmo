@@ -250,9 +250,17 @@ pub fn distance_text(metres: f64) -> String {
     } else if metres < 1.0e9 {
         let km = (metres / 1_000.0).round() as u64;
         format!("{} km", thousands(km))
-    } else {
+    } else if metres < 0.05 * mmo_protocol::nav::LIGHT_YEAR {
         let far = format!("{:.3}", metres / mmo_protocol::orbit::AU);
         format!("{} {}", decimal(far), crate::lang::t("AU", "UA"))
+    } else {
+        let ly = metres / mmo_protocol::nav::LIGHT_YEAR;
+        let far = if ly < 100.0 {
+            format!("{ly:.2}")
+        } else {
+            format!("{ly:.0}")
+        };
+        format!("{} {}", decimal(far), crate::lang::t("ly", "al"))
     }
 }
 

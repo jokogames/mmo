@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use mmo_protocol::deck::{self, Prop, Role};
 use mmo_protocol::nav::{self, Anchor, Frame};
-use mmo_protocol::{PlanetKind, orbit, rules};
+use mmo_protocol::{PlanetKind, orbit, rules, stars};
 
 use crate::asteroid::Asteroid;
 use crate::compas::Compas;
@@ -161,6 +161,8 @@ struct Beast {
 enum Thing {
     Beacon(u16),
     Neighbour(&'static str),
+    /// A star of the sky, by its catalogue id.
+    Sky(u32),
     Station(Vec3),
     Asteroid(Vec3),
     Ship(Entity, Vec3),
@@ -236,6 +238,7 @@ fn point(
     walkers: Query<(&Footing, &GlobalTransform, Option<&ChildOf>), With<Player>>,
     scene: Scene,
     mut context: ResMut<Context>,
+    sky: Res<crate::sky::SkyStars>,
 ) {
     let Some(at) = context.asked.take() else {
         return;
@@ -448,8 +451,9 @@ fn point(
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, thing)| thing),
     };
+    // Nothing else: a star of the sky, if the look points at one.
+    let thing = thing.or_else(|| sky.at(way, (around as f32) * 0.6).map(Thing::Sky));
     let Some(thing) = thing else {
-        // Nothing but sky.
         return;
     };
     let here = Here {
@@ -520,6 +524,99 @@ impl Here<'_, '_, '_> {
         }
         Ok(Go::Walk(at, stop))
     }
+}
+
+/// A star of the sky: what the catalogues know of it, and the way there if there is one yet.
+fn sky_star(open: &mut Open, id: u32, here: &Here) {
+    let catalog = stars::Catalog::parse(stars::BRIGHT).ok();
+    let Some(star) = catalog
+        .as_ref()
+        .and_then(|c| c.stars().find(|s| s.id == id))
+    else {
+        return;
+    };
+    let viewer = nav::catalog_position(here.cosmos.shown);
+    let p = star.position_ly();
+    let ly = ((p[0] - viewer[0]).powi(2) + (p[1] - viewer[1]).powi(2) + (p[2] - viewer[2]).powi(2))
+        .sqrt();
+    open.kind = t("Star", "Étoile");
+    open.title = stars::proper_name(id)
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{} {id}", t("Star", "Étoile")));
+    open.distance = ly * nav::LIGHT_YEAR;
+    open.lines.push((
+        t("Brightness", "Éclat"),
+        format!(
+            "{} {}",
+            t("magnitude", "magnitude"),
+            number(star.magnitude_from(viewer), 1)
+        ),
+    ));
+    if let Some(bv) = star.color_index() {
+        let kelvin = 4600.0 * (1.0 / (0.92 * bv + 1.7) + 1.0 / (0.92 * bv + 0.62));
+        open.lines.push((
+            t("Surface", "Surface"),
+            format!("{} K", number((kelvin / 100.0).round() * 100.0, 0)),
+        ));
+    }
+    let light = 10f64.powf(0.4 * (stars::SUN_ABSOLUTE_MAGNITUDE - star.absolute_magnitude()));
+    open.lines.push((
+        t("Light", "Lumière"),
+        format!(
+            "{} × {}",
+            number(light, if light < 10.0 { 2 } else { 0 }),
+            t("the Sun", "le Soleil")
+        ),
+    ));
+    let planets: Vec<&str> = stars::PLANETS
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            (f.next()?.parse::<u32>().ok()? == id)
+                .then(|| f.next())
+                .flatten()
+        })
+        .collect();
+    if !planets.is_empty() {
+        open.lines.push((
+            t("Known planets", "Planètes connues"),
+            planets.len().to_string(),
+        ));
+        open.lines.push((
+            t("Among them", "Dont"),
+            planets
+                .iter()
+                .take(3)
+                .copied()
+                .collect::<Vec<_>>()
+                .join(", "),
+        ));
+    }
+    open.words = t(
+        "A real star, where the catalogues put it (AT-HYG: Tycho-2, Gaia, Hipparcos).",
+        "Une vraie étoile, là où les catalogues la placent (AT-HYG : Tycho-2, Gaia, Hipparcos).",
+    );
+    // The systems one can already go to.
+    let system = match id {
+        stars::SUN => Some(nav::SOL),
+        stars::PROXIMA_CENTAURI => Some(nav::PROXIMA),
+        _ => None,
+    };
+    let star_beacon = system.and_then(|system| {
+        here.cosmos
+            .nav
+            .beacons
+            .iter()
+            .position(|b| b.system == system && b.anchor == Anchor::Star)
+    });
+    open.go = match star_beacon {
+        Some(beacon) => Ok(Go::Beacon(beacon as u16, None)),
+        None => Err(t(
+            "Interstellar travel: coming soon",
+            "Voyage interstellaire : bientôt",
+        )),
+    };
 }
 
 fn kind_of(kind: PlanetKind) -> &'static str {
@@ -708,6 +805,7 @@ fn describe(thing: Thing, here: &Here, at: Vec2) -> Open {
                 }
             }
         }
+        Thing::Sky(id) => sky_star(&mut open, id, here),
         Thing::Station(at) => {
             open.kind = t("Station", "Station");
             open.title = station_name.to_string();
