@@ -61,21 +61,21 @@ const CLASSES: [Class; 3] = [
         seen: 150.0,
         peopled: 62,
         herd: 6,
-        species: 9,
+        species: 13,
     },
     Class {
         span: 9,
         seen: 900.0,
         peopled: 42,
         herd: 5,
-        species: 8,
+        species: 12,
     },
     Class {
         span: 12,
         seen: 6_500.0,
         peopled: 38,
         herd: 3,
-        species: 6,
+        species: 8,
     },
 ];
 
@@ -96,6 +96,14 @@ pub enum Plan {
     Shell,
     /// Adrift over the ground, a bag of gas, its threads hanging.
     Drifter,
+    /// On wings, high over the ground.
+    Flyer,
+    /// Upright on two great hind legs, going by leaps.
+    Hopper,
+    /// A small body high on eight long legs.
+    Spider,
+    /// Wide and flat under its shell, two claws before it, eyes on stalks.
+    Crab,
 }
 
 /// What moves a part of a body.
@@ -115,6 +123,11 @@ enum Moves {
     Tail,
     /// A thread hanging: its own moment.
     Thread(f32),
+    /// A wing: which side it is on, and how quick it beats (radians a second).
+    Wing {
+        side: f32,
+        rate: f32,
+    },
 }
 
 /// A part of a body, in its voxels: where it is held, its blocks (and those that glow).
@@ -139,6 +152,8 @@ pub struct Species {
     voxel: f32,
     /// How far it goes in one stride, metres.
     stride: f32,
+    /// How high it leaps, metres (none but for those that hop).
+    hop: f32,
     limbs: Vec<Limb>,
 }
 
@@ -560,8 +575,8 @@ fn live(
             (creature.stride + speed * dt / (species.stride * creature.grown)).fract();
         let [front, back] = creature.ground;
         let slope = ((front - back) / (half * 1.4)).atan().clamp(-0.6, 0.6);
-        let drifting = species.plan == Plan::Drifter;
-        let slope = if drifting { 0.0 } else { slope };
+        let aloft = matches!(species.plan, Plan::Drifter | Plan::Flyer);
+        let slope = if aloft { 0.0 } else { slope };
         // (Voxels of the ground half a metre high: eased over.)
         let y = front.midpoint(back);
         let high = if creature.fresh {
@@ -569,7 +584,14 @@ fn live(
         } else {
             at.translation.y + (y - at.translation.y) * (1.0 - (-dt * 6.0).exp())
         };
-        at.translation = Vec3::new(spot.x, high, spot.y);
+        // Those that hop leap at each stride, the higher the quicker they go.
+        let leap = if species.hop > 0.0 {
+            let go = (speed / species.pace.max(0.01)).min(1.0);
+            (creature.stride * PI).sin().abs() * species.hop * creature.grown * go
+        } else {
+            0.0
+        };
+        at.translation = Vec3::new(spot.x, high + leap, spot.y);
         at.rotation = Quat::from_rotation_y(heading) * Quat::from_rotation_x(slope);
         creature.fresh = creature.fresh && !visible;
         seen.set_if_neq(if visible && !creature.fresh {
@@ -612,6 +634,9 @@ fn live(
                     (t * 0.9 + own).sin() * 0.22 + (stride * TAU).sin() * 0.2 * go,
                 );
             }
+            Moves::Wing { side, rate } => {
+                to.rotation = Quat::from_rotation_z(side * ((t * rate + own).sin() * 0.6 + 0.12));
+            }
             Moves::Thread(k) => {
                 to.rotation = Quat::from_rotation_x((t * 0.7 + k).sin() * 0.16 + 0.14 * go)
                     * Quat::from_rotation_z((t * 0.53 + k * 1.7).sin() * 0.16);
@@ -651,6 +676,11 @@ impl Coat {
                 crate::voxel::hash(spot + IVec3::splat(self.seed), 3).is_multiple_of(4)
             }
             2 => p.x.abs() <= 1,
+            3 => p.y.rem_euclid(5) < 2,
+            4 => {
+                let patch = IVec3::new(p.x.div_euclid(5), p.y.div_euclid(5), p.z.div_euclid(5));
+                crate::voxel::hash(patch + IVec3::splat(self.seed), 5).is_multiple_of(3)
+            }
             _ => false,
         } && up > -0.1;
         if up > 0.1 && chance < 14 {
@@ -765,12 +795,20 @@ fn shape(
     rng: &mut Rng,
     meshes: &mut Assets<Mesh>,
 ) -> Species {
-    use Plan::{Crawler, Drifter, Grazer, Shell, Strider, Tower, Worm};
+    use Plan::{
+        Crab, Crawler, Drifter, Flyer, Grazer, Hopper, Shell, Spider, Strider, Tower, Worm,
+    };
     // Each plan in turn, so that a world has of all of them.
     let plans: &[Plan] = match class {
-        0 => &[Crawler, Worm, Shell, Crawler, Strider, Worm, Grazer],
-        1 => &[Grazer, Strider, Drifter, Shell, Crawler, Tower, Worm],
-        _ => &[Tower, Shell, Drifter, Strider, Grazer, Worm],
+        0 => &[
+            Crawler, Flyer, Worm, Spider, Hopper, Shell, Crab, Strider, Crawler, Flyer, Grazer,
+            Spider, Worm,
+        ],
+        1 => &[
+            Grazer, Flyer, Strider, Hopper, Drifter, Crab, Shell, Spider, Tower, Crawler, Worm,
+            Flyer,
+        ],
+        _ => &[Tower, Flyer, Shell, Drifter, Crab, Strider, Grazer, Worm],
     };
     let plan = plans[index % plans.len()];
     let high = rng.unit();
@@ -781,6 +819,12 @@ fn shape(
     };
     // As many voxels along them as their size deserves.
     let n = [20.0, 28.0, 40.0][class] * rng.range(0.85, 1.15);
+    // (Thin legs want finer voxels.)
+    let n = if matches!(plan, Spider | Crab) {
+        n * 1.6
+    } else {
+        n
+    };
     let coat = {
         let h = tone + rng.range(-70.0, 70.0);
         let l = rng.range(0.22, 0.5);
@@ -789,21 +833,36 @@ fn shape(
             belly: hue(h + 18.0, 0.28, (l + 0.25).min(0.8)),
             mark: hue(h + rng.range(90.0, 200.0), 0.6, rng.range(0.25, 0.6)),
             glow: hue(h + rng.range(120.0, 240.0), 1.0, 0.68),
-            pattern: rng.next_u64() % 4,
+            pattern: rng.next_u64() % 6,
             seed: (rng.next_u64() % 10_000) as i32,
         }
     };
     let mut limbs: Vec<Limb> = Vec::new();
     let horns = rng.next_u64() % 3;
+    // One to three pairs of eyes, and feelers now and then.
+    let eyes = 1 + rng.next_u64() % 3;
+    let feelers = rng.unit() < 0.45;
+    let feel = rng.range(1.2, 2.6);
     let head = |r: f32, horns: u64| {
-        let mut clay = Clay::new()
-            .ball(
-                &coat,
-                Vec3::new(0.0, 0.0, -r * 0.8),
-                Vec3::new(r, r, r * 1.35),
-            )
-            .light(&coat, Vec3::new(r * 0.75, r * 0.45, -r * 1.5))
-            .light(&coat, Vec3::new(-r * 0.75 - 0.01, r * 0.45, -r * 1.5));
+        let mut clay = Clay::new().ball(
+            &coat,
+            Vec3::new(0.0, 0.0, -r * 0.8),
+            Vec3::new(r, r, r * 1.35),
+        );
+        for e in 0..eyes {
+            let (x, y) = (r * (0.75 - e as f32 * 0.12), r * (0.45 - e as f32 * 0.32));
+            let z = -r * (1.5 - e as f32 * 0.1);
+            clay = clay
+                .light(&coat, Vec3::new(x, y, z))
+                .light(&coat, Vec3::new(-x - 0.01, y, z));
+        }
+        if feelers {
+            for side in [-1.0, 1.0] {
+                let root = Vec3::new(side * r * 0.4, r * 0.7, -r * 1.4);
+                let tip = root + Vec3::new(side * r * 0.8, r * feel, -r * feel * 0.9);
+                clay = clay.beam(&coat, root, tip, [0.55, 0.5]).light(&coat, tip);
+            }
+        }
         for side in [-1.0, 1.0] {
             let root = Vec3::new(side * r * 0.5, r * 0.8, -r * 0.5);
             // (Too small a head has none: they would float beside it.)
@@ -823,8 +882,9 @@ fn shape(
         }
         clay
     };
-    // How high the back is, and how far a stride goes, in voxels.
+    // How high the back is, how far a stride goes and how high it leaps, in voxels.
     let (tall, stride);
+    let mut hop = 0.0;
     match plan {
         Crawler => {
             let (r, up) = (n * rng.range(0.13, 0.2), n * rng.range(0.1, 0.2));
@@ -918,12 +978,17 @@ fn shape(
             limbs.push(up.limb(base, Moves::Head(0.05), meshes));
             top = top.light(&coat, Vec3::new(0.0, r * 0.2, -r * 1.2));
             limbs.push(top.limb(base + neck, Moves::Head(0.12), meshes));
-            let tail = Clay::new().beam(
-                &coat,
-                Vec3::ZERO,
-                Vec3::new(0.0, -r * 0.6, n * rng.range(0.15, 0.4)),
-                [r * 0.35, 0.5],
-            );
+            let end = Vec3::new(0.0, -r * 0.6, n * rng.range(0.15, 0.4));
+            let mut tail = Clay::new().beam(&coat, Vec3::ZERO, end, [r * 0.35, 0.5]);
+            if rng.unit() < 0.4 {
+                // Spikes at its end.
+                for k in 0..4 {
+                    let a = k as f32 * 1.6;
+                    let root = end * 0.85;
+                    let tip = root + Vec3::new(a.cos(), 0.9, a.sin()) * r * 0.5;
+                    tail = tail.beam(&coat, root, tip, [0.7, 0.5]);
+                }
+            }
             limbs.push(tail.limb(Vec3::new(0.0, back, n * 0.28), Moves::Tail, meshes));
             for (k, (side, z)) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)]
                 .into_iter()
@@ -1064,6 +1129,212 @@ fn shape(
             }
             (tall, stride) = (over + r * 0.75, n);
         }
+        Flyer => {
+            let r = n * rng.range(0.09, 0.14);
+            let span = n * rng.range(0.45, 0.8);
+            let over = n * rng.range(1.2, 2.6);
+            let body = Clay::new()
+                .ball(&coat, Vec3::ZERO, Vec3::new(r, r * 0.8, n * 0.28))
+                .beam(
+                    &coat,
+                    Vec3::new(0.0, 0.0, n * 0.2),
+                    Vec3::new(0.0, r * 0.2, n * rng.range(0.4, 0.6)),
+                    [r * 0.5, 0.5],
+                );
+            limbs.push(body.limb(Vec3::Y * over, Moves::Still, meshes));
+            limbs.push(head(r * 0.7, horns).limb(
+                Vec3::new(0.0, over + r * 0.2, -n * 0.28),
+                Moves::Head(0.1),
+                meshes,
+            ));
+            let rate = 6.0 / long.max(0.1).powf(0.3) * rng.range(0.8, 1.2);
+            let sweep = rng.range(0.0, 0.25);
+            let wing = Coat {
+                back: coat.mark,
+                mark: coat.back,
+                ..coat
+            };
+            for side in [-1.0, 1.0] {
+                let tip = Vec3::new(side * span, 0.0, n * sweep);
+                let one = Clay::new()
+                    .beam(&coat, Vec3::ZERO, tip, [r * 0.45, 0.5])
+                    .ball(
+                        &wing,
+                        Vec3::new(side * span * 0.5, 0.0, n * (0.1 + sweep * 0.5)),
+                        Vec3::new(span * 0.5, 0.55, n * 0.13),
+                    );
+                let moves = Moves::Wing { side, rate };
+                let at = Vec3::new(side * r * 0.7, over + r * 0.3, -n * 0.05);
+                limbs.push(one.limb(at, moves, meshes));
+            }
+            (tall, stride) = (over + r, n * 0.8);
+        }
+        Hopper => {
+            let r = n * rng.range(0.14, 0.2);
+            let leg = n * rng.range(0.25, 0.4);
+            let back = leg * 0.9 + r;
+            let body = Clay::new()
+                .ball(&coat, Vec3::ZERO, Vec3::new(r, r * 1.15, n * 0.2))
+                .ball(
+                    &coat,
+                    Vec3::new(0.0, r * 0.6, -n * 0.1),
+                    Vec3::new(r * 0.8, r * 0.9, r * 0.8),
+                );
+            limbs.push(body.limb(Vec3::Y * back, Moves::Still, meshes));
+            let ears = rng.range(0.8, 2.2);
+            let mut top = head(r * 0.6, 0);
+            for side in [-1.0, 1.0] {
+                let root = Vec3::new(side * r * 0.2, r * 0.45, -r * 0.4);
+                let tip = root + Vec3::new(side * r * 0.3, r * ears, r * 0.3);
+                top = top.beam(&coat, root, tip, [r * 0.16 + 0.5, 0.6]);
+            }
+            limbs.push(top.limb(
+                Vec3::new(0.0, back + r * 1.2, -n * 0.18),
+                Moves::Head(0.15),
+                meshes,
+            ));
+            let tail = Clay::new().beam(
+                &coat,
+                Vec3::ZERO,
+                Vec3::new(0.0, -back * 0.6, n * 0.5),
+                [r * 0.45, 0.5],
+            );
+            limbs.push(tail.limb(Vec3::new(0.0, back, n * 0.15), Moves::Tail, meshes));
+            for side in [-1.0, 1.0] {
+                let knee = Vec3::new(side * 0.3, -leg * 0.45, -r * 0.6);
+                let foot = Vec3::new(side * 0.3, -back + 0.5, r * 0.3);
+                let hind = Clay::new()
+                    .beam(&coat, Vec3::ZERO, knee, [r * 0.55, r * 0.35])
+                    .beam(&coat, knee, foot, [r * 0.3, r * 0.2])
+                    .beam(
+                        &coat,
+                        foot,
+                        foot + Vec3::new(0.0, 0.0, -r * 1.3),
+                        [0.8, 0.6],
+                    );
+                let moves = Moves::Leg {
+                    when: 0.0,
+                    swing: 0.45,
+                    long: leg,
+                };
+                limbs.push(hind.limb(Vec3::new(side * r * 0.7, back, n * 0.05), moves, meshes));
+                let arm = Clay::new().beam(
+                    &coat,
+                    Vec3::ZERO,
+                    Vec3::new(side * 0.3, -r * 0.9, -r * 0.5),
+                    [0.8, 0.55],
+                );
+                let moves = Moves::Leg {
+                    when: 0.5,
+                    swing: 0.2,
+                    long: r,
+                };
+                let at = Vec3::new(side * r * 0.6, back + r * 0.2, -n * 0.16);
+                limbs.push(arm.limb(at, moves, meshes));
+            }
+            hop = back * 0.45;
+            (tall, stride) = (back + r * 1.6, leg * 2.6);
+        }
+        Spider => {
+            let r = n * rng.range(0.11, 0.16);
+            let up = n * rng.range(0.25, 0.45);
+            let reach = n * rng.range(0.38, 0.55);
+            let body = Clay::new()
+                .ball(&coat, Vec3::ZERO, Vec3::new(r, r * 0.8, r * 1.1))
+                .ball(
+                    &coat,
+                    Vec3::new(0.0, r * 0.35, r * 1.9),
+                    Vec3::new(r * 1.3, r * 1.1, r * 1.5),
+                );
+            limbs.push(body.limb(Vec3::Y * up, Moves::Still, meshes));
+            limbs.push(head(r * 0.55, 0).limb(
+                Vec3::new(0.0, up, -r * 1.0),
+                Moves::Head(0.1),
+                meshes,
+            ));
+            for k in 0..4 {
+                let z = r * (0.7 - 0.5 * k as f32);
+                let fan = (k as f32 - 1.5) * 0.45;
+                for side in [-1.0, 1.0] {
+                    let out = Vec3::new(side * fan.cos(), 0.0, fan.sin());
+                    let knee = out * reach * 0.5 + Vec3::Y * up * 0.8;
+                    let foot = out * reach - Vec3::Y * (up - 0.5);
+                    let leg = Clay::new().beam(&coat, Vec3::ZERO, knee, [1.1, 0.95]).beam(
+                        &coat,
+                        knee,
+                        foot,
+                        [0.95, 0.75],
+                    );
+                    let when = (k % 2) as f32 * 0.5 + if side > 0.0 { 0.5 } else { 0.0 };
+                    let moves = Moves::Leg {
+                        when,
+                        swing: 0.3,
+                        long: up,
+                    };
+                    let at = Vec3::new(side * r * 0.7, up, z);
+                    limbs.push(leg.limb(at, moves, meshes));
+                }
+            }
+            (tall, stride) = (up + r * 1.6, n * 0.5);
+        }
+        Crab => {
+            let wide = n * rng.range(0.22, 0.3);
+            let up = n * rng.range(0.08, 0.15);
+            let shell = Coat {
+                back: coat.mark,
+                mark: coat.back,
+                ..coat
+            };
+            let mut body =
+                Clay::new().ball(&shell, Vec3::ZERO, Vec3::new(wide, wide * 0.42, wide * 0.7));
+            for side in [-1.0, 1.0] {
+                let root = Vec3::new(side * wide * 0.3, wide * 0.3, -wide * 0.5);
+                let tip = root + Vec3::new(side * 0.5, wide * 0.45, -0.5);
+                body = body.beam(&coat, root, tip, [0.6, 0.55]).light(&coat, tip);
+            }
+            let middle = up + wide * 0.3;
+            limbs.push(body.limb(Vec3::Y * middle, Moves::Still, meshes));
+            let great = rng.unit() < 0.4;
+            for side in [-1.0, 1.0] {
+                let big = if great && side > 0.0 { 1.6 } else { 1.0 };
+                let elbow = Vec3::new(side * wide * 0.35, 0.0, -wide * 0.45);
+                let claw = elbow + Vec3::new(side * wide * 0.1, wide * 0.05, -wide * 0.35);
+                let one = Clay::new()
+                    .beam(&coat, Vec3::ZERO, elbow, [wide * 0.14, wide * 0.12])
+                    .ball(
+                        &shell,
+                        claw,
+                        Vec3::new(wide * 0.2, wide * 0.15, wide * 0.28) * big,
+                    )
+                    .beam(
+                        &shell,
+                        claw,
+                        claw + Vec3::new(side * wide * 0.1, 0.0, -wide * 0.35 * big),
+                        [wide * 0.08 * big, 0.5],
+                    );
+                let at = Vec3::new(side * wide * 0.65, middle, -wide * 0.5);
+                limbs.push(one.limb(at, Moves::Head(0.3), meshes));
+            }
+            for k in 0..3 {
+                let z = wide * (0.35 - 0.35 * k as f32);
+                for side in [-1.0, 1.0] {
+                    let knee = Vec3::new(side * wide * 0.45, wide * 0.3, 0.0);
+                    let foot = Vec3::new(side * wide * 0.85, -middle + 0.5, wide * 0.1);
+                    let leg = Clay::new()
+                        .beam(&coat, Vec3::ZERO, knee, [wide * 0.08 + 0.5, 0.55])
+                        .beam(&coat, knee, foot, [0.6, 0.5]);
+                    let when = (k % 2) as f32 * 0.5 + if side > 0.0 { 0.5 } else { 0.0 };
+                    let moves = Moves::Leg {
+                        when,
+                        swing: 0.3,
+                        long: middle,
+                    };
+                    let at = Vec3::new(side * wide * 0.8, middle, z);
+                    limbs.push(leg.limb(at, moves, meshes));
+                }
+            }
+            (tall, stride) = (middle + wide * 0.45, wide * 0.8);
+        }
     }
     let voxel = long / n;
     let name = format!("{}{}", rng.pick(&FIRST), rng.pick(&LAST));
@@ -1073,6 +1344,10 @@ fn shape(
         Shell => 0.35,
         Drifter => 0.5,
         Strider => 1.3,
+        Flyer => 2.4,
+        Hopper => 1.5,
+        Spider => 1.4,
+        Crab => 0.7,
         _ => 1.0,
     };
     Species {
@@ -1083,6 +1358,7 @@ fn shape(
         pace: 0.8 * long.powf(0.45) * quick * rng.range(0.8, 1.2),
         voxel,
         stride: (stride * voxel).max(0.05),
+        hop: hop * voxel,
         limbs,
     }
 }

@@ -102,8 +102,8 @@ impl Plugin for CapturePlugin {
 
 /// `base`: the view before the nearest base.
 /// `cave`, `cave-out`: in the nearest cave's great hall, or over its hill.
-/// `wild:<size>`: on the ground of a world, the view beside its nearest creature of that size (0 to
-/// 2), the one looked at first kept.
+/// `wild:<size>[:<plan>]`: on the ground of a world, the view beside its nearest creature of that
+/// size (0 to 2), of that plan if given (`flyer`, `crab`...), the one looked at first kept.
 #[allow(clippy::too_many_arguments)]
 fn watch(
     scenario: Res<CaptureScenario>,
@@ -162,14 +162,15 @@ fn watch(
         *camera = Transform::from_translation(eye).looking_at(at.translation() + up * 1.5, up);
         return;
     }
-    let (Some(size), Ok(mut camera)) = (
-        scenario
-            .name
-            .as_deref()
-            .and_then(|s| s.strip_prefix("wild:"))
-            .and_then(|s| s.parse::<usize>().ok()),
-        cameras.single_mut(),
-    ) else {
+    let wild = scenario
+        .name
+        .as_deref()
+        .and_then(|s| s.strip_prefix("wild:"));
+    let (size, plan) = wild.map_or((None, None), |s| match s.split_once(':') {
+        Some((size, plan)) => (size.parse::<usize>().ok(), Some(plan.to_lowercase())),
+        None => (s.parse::<usize>().ok(), None),
+    });
+    let (Some(size), Ok(mut camera)) = (size, cameras.single_mut()) else {
         return;
     };
     let from = camera.translation;
@@ -177,6 +178,13 @@ fn watch(
         creatures
             .iter()
             .filter(|(_, c, _)| c.class == size)
+            .filter(|(_, c, _)| {
+                plan.as_ref().is_none_or(|plan| {
+                    fauna
+                        .species(c)
+                        .is_some_and(|s| format!("{:?}", s.plan).to_lowercase() == *plan)
+                })
+            })
             .min_by(|a, b| {
                 let far = |at: &GlobalTransform| at.translation().distance(from);
                 far(a.2).total_cmp(&far(b.2))

@@ -717,6 +717,25 @@ fn plan_of(plan: Plan) -> (&'static str, &'static str) {
             t("many-legged crawler", "rampant à pattes multiples"),
             t("Combs the ground.", "Passe le sol au peigne fin."),
         ),
+        Plan::Flyer => (
+            t("winged flyer", "volant ailé"),
+            t(
+                "Rides the winds of its world.",
+                "Monte les vents de son monde.",
+            ),
+        ),
+        Plan::Hopper => (
+            t("leaping hopper", "sauteur bondissant"),
+            t("Goes by great leaps.", "Va par grands bonds."),
+        ),
+        Plan::Spider => (
+            t("eight-legged stilt", "échassier à huit pattes"),
+            t("Steps over everything.", "Enjambe tout."),
+        ),
+        Plan::Crab => (
+            t("clawed shell", "carapace à pinces"),
+            t("Keeps its claws ready.", "Garde ses pinces prêtes."),
+        ),
         Plan::Worm => (
             t("ringed worm", "ver annelé"),
             t("Goes where it goes.", "Va où il va."),

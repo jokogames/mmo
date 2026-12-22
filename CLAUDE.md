@@ -168,6 +168,11 @@ The project will be renamed (probably "Big Rip").
   server, counted to the player's ore, kept in the save, the cell gone for everyone). Ships and
   bases never land on one. The client builds the caves near the player in the background
   (`caves.rs`); one walks in them. Captures `cave` and `cave-out`, once a named player has landed.
+- 2026-12-22: Much more varied life: besides crawlers, worms, grazers, long-necked giants,
+  striders, shells and drifters, flyers (wings beating, high over the ground, up to giants of the
+  sky), hoppers going by leaps, eight-legged stilts and clawed crabs; one to three pairs of eyes,
+  feelers, spiked tails, six coat patterns; 13, 12 and 8 species a world by size. Capture
+  `wild:<size>:<plan>` looks at one of a plan.
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status
