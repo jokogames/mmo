@@ -7,6 +7,7 @@ mod avatar;
 mod blocks;
 #[cfg(not(target_arch = "wasm32"))]
 mod capture;
+mod caves;
 mod cockpit;
 mod compas;
 mod context;
@@ -270,6 +271,7 @@ fn main() {
             trail::TrailPlugin,
             names::NamesPlugin,
             inventory::InventoryPlugin,
+            caves::CavesPlugin,
             typing::TypingPlugin,
         ))
         .add_systems(OnExit(Screen::Playing), end_session);

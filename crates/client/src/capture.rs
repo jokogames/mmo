@@ -101,16 +101,52 @@ impl Plugin for CapturePlugin {
 }
 
 /// `base`: the view before the nearest base.
+/// `cave`, `cave-out`: in the nearest cave's great hall, or over its hill.
 /// `wild:<size>`: on the ground of a world, the view beside its nearest creature of that size (0 to
 /// 2), the one looked at first kept.
+#[allow(clippy::too_many_arguments)]
 fn watch(
     scenario: Res<CaptureScenario>,
+    caves: Query<(&GlobalTransform, &crate::caves::CaveBody)>,
+    known: Res<crate::caves::Caves>,
     creatures: Query<(Entity, &crate::fauna::Creature, &GlobalTransform)>,
     fauna: Res<crate::fauna::Fauna>,
     bases: Query<(&crate::ship::Ship, &GlobalTransform)>,
     mut cameras: Query<&mut Transform, With<crate::sky::MainCamera>>,
     mut kept: Local<Option<Entity>>,
 ) {
+    // In the nearest cave's great hall, or over the cave.
+    if let (Some(view @ ("cave" | "cave-out")), Ok(mut camera)) =
+        (scenario.name.as_deref(), cameras.single_mut())
+    {
+        let from = camera.translation;
+        // (Not before it is placed: a new body is at the origin for a frame.)
+        if let Some((at, cave)) = caves
+            .iter()
+            .filter(|(at, _)| at.translation() != Vec3::ZERO)
+            .min_by(|a, b| {
+                a.0.translation()
+                    .distance(from)
+                    .total_cmp(&b.0.translation().distance(from))
+            })
+        {
+            let (up, right) = (*at.up(), *at.right());
+            let middle = at.translation();
+            *camera = if view == "cave" {
+                let hall = at.transform_point(cave.hall());
+                Transform::from_translation(hall + up * 1.7 + right * 4.0)
+                    .looking_at(hall + up * 1.2 - right * 6.0, up)
+            } else {
+                Transform::from_translation(middle + up * 45.0 + *at.back() * 75.0)
+                    .looking_at(middle + up * 8.0, up)
+            };
+        } else if let Some(there) = known.nearest {
+            // Over to it, for it to be built.
+            *camera = Transform::from_translation(there + (from - there).normalize() * 60.0)
+                .looking_at(there, Vec3::Y);
+        }
+        return;
+    }
     if scenario.name.as_deref() == Some("base")
         && let Ok(mut camera) = cameras.single_mut()
         && let Some((_, at)) = bases
@@ -252,6 +288,7 @@ fn after(scenario: &CaptureScenario) -> f64 {
         ) => 600.0,
         Some(s) if s.starts_with("trip") || s.starts_with("found") => 900.0,
         Some("ground") => 14.0,
+        Some("cave" | "cave-out") => 30.0,
         Some("arrival") => 1.6,
         _ => 14.0,
     }

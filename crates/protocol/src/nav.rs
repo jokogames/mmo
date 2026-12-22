@@ -1419,6 +1419,10 @@ fn site_about(
         if terrain.ocean && here < 4.0 {
             continue;
         }
+        // Not in a cave's hollow, nor on its hill.
+        if crate::caves::near_a_cave(terrain, spot, 20.0) {
+            continue;
+        }
         let uneven = [(4.0, 6), (11.0, 8), (24.0, 8)]
             .into_iter()
             .flat_map(|(r, n)| (0..n).map(move |i| (r, i as f64 / n as f64)))

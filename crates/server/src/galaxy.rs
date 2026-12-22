@@ -2,11 +2,12 @@
 //! Everlasting Encounter and which quests they have done), the station's changed voxels, and the
 //! ships built.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use mmo_protocol::caves::{self, Ore};
 use mmo_protocol::deck;
 use mmo_protocol::logic::{self, Circuit};
 use mmo_protocol::nav::{self, Anchor, Frame, Nav, Warp, Way};
@@ -178,6 +179,9 @@ struct Saved {
     station_links: Vec<([i32; 3], [i32; 3])>,
     #[serde(default)]
     station_latched: Vec<[i32; 3]>,
+    /// The ore taken out of the caves: each cave by its frame, and its cells.
+    #[serde(default)]
+    gathered: Vec<(Frame, Vec<[i32; 3]>)>,
 }
 
 /// A ship on disk: its voxels as a list (JSON keys are strings only).
@@ -222,6 +226,8 @@ pub struct Galaxy {
     nav: Nav,
     /// The logic of each grid that has some: the station's (none) and the ships' and bases'.
     circuits: BTreeMap<Option<u64>, Circuit>,
+    /// The ore taken out of the caves, by cave.
+    gathered: HashMap<Frame, BTreeSet<[i32; 3]>>,
     dirty: bool,
 }
 
@@ -316,6 +322,11 @@ impl Galaxy {
                         homes: HashMap::new(),
                         nav: Nav::new(),
                         circuits,
+                        gathered: saved
+                            .gathered
+                            .into_iter()
+                            .map(|(cave, cells)| (cave, cells.into_iter().collect()))
+                            .collect(),
                         dirty: replanned || renamed,
                     });
                 }
@@ -345,6 +356,7 @@ impl Galaxy {
             homes: HashMap::new(),
             nav: Nav::new(),
             circuits: BTreeMap::new(),
+            gathered: HashMap::new(),
             dirty: true,
         })
     }
@@ -452,6 +464,11 @@ impl Galaxy {
                 .get(&None)
                 .map(Circuit::lit)
                 .unwrap_or_default(),
+            gathered: self
+                .gathered
+                .iter()
+                .map(|(cave, cells)| (*cave, cells.iter().copied().collect()))
+                .collect(),
         };
         (welcome, out)
     }
@@ -673,6 +690,45 @@ impl Galaxy {
         let made = self.circuits.get_mut(&ship)?.link(from, to)?;
         self.dirty = true;
         Some(made)
+    }
+
+    /// E on a vein of ore in a cave: what it was, and what the player has brought back now, if
+    /// it was ore, not taken yet, and within their reach.
+    pub fn gather(
+        &mut self,
+        presence: u64,
+        cave: Frame,
+        at: [i32; 3],
+    ) -> Option<(Ore, u64, String)> {
+        let here = self.present.get(&presence)?;
+        let (Frame::Ground { body, .. }, Frame::Ground { body: there, .. }) = (here.frame, cave)
+        else {
+            return None;
+        };
+        if body != there || self.gathered.get(&cave).is_some_and(|c| c.contains(&at)) {
+            return None;
+        }
+        let (_, _, terrain) = self.nav.body(body)?;
+        let found = caves::cave_of(&terrain, cave)?;
+        let Some(caves::Stone::Ore(ore)) = caves::Shape::new(&terrain, found).stone(at) else {
+            return None;
+        };
+        let cell = caves::seen_from(&terrain, here.frame, cave, at)?;
+        let eye = [here.from[0], here.from[1] + 1.5, here.from[2]];
+        let far = (0..3)
+            .map(|k| (cell[k] - eye[k]).powi(2))
+            .sum::<f32>()
+            .sqrt();
+        if far > rules::GATHER_REACH {
+            return None;
+        }
+        let name = here.name.clone();
+        self.gathered.entry(cave).or_default().insert(at);
+        let record = self.players.get_mut(&name)?;
+        record.ore += u64::from(ore.worth());
+        let account = record.ore;
+        self.dirty = true;
+        Some((ore, account, name))
     }
 
     /// E on an activator: whether it was one.
@@ -1419,6 +1475,11 @@ impl Galaxy {
                 .get(&None)
                 .map(Circuit::latched)
                 .unwrap_or_default(),
+            gathered: self
+                .gathered
+                .iter()
+                .map(|(cave, cells)| (*cave, cells.iter().copied().collect()))
+                .collect(),
         };
         // Written aside, then moved over the old file: a crash mid-write loses nothing.
         let temporary = self.path.with_extension("json.tmp");
@@ -1797,6 +1858,54 @@ mod tests {
         let (back, again) = galaxy.arrive("Alpha", false);
         assert_eq!(again.unwrap().id, ship.id);
         assert!(back.ships.iter().any(|s| s.id == ship.id));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn ore_is_taken_out_of_a_cave_once_and_within_reach() {
+        let dir = temp("cave-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        galaxy.arrive("Delver", false);
+        let (delver, _) = galaxy.come_aboard("Delver", false);
+        let body = galaxy
+            .nav
+            .beacons
+            .iter()
+            .position(|b| b.en == "Proxima b")
+            .unwrap() as u16;
+        let (_, _, terrain) = galaxy.nav.body(body).unwrap();
+        // A cave, and a cell of ore in its rock.
+        let cave = (0..4096)
+            .find_map(|k| {
+                let a = k as f64 * 0.37;
+                let dir = [a.cos() * 0.6, 0.6, a.sin() * 0.6];
+                let l = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
+                caves::caves_near(&terrain, body, dir.map(|c| c / l), 3_000.0)
+                    .into_iter()
+                    .next()
+            })
+            .unwrap();
+        let shape = caves::Shape::new(&terrain, cave);
+        let at = (0..40)
+            .flat_map(|x| (0..30).map(move |y| [x, y, 0]))
+            .find(|cell| matches!(shape.stone(*cell), Some(caves::Stone::Ore(_))))
+            .unwrap();
+        let middle = caves::Shape::center(at).map(|v| v as f32);
+        let here = galaxy.present.get_mut(&delver).unwrap();
+        here.frame = cave.frame;
+        here.from = [middle[0] + 2.0, middle[1] - 1.5, middle[2]];
+        let (ore, account, by) = galaxy.gather(delver, cave.frame, at).unwrap();
+        assert_eq!(by, "Delver");
+        assert_eq!(account, u64::from(ore.worth()));
+        // Once only.
+        assert!(galaxy.gather(delver, cave.frame, at).is_none());
+        // Not from afar, nor what is no ore.
+        galaxy.present.get_mut(&delver).unwrap().from[0] += 30.0;
+        let other = (0..40)
+            .flat_map(|x| (0..30).map(move |y| [x, y, 1]))
+            .find(|cell| matches!(shape.stone(*cell), Some(caves::Stone::Ore(_))))
+            .unwrap();
+        assert!(galaxy.gather(delver, cave.frame, other).is_none());
         std::fs::remove_dir_all(dir).ok();
     }
 

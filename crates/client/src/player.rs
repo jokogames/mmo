@@ -355,7 +355,7 @@ type ShipBodies<'w, 's> = Query<
 /// Walking, running and jumping on the deck, held down by the station's gravity: stopped by its
 /// voxels (walls, things, what players set), climbing steps, standing on what is under the feet,
 /// kept off the deck's open edges.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn walk(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -367,6 +367,14 @@ fn walk(
     mut models: Query<&mut Transform, (With<Model>, Without<Player>)>,
     bodies: Query<&VoxelBody, With<Insides>>,
     ships: ShipBodies,
+    caves: Query<
+        (&VoxelBody, &Transform),
+        (
+            With<crate::caves::CaveBody>,
+            Without<Player>,
+            Without<Model>,
+        ),
+    >,
 ) {
     let dt = time.delta_secs().min(0.05);
     let (Ok((mut player, mut transform, footing)), Ok(insides)) =
@@ -375,12 +383,19 @@ fn walk(
         return;
     };
     let grid = &insides.grid;
+    let site = underfoot.0.as_ref();
     let ships: Vec<(&Grid, &Transform)> = ships
         .iter()
         .filter(|(_, _, s)| s.frame == footing.frame && s.warp.is_none())
         .map(|(b, t, _)| (&b.grid, t))
+        // The rock of the caves, on a world.
+        .chain(
+            caves
+                .iter()
+                .filter(|_| site.is_some())
+                .map(|(b, t)| (&b.grid, t)),
+        )
         .collect();
-    let site = underfoot.0.as_ref();
     let mut at = transform.translation;
     if let Some(site) = site {
         // Never inside the ground.
@@ -653,6 +668,7 @@ pub fn follow_camera(
     >,
     insides: Query<&VoxelBody, With<Insides>>,
     mut cameras: Query<&mut Transform, With<MainCamera>>,
+    caves: Query<(&VoxelBody, &Transform), (With<crate::caves::CaveBody>, Without<MainCamera>)>,
 ) {
     let (Some(rig), Ok(station), Ok((player, parent)), Ok(mut camera)) = (
         rig,
@@ -708,6 +724,10 @@ pub fn follow_camera(
         // something standing on it.
         let inside = if let Some(site) = &underfoot.0 {
             at.y > site.height(at.x, at.z) + 0.3
+                && caves.iter().all(|(body, place)| {
+                    let local = place.compute_affine().inverse().transform_point3(at);
+                    body.grid.at_point(local) == crate::voxel::AIR
+                })
         } else {
             deck.room_at(at.x, at.z)
                 .is_some_and(|room| at.y < room.ceiling - 0.25 && at.y > 0.15)

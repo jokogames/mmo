@@ -4,6 +4,7 @@
 //! The wire format of v0.1 is one JSON object per line over TCP: easy to read in a log, easy to
 //! change while the game takes shape. It will move to a binary encoding once the messages settle.
 
+pub mod caves;
 pub mod deck;
 pub mod logic;
 pub mod milkyway;
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -151,6 +152,11 @@ pub enum ClientMessage {
     Press {
         #[serde(default)]
         ship: Option<u64>,
+        at: [i32; 3],
+    },
+    /// E on a vein of ore in a cave ([`caves`]): the cave by its frame, the cell.
+    Gather {
+        cave: nav::Frame,
         at: [i32; 3],
     },
 }
@@ -309,6 +315,13 @@ pub enum ServerMessage {
         #[serde(default)]
         off: Vec<[i32; 3]>,
     },
+    /// A cell of ore taken out of a cave (sent to everyone): by whom, and what it was.
+    Gathered {
+        cave: nav::Frame,
+        at: [i32; 3],
+        by: String,
+        ore: caves::Ore,
+    },
     /// Reserved for linking galaxies: the player leaves this server for another one, which knows
     /// them by `ticket`. Not sent yet (see docs/galaxies.md).
     Transfer {
@@ -350,6 +363,9 @@ pub struct Welcome {
     pub station_links: Vec<([i32; 3], [i32; 3])>,
     #[serde(default)]
     pub station_lit: Vec<[i32; 3]>,
+    /// The ore taken out of the caves so far: each cave by its frame, and its cells.
+    #[serde(default)]
+    pub gathered: Vec<(nav::Frame, Vec<[i32; 3]>)>,
 }
 
 /// The name of the player kept for tests: each time they come, they start again deep in the

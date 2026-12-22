@@ -168,8 +168,23 @@ impl Terrain {
         self.elevation_at(dir, 0.0)
     }
 
-    /// The same, leaving out what is too fine to show in blocks `cell` metres wide.
+    /// The same, leaving out what is too fine to show in blocks `cell` metres wide: with the
+    /// hollows the caves sink into (`caves.rs`), which show in blocks of a few metres.
     pub fn elevation_at(&self, dir: V3, cell: f64) -> f64 {
+        let bare = self.bare_elevation_at(dir, cell);
+        if cell <= 8.0 {
+            bare + crate::caves::dip(self, dir)
+        } else {
+            bare
+        }
+    }
+
+    /// The height of the rock with no cave sunk in it.
+    pub fn bare_elevation(&self, dir: V3) -> f64 {
+        self.bare_elevation_at(dir, 0.0)
+    }
+
+    fn bare_elevation_at(&self, dir: V3, cell: f64) -> f64 {
         if self.kind == PlanetKind::GasGiant {
             return 0.0;
         }

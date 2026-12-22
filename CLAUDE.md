@@ -161,6 +161,13 @@ The project will be renamed (probably "Big Rip").
   bookmarks (forty at most) and the stars (every system one can go to, nearest first, a click
   looks into one), a search over all of them, and the card of the place picked with the way there:
   `places.rs`. Typed fields are `typing.rs`: while one has the keyboard the game's keys do nothing.
+- 2026-12-22: Caves and ores (`mmo_protocol::caves`, protocol 17): about one region of two
+  kilometres in two has a cave, a hill of rock over a hollow the ground sinks into, with a great
+  hall, chambers, galleries and a way in; glowing crystals; veins of the world's three ores (iron,
+  copper, titanium, cobalt, gold). E on a vein within 4.5 m takes it out (`Gather`, checked by the
+  server, counted to the player's ore, kept in the save, the cell gone for everyone). Ships and
+  bases never land on one. The client builds the caves near the player in the background
+  (`caves.rs`); one walks in them. Captures `cave` and `cave-out`, once a named player has landed.
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status

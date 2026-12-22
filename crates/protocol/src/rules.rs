@@ -195,6 +195,9 @@ pub const WARP_CLEARANCE: f32 = 1_200.0;
 /// How near (from where one stands) a ship's core is reached to take its controls.
 pub const BOARD_REACH: f32 = 7.5;
 
+/// How far from a person's eyes a vein of ore in a cave can be taken out, metres.
+pub const GATHER_REACH: f32 = 4.5;
+
 pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }

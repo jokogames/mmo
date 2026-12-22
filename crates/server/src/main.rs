@@ -494,6 +494,18 @@ async fn aboard(
             Ok(ClientMessage::Press { ship, at }) => {
                 galaxy.lock().await.press(presence, ship, at);
             }
+            Ok(ClientMessage::Gather { cave, at }) => {
+                let gathered = galaxy.lock().await.gather(presence, cave, at);
+                if let Some((ore, account, by)) = gathered {
+                    news.send((EVERYONE, ServerMessage::Gathered { cave, at, by, ore }))
+                        .ok();
+                    write
+                        .send(Message::text(encode(&ServerMessage::Account {
+                            ore: account,
+                        })))
+                        .await?;
+                }
+            }
             Ok(ClientMessage::Hello { .. }) => {}
             Err(error) => println!("{address}: unreadable message: {error}"),
         }

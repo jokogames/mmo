@@ -441,6 +441,14 @@ fn receive(
                         .push(message);
                 });
             }
+            NetEvent::Message(message @ ServerMessage::Gathered { .. }) => {
+                commands.queue(move |world: &mut World| {
+                    world
+                        .resource_mut::<crate::caves::CaveNews>()
+                        .0
+                        .push(message);
+                });
+            }
             NetEvent::Message(
                 message @ (ServerMessage::Linked { .. } | ServerMessage::Signals { .. }),
             ) => {
