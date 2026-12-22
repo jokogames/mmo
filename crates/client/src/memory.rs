@@ -53,6 +53,17 @@ pub fn keep_graphics(choices: &str) {
     }
 }
 
+/// The Compas's belt: its nine materials (see `inventory.rs`).
+pub fn belt() -> Option<String> {
+    ON.load(Ordering::Relaxed).then(|| read("belt")).flatten()
+}
+
+pub fn keep_belt(slots: &str) {
+    if ON.load(Ordering::Relaxed) {
+        write("belt", slots);
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok()?

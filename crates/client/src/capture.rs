@@ -74,8 +74,10 @@ fn destination(scenario: &str) -> &'static str {
     }
 }
 
-/// What to open over the picture (`--show`): `settings:<page>`, `menu:x,y` or `infos:x,y` (a right
-/// click there).
+/// What to open over the picture (`--show`): `settings:<page>`, `materials:<family>` (build mode,
+/// the catalogue open), `nav:<tab>[,<beacon>]` (0 the system, 1 the bookmarks, 2 the
+/// stars; the beacon picked, else the first bookmark), `menu:x,y` or
+/// `infos:x,y` (a right click there).
 #[derive(Resource)]
 pub struct Show(pub Option<String>);
 
@@ -171,6 +173,7 @@ fn watch(
         .looking_at(at.translation() + up * species.tall * 0.45, up);
 }
 
+#[allow(clippy::type_complexity)]
 fn open_over(
     time: Res<Time>,
     arrived: Res<crate::loading::Arrived>,
@@ -178,6 +181,12 @@ fn open_over(
     mut show: ResMut<Show>,
     mut settings: ResMut<crate::settings::Settings>,
     mut context: ResMut<crate::context::Context>,
+    (compas, mut belt, players, mut places): (
+        Option<ResMut<crate::compas::Compas>>,
+        ResMut<crate::inventory::Belt>,
+        Query<&Transform, With<crate::player::Player>>,
+        ResMut<crate::travel::NavPanel>,
+    ),
 ) {
     let elapsed = time.elapsed_secs_f64() - arrived.0;
     if elapsed < 9.0 || (after(&scenario) > 20.0 && scenario.step < 4) {
@@ -199,6 +208,27 @@ fn open_over(
                 println!("menu: {} / {}", open.kind, open.title);
                 open.unfold();
             }
+        }
+        ("materials", group) => {
+            // The Compas out, over the player's head, and its catalogue open.
+            if let (Some(mut compas), Ok(body)) = (compas, players.single()) {
+                compas.fly_out(body.translation + Vec3::new(0.0, 2.5, 3.0));
+            }
+            belt.open = true;
+            belt.show_group(group.first().map(|g| *g as usize));
+        }
+        ("nav", view) => {
+            use crate::places::View;
+            places.view = match view.first().map_or(0, |v| *v as usize) {
+                1 => View::Kept,
+                2 => View::Stars,
+                _ => View::Here,
+            };
+            places.open = true;
+            places.picked = view
+                .get(1)
+                .map(|b| *b as u16)
+                .or(places.bookmarks.first().copied());
         }
         ("menu" | "infos", [x, y]) => {
             context.asked = Some(Vec2::new(*x, *y));

@@ -155,6 +155,12 @@ The project will be renamed (probably "Big Rip").
   too). The server works every grid's circuit out, ten ticks a second, and tells everyone; a
   plain voxel linked is a door, open while its parents are on. In build mode the wheel offers
   them after the paints, V links (V on a gate, then V on its child; again to unlink).
+- 2026-12-22: The Compas's materials are a belt of nine (1 to 9, the wheel) under the view, and a
+  catalogue by family with a search (I, or Tab in build mode; a click, 1 to 9 over one, or a drag
+  onto the belt): `inventory.rs`. The navigation (Tab) has three tabs, the system one is in, the
+  bookmarks (forty at most) and the stars (every system one can go to, nearest first, a click
+  looks into one), a search over all of them, and the card of the place picked with the way there:
+  `places.rs`. Typed fields are `typing.rs`: while one has the keyboard the game's keys do nothing.
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status

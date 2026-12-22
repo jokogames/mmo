@@ -236,6 +236,7 @@ fn grab_cursor(
     mut places: ResMut<crate::travel::NavPanel>,
     mut settings: ResMut<crate::settings::Settings>,
     context: Res<crate::context::Context>,
+    mut belt: ResMut<crate::inventory::Belt>,
     mut mouse: ResMut<Mouse>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
@@ -262,8 +263,11 @@ fn grab_cursor(
         if settings.open {
             settings.open = false;
         }
+        if belt.open {
+            belt.open = false;
+        }
     }
-    let open = journal.open || places.open || settings.open || context.open.is_some();
+    let open = journal.open || places.open || settings.open || context.open.is_some() || belt.open;
     let held = mouse.taken && !alt && !open;
     let wanted = if held {
         CursorGrabMode::Locked
@@ -289,6 +293,7 @@ fn release_cursor(
 }
 
 /// The mouse turns the view while it is held by the game (or while the right button is down).
+#[allow(clippy::too_many_arguments)]
 fn look(
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
@@ -296,6 +301,7 @@ fn look(
     windows: Query<&CursorOptions, With<PrimaryWindow>>,
     compas: Option<Res<crate::compas::Compas>>,
     settings: Res<crate::settings::Settings>,
+    places: Res<crate::travel::NavPanel>,
     mut rig: ResMut<CameraRig>,
 ) {
     let building = compas.is_some_and(|c| c.active);
@@ -309,8 +315,8 @@ fn look(
         let (low, high) = if building { (-1.55, 1.55) } else { (-1.3, 0.9) };
         rig.pitch = (rig.pitch - motion.delta.y * LOOK_SENSITIVITY).clamp(low, high);
     }
-    // In build mode the wheel goes through the paints.
-    if building || settings.open {
+    // In build mode the wheel goes along the belt; over a panel it goes through its rows.
+    if building || settings.open || places.open {
         return;
     }
     let lines = match scroll.unit {

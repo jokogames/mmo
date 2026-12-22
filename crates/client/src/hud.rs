@@ -649,6 +649,7 @@ fn open_panels(
     pressed: Query<(&Interaction, &Opens), Changed<Interaction>>,
     mut buttons: Query<(&Opens, &mut Lights, &mut BorderColor)>,
     mut quit: crate::menu::Quit,
+    compas: Option<Res<crate::compas::Compas>>,
 ) {
     let Some(mut journal) = journal else {
         return;
@@ -663,7 +664,14 @@ fn open_panels(
         journal.open = !journal.open;
         places.open = false;
     }
-    if asked(Opens::Navigation, KeyCode::Tab) {
+    // (In build mode Tab opens the materials: `inventory.rs`.)
+    let building = compas.is_some_and(|c| c.active);
+    let tab = keys.just_pressed(KeyCode::Tab) && !building;
+    if tab
+        || pressed
+            .iter()
+            .any(|(i, o)| *o == Opens::Navigation && *i == Interaction::Pressed)
+    {
         places.open = !places.open;
         if places.open {
             journal.open = false;
@@ -1232,9 +1240,13 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
             ),
             (vec![t("Right click", "Clic droit")], t("Place", "Poser")),
             (
-                vec![t("Wheel", "Molette")],
-                t("Change material", "Changer de matière"),
+                vec!["1–9", t("Wheel", "Molette")],
+                t(
+                    "Material in hand, on the belt",
+                    "Matière en main, sur la barre",
+                ),
             ),
+            (vec!["I"], t("All the materials", "Toutes les matières")),
             (
                 vec![t("Middle click", "Clic milieu")],
                 t("Take the material aimed at", "Prendre la matière visée"),

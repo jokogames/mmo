@@ -13,7 +13,7 @@
 mod build;
 pub mod deck;
 mod furniture;
-mod futurist;
+pub(crate) mod futurist;
 mod life;
 mod outside;
 

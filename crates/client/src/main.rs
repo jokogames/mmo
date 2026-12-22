@@ -14,6 +14,7 @@ mod entry;
 mod fauna;
 mod graphics;
 mod hud;
+mod inventory;
 mod journal;
 mod lang;
 mod lens;
@@ -24,6 +25,7 @@ mod menu;
 mod names;
 mod net;
 mod others;
+mod places;
 mod player;
 mod settings;
 mod ship;
@@ -35,6 +37,7 @@ mod system;
 mod terrain;
 mod trail;
 mod travel;
+mod typing;
 mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod update;
@@ -266,6 +269,8 @@ fn main() {
             cockpit::CockpitPlugin,
             trail::TrailPlugin,
             names::NamesPlugin,
+            inventory::InventoryPlugin,
+            typing::TypingPlugin,
         ))
         .add_systems(OnExit(Screen::Playing), end_session);
     #[cfg(not(target_arch = "wasm32"))]

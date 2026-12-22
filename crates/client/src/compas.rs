@@ -11,7 +11,6 @@
 //! where the place box is, turned the way the Compas looks ([`crate::ship`]).
 
 use crate::lang::t;
-use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use mmo_protocol::{ClientMessage, MAX_BASE_REACH, VoxelEdit};
@@ -73,8 +72,10 @@ pub struct Compas {
     pub active: bool,
     /// Where it flies, in the frame the player stands in (the station's, or a world's ground).
     pub at: Vec3,
-    /// The paint it sets.
+    /// The paint it sets: the one in hand on the belt (`inventory.rs`).
     paint: Voxel,
+    /// A paint taken from a voxel with the middle button, for the belt to take.
+    pub picked: Option<Voxel>,
     /// What is aimed at.
     target: Option<Aim>,
     /// The ground aimed at, where nothing is built yet: a point of it.
@@ -120,6 +121,11 @@ impl Compas {
         self.active.then_some(self.paint)
     }
 
+    /// What it sets from now on.
+    pub fn hold(&mut self, paint: Voxel) {
+        self.paint = paint;
+    }
+
     /// Out of the holder, at once, there (for the capture scenarios).
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn fly_out(&mut self, at: Vec3) {
@@ -142,6 +148,7 @@ fn start(mut commands: Commands) {
         active: false,
         at: Vec3::ZERO,
         paint: 1,
+        picked: None,
         target: None,
         ground: None,
         begun: f64::NEG_INFINITY,
@@ -339,16 +346,14 @@ fn over(point: Vec3) -> Vec3 {
 }
 
 /// Left click takes the voxel aimed at off, right click sets one against it, the middle button
-/// takes its paint, the wheel goes through the paints, Backspace undoes. A ship's core is taken
+/// takes its paint (for the belt, `inventory.rs`), Backspace undoes. A ship's core is taken
 /// off only when nothing else of it is left: the ship is gone then.
 #[allow(clippy::too_many_arguments)]
-fn act(
+pub fn act(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    scroll: Res<AccumulatedMouseScroll>,
     windows: Query<&CursorOptions, With<PrimaryWindow>>,
     connection: Option<Res<Connection>>,
-    ships: Option<Res<ShipGrid>>,
     mut compas: ResMut<Compas>,
     mut bodies: Bodies,
     (time, underfoot, feet): (Res<Time>, Res<Underfoot>, Query<&Footing, With<Player>>),
@@ -362,22 +367,6 @@ fn act(
     *was_held = held;
     if !compas.active {
         return;
-    }
-    // The station's paints and the logic's: a ship's core's is not among them.
-    let choices = bodies
-        .iter()
-        .find(|(_, _, _, ship)| ship.is_none())
-        .map(|(_, b, _, _)| crate::logic::choices(&b.grid))
-        .unwrap_or_else(|| (1..ships.as_ref().map_or(2, |s| s.core)).collect());
-    let lines = match scroll.unit {
-        MouseScrollUnit::Line => scroll.delta.y,
-        MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
-    };
-    if lines.abs() > 0.01 && !choices.is_empty() {
-        let step = -lines.signum() as i32;
-        let here = choices.iter().position(|v| *v == compas.paint).unwrap_or(0) as i32;
-        let next = (here + step).rem_euclid(choices.len() as i32);
-        compas.paint = choices[next as usize];
     }
     if !ready {
         return;
@@ -482,8 +471,8 @@ fn act(
         && let Ok((_, body, _, _)) = bodies.get(aim.body)
     {
         let paint = mmo_protocol::logic::unlit(body.grid.get(aim.cell));
-        if choices.contains(&paint) {
-            compas.paint = paint;
+        if paint != AIR {
+            compas.picked = Some(paint);
         }
     }
 }
@@ -699,11 +688,9 @@ fn show_cursor(
 
 #[derive(Component)]
 struct BuildHud;
-#[derive(Component)]
-struct Swatch;
 
 fn spawn_hud(mut commands: Commands, icons: Res<crate::ui::Icons>) {
-    use crate::ui::{self, BRIGHT, SOFT, WARM};
+    use crate::ui::{self, BRIGHT, WARM};
     // The aim, in the middle: a fine cross, open at its centre.
     commands
         .spawn((
@@ -738,7 +725,7 @@ fn spawn_hud(mut commands: Commands, icons: Res<crate::ui::Icons>) {
                 ));
             }
         });
-    // At the top: the mode, and the paint in hand. (The keys are on the card of the keys.)
+    // At the top: the mode. (The paint in hand is on the belt, the keys on the card of the keys.)
     commands.spawn((
         InGame,
         BuildHud,
@@ -770,30 +757,12 @@ fn spawn_hud(mut commands: Commands, icons: Res<crate::ui::Icons>) {
                         ui::label(t("The Compass", "Le Compas"), 16.0, 700, BRIGHT),
                     ],
                 ),
-                ui::label(t("material", "matière"), 13.0, 400, SOFT),
-                (
-                    Swatch,
-                    Node {
-                        width: Val::Px(34.0),
-                        height: Val::Px(34.0),
-                        border: UiRect::all(Val::Px(2.0)),
-                        border_radius: ui::corners(9.0),
-                        ..default()
-                    },
-                    BorderColor::all(BRIGHT),
-                    BackgroundColor(Color::WHITE),
-                ),
             ],
         )],
     ));
 }
 
-fn show_hud(
-    compas: Res<Compas>,
-    bodies: Query<&VoxelBody, With<Insides>>,
-    mut huds: Query<&mut Visibility, With<BuildHud>>,
-    mut swatches: Query<&mut BackgroundColor, With<Swatch>>,
-) {
+fn show_hud(compas: Res<Compas>, mut huds: Query<&mut Visibility, With<BuildHud>>) {
     let wanted = if compas.active {
         Visibility::Inherited
     } else {
@@ -801,11 +770,5 @@ fn show_hud(
     };
     for mut visibility in &mut huds {
         visibility.set_if_neq(wanted);
-    }
-    if let (true, Ok(body)) = (compas.active, bodies.single()) {
-        let [r, g, b, _] = body.grid.color(compas.paint);
-        for mut swatch in &mut swatches {
-            swatch.0 = Color::linear_rgb(r.min(1.0), g.min(1.0), b.min(1.0));
-        }
     }
 }

@@ -640,7 +640,7 @@ fn sky_star(open: &mut Open, id: u32, here: &Here) {
     };
 }
 
-fn kind_of(kind: PlanetKind) -> &'static str {
+pub fn kind_of(kind: PlanetKind) -> &'static str {
     match kind {
         PlanetKind::Molten => t("Molten world", "Monde en fusion"),
         PlanetKind::Rocky => t("Rocky planet", "Planète rocheuse"),
