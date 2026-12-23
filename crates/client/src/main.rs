@@ -11,6 +11,7 @@ mod caves;
 mod cockpit;
 mod compas;
 mod context;
+mod device;
 mod entry;
 mod fauna;
 mod graphics;
@@ -18,6 +19,7 @@ mod hud;
 mod inventory;
 mod journal;
 mod lang;
+mod laser;
 mod lens;
 mod loading;
 mod logic;
@@ -261,7 +263,7 @@ fn main() {
             context::ContextPlugin,
             fauna::FaunaPlugin,
             entry::EntryPlugin,
-            logic::LogicPlugin,
+            (logic::LogicPlugin, laser::LaserPlugin),
         ))
         .add_plugins(travel::TravelPlugin)
         .add_plugins(sound::SoundPlugin { silent })

@@ -105,7 +105,11 @@ async fn main() -> Result<()> {
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            for told in galaxy.lock().await.tick_logic() {
+            let mut galaxy = galaxy.lock().await;
+            for told in galaxy.tick_logic() {
+                news.send((EVERYONE, told)).ok();
+            }
+            for told in galaxy.tick_lasers() {
                 news.send((EVERYONE, told)).ok();
             }
         }

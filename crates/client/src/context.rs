@@ -795,6 +795,7 @@ fn matter(finish: Finish) -> &'static str {
         Finish::Metal => t("Metal", "Métal"),
         Finish::Glow => t("Light", "Lumière"),
         Finish::Glass => t("Glass", "Verre"),
+        Finish::Screen => t("Active block", "Bloc actif"),
     }
 }
 

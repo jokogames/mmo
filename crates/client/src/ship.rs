@@ -83,7 +83,7 @@ const NOSE_LAG: f32 = 2.2;
 const GLIDE: f32 = 10.0;
 /// The voxels tested against the station's, at most, a frame.
 const PROBES: usize = 6_000;
-/// The core: a block of cyan light, the one paint no wheel reaches.
+/// The core: an active block of cyan light, the one paint no wheel reaches.
 const CORE_COLOR: [f32; 3] = [0.25, 1.6, 2.4];
 
 pub struct ShipPlugin;
@@ -268,6 +268,8 @@ pub struct Helm {
     /// once, a ship has weight.
     push: Vec3,
     spin: Vec3,
+    /// How fast lasers move it, on top of its own speed ([`crate::laser`]).
+    dragged: Vec3,
     since_report: f32,
     last_sent: Option<ShipPlace>,
     /// A line said to the player for a moment: what, and until when.
@@ -353,7 +355,7 @@ fn start(
         return;
     };
     let mut template = insides.grid.empty_like();
-    let core = template.paint(CORE_COLOR, Finish::Glow);
+    let core = template.paint(CORE_COLOR, Finish::Screen);
     // A beam a metre long along -z from its start, scaled to its length.
     let laser_mesh = meshes.add(
         Cuboid::new(0.35, 0.35, 1.0)
@@ -995,10 +997,11 @@ fn fly(
     mut passage: ResMut<Passage>,
     mut ships: Query<(&Ship, &mut Transform, Option<&ChildOf>), With<Helmed>>,
     others: Query<OtherShip, Without<Helmed>>,
-    (insides, solids, stations): (
+    (insides, solids, stations, fired): (
         Query<&VoxelBody, With<Insides>>,
         Query<(&Solid, &GlobalTransform)>,
         Query<&GlobalTransform, With<Station>>,
+        Res<crate::laser::Fired>,
     ),
     mut players: Query<(&mut Visibility, &mut Footing), With<Player>>,
 ) {
@@ -1234,7 +1237,18 @@ fn fly(
         !pulled && speed > CRUISE * rules::BOOSTING_ABOVE.min(1.05),
         dt,
     );
-    let mut position = at.translation + helm.velocity * dt;
+    // Drawn or driven by the lasers that meet it.
+    let lasers = fired.on(entity);
+    helm.dragged = Vec3::from_array(mmo_protocol::laser::eased(
+        helm.dragged.to_array(),
+        lasers.unwrap_or_default().to_array(),
+        dt,
+    ));
+    if lasers.is_some() && helm.said.as_ref().is_none_or(|(_, until)| *until < now) {
+        let said = t("Held by a laser", "Pris dans un laser");
+        helm.said = Some((said.into(), now + 1.0));
+    }
+    let mut position = at.translation + (helm.velocity + helm.dragged) * dt;
     let limit = MAX_SHIP_DISTANCE * 0.99;
     if position.length() > limit {
         position = position.normalize() * limit;
@@ -1326,6 +1340,7 @@ fn fly(
             moved[axis] = position[axis];
             if hit(&try_at(moved, here.rotation)) {
                 helm.velocity[axis] = 0.0;
+                helm.dragged[axis] = 0.0;
             } else {
                 slid = moved;
             }

@@ -6,6 +6,7 @@
 
 pub mod caves;
 pub mod deck;
+pub mod laser;
 pub mod logic;
 pub mod milkyway;
 pub mod nav;
@@ -22,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;

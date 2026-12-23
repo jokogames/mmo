@@ -11,7 +11,7 @@
 use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::picking::events::{Drag, DragDrop, DragEnd, DragStart, Pointer, Press, Release};
 use bevy::prelude::*;
-use mmo_protocol::logic::{Kind, LIT};
+use mmo_protocol::logic::{self, Kind};
 
 use crate::compas::Compas;
 use crate::lang::{french, t};
@@ -206,6 +206,8 @@ fn code(kind: Kind) -> &'static str {
         Kind::Xor => t("XOR", "OUX"),
         Kind::Pulse => t("PLS", "IMP"),
         Kind::Activator => "ACT",
+        Kind::Pull => t("PULL", "TIRER"),
+        Kind::Push => t("PUSH", "POUSSER"),
     }
 }
 
@@ -213,7 +215,8 @@ fn code(kind: Kind) -> &'static str {
 struct Look {
     fill: Color,
     glow: Option<Color>,
-    code: Option<(&'static str, Color)>,
+    /// An active block's: its sign, its word, their colour.
+    code: Option<(Kind, Color)>,
 }
 
 fn look(grid: &Grid, voxel: Voxel) -> Look {
@@ -229,11 +232,11 @@ fn look(grid: &Grid, voxel: Voxel) -> Look {
         Color::linear_rgb(c[0] / most, c[1] / most, c[2] / most)
     };
     if let Some(kind) = Kind::of(voxel) {
-        let lit = grid.color((kind.paint() + LIT).min(grid.paint_count() as u8 - 1));
+        let tint = bright(grid.color(logic::look(kind.paint(), true)));
         return Look {
-            fill: Color::srgb(0.03, 0.05, 0.07),
-            glow: None,
-            code: Some((code(kind), bright(lit))),
+            fill: Color::srgb(0.03, 0.05, 0.07).mix(&tint, 0.1),
+            glow: Some(tint.with_alpha(0.22)),
+            code: Some((kind, tint)),
         };
     }
     let c = grid.color(voxel);
@@ -377,6 +380,9 @@ struct Slot(usize);
 struct SlotFace(usize);
 #[derive(Component)]
 struct SlotCode(usize);
+/// And its sign.
+#[derive(Component)]
+struct SlotSign(usize);
 /// The name of what is in hand, over the belt.
 #[derive(Component)]
 struct InHand;
@@ -501,11 +507,15 @@ fn slot(i: usize) -> impl Bundle {
                 BackgroundColor(Color::WHITE),
                 BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.18)),
                 BoxShadow::default(),
-                children![(
-                    SlotCode(i),
-                    Pickable::IGNORE,
-                    ui::label("", 12.0, 800, BRIGHT)
-                )],
+                children![
+                    (
+                        SlotCode(i),
+                        Pickable::IGNORE,
+                        word_place(),
+                        ui::label("", 7.5, 800, BRIGHT)
+                    ),
+                    (SlotSign(i), sign()),
+                ],
             ),
             (
                 Pickable::IGNORE,
@@ -521,7 +531,45 @@ fn slot(i: usize) -> impl Bundle {
     )
 }
 
-/// Puts a material's look on a face: its colour, its glow, its code.
+/// Where an active block's word goes on its tile: at the bottom, under its sign.
+fn word_place() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        bottom: Val::Px(1.0),
+        ..default()
+    }
+}
+
+/// An active block's sign, over its tile; nothing on the others.
+fn sign() -> impl Bundle {
+    (
+        Pickable::IGNORE,
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        ImageNode {
+            color: Color::NONE,
+            ..default()
+        },
+    )
+}
+
+/// Puts a material's sign over its tile, if it has one.
+fn dress_sign(grid: &Grid, icons: &Icons, voxel: Voxel, image: &mut Mut<ImageNode>) {
+    let (icon, tint) = match look(grid, voxel).code {
+        Some((kind, tint)) => (icons.get(Icon::Gate(kind)), tint),
+        None => (default(), Color::NONE),
+    };
+    if image.color != tint || image.image != icon {
+        image.image = icon;
+        image.color = tint;
+    }
+}
+
+/// Puts a material's look on a face: its colour, its glow, its word.
 fn dress(
     grid: &Grid,
     voxel: Voxel,
@@ -543,7 +591,9 @@ fn dress(
         }
     }
     if let Some((text, color)) = text {
-        let (words, tint) = look.code.unwrap_or(("", BRIGHT));
+        let (words, tint) = look
+            .code
+            .map_or(("", BRIGHT), |(kind, tint)| (code(kind), tint));
         if text.0 != words {
             text.0 = words.to_string();
         }
@@ -565,6 +615,8 @@ fn show_belt(
         (&SlotCode, &mut Text, &mut TextColor),
         (Without<InHand>, Without<InHandGroup>),
     >,
+    icons: Res<Icons>,
+    mut signs: Query<(&SlotSign, &mut ImageNode)>,
     mut in_hand: Query<&mut Text, (With<InHand>, Without<SlotCode>, Without<InHandGroup>)>,
     mut in_hand_group: Query<&mut Text, (With<InHandGroup>, Without<SlotCode>, Without<InHand>)>,
 ) {
@@ -609,6 +661,9 @@ fn show_belt(
             None,
             Some((&mut text, &mut color)),
         );
+    }
+    for (sign, mut image) in &mut signs {
+        dress_sign(&body.grid, &icons, belt.slots[sign.0], &mut image);
     }
     let (name, group) = name_of(belt.slots[belt.at]);
     for mut text in &mut in_hand {
@@ -796,7 +851,14 @@ fn tile(voxel: Voxel) -> impl Bundle {
                 BackgroundColor(Color::WHITE),
                 BorderColor::all(Color::srgba(1.0, 1.0, 1.0, 0.18)),
                 BoxShadow::default(),
-                children![(Pickable::IGNORE, ui::label("", 13.0, 800, BRIGHT))],
+                children![
+                    (
+                        Pickable::IGNORE,
+                        word_place(),
+                        ui::label("", 8.5, 800, BRIGHT)
+                    ),
+                    sign(),
+                ],
             ),
             (
                 Pickable::IGNORE,
@@ -831,6 +893,8 @@ fn fill_catalogue(
         (With<TileFace>, Without<Tile>, Without<Tab>),
     >,
     mut codes: Query<(&mut Text, &mut TextColor)>,
+    icons: Res<Icons>,
+    mut signs: Query<&mut ImageNode, Without<SlotSign>>,
 ) {
     if !belt.open {
         belt.hovered = None;
@@ -892,6 +956,9 @@ fn fill_catalogue(
             let Ok((mut face, mut shadow, inside)) = faces.get_mut(child) else {
                 continue;
             };
+            if let Some(mut image) = inside.get(1).and_then(|c| signs.get_mut(*c).ok()) {
+                dress_sign(&body.grid, &icons, tile.0, &mut image);
+            }
             let text = inside.first().and_then(|c| codes.get_mut(*c).ok());
             match text {
                 Some((mut text, mut color)) => dress(

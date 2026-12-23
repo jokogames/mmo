@@ -155,6 +155,17 @@ The project will be renamed (probably "Big Rip").
   too). The server works every grid's circuit out, ten ticks a second, and tells everyone; a
   plain voxel linked is a door, open while its parents are on. In build mode the wheel offers
   them after the paints, V links (V on a gate, then V on its child; again to unlink).
+- 2026-12-23: Active blocks (the logic's, a ship's piloting post) are small machines, no longer
+  plain glowing cubes: `device.rs` draws the casing and `device.wgsl` the screens, their signs,
+  the links' and the beams' light; the finish `Finish::Screen` is theirs. The same signs are on
+  the tiles of the belt and the catalogue (`ui::Icon::Gate`).
+- 2026-12-23: Pulling and pushing lasers (`mmo_protocol::laser`, protocol 18): two logic blocks,
+  on while a parent is, that move ships and nothing else (the user's choice). They look away from
+  what they are set on, a paint for each way. 150 m, 16 m/s at most, a ship drawn in is held 2 m
+  off. A ship flown is moved by its pilot's game (`ship::fly`), the others by the server
+  (`galaxy/tractor.rs`), which knows the hangar only by its box; ships landed on a world and bots
+  in flight are not moved. Captures `laser`, `laser-push`, `logic-near`; one capture at a time,
+  several lose the graphics device.
 - 2026-12-22: The Compas's materials are a belt of nine (1 to 9, the wheel) under the view, and a
   catalogue by family with a search (I, or Tab in build mode; a click, 1 to 9 over one, or a drag
   onto the belt): `inventory.rs`. The navigation (Tab) has three tabs, the system one is in, the

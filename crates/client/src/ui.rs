@@ -7,6 +7,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::LetterSpacing;
+use mmo_protocol::logic::Kind;
 
 /// Cyan: what can be acted on. Green: the way to follow, what is done. Amber: to be minded.
 pub const ACCENT: Color = Color::srgb(0.36, 0.88, 1.0);
@@ -280,9 +281,11 @@ pub enum Icon {
     Sliders,
     Info,
     Power,
+    /// An active block's sign, as on its screens; the lower part is left for a word.
+    Gate(Kind),
 }
 
-const ICONS: [Icon; 17] = [
+const ICONS: [Icon; 25] = [
     Icon::Journal,
     Icon::Compass,
     Icon::Ship,
@@ -300,6 +303,14 @@ const ICONS: [Icon; 17] = [
     Icon::Sliders,
     Icon::Info,
     Icon::Power,
+    Icon::Gate(Kind::And),
+    Icon::Gate(Kind::Or),
+    Icon::Gate(Kind::Not),
+    Icon::Gate(Kind::Xor),
+    Icon::Gate(Kind::Pulse),
+    Icon::Gate(Kind::Activator),
+    Icon::Gate(Kind::Pull),
+    Icon::Gate(Kind::Push),
 ];
 
 /// The icons, white on nothing, tinted where they are used.
@@ -356,6 +367,74 @@ fn draw(icon: Icon) -> Image {
     )
 }
 
+/// Whether a point is of an active block's sign: the drawings of `device.wgsl`.
+fn gate(kind: Kind, p: Vec2) -> bool {
+    const W: f32 = 0.06;
+    let line = |a: [f32; 2], b: [f32; 2]| {
+        let (a, b) = (Vec2::from(a), Vec2::from(b));
+        let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+        p.distance(a + (b - a) * t) < W
+    };
+    let shield = |p: Vec2| {
+        let bow = Vec2::new(p.x + 0.36, p.y.abs() + 0.725).length() - 1.065;
+        bow.max(0.605 - p.distance(Vec2::new(-0.86, 0.0)))
+    };
+    let two = |to: f32| line([-0.72, 0.16], [to, 0.16]) || line([-0.72, -0.16], [to, -0.16]);
+    match kind {
+        Kind::And => {
+            let round = if p.x > 0.04 {
+                p.distance(Vec2::new(0.04, 0.0)) - 0.34
+            } else {
+                p.y.abs() - 0.34
+            };
+            round.max(-0.34 - p.x).abs() < W || two(-0.34) || line([0.38, 0.0], [0.72, 0.0])
+        }
+        Kind::Or => shield(p).abs() < W || two(-0.3) || line([0.42, 0.0], [0.72, 0.0]),
+        Kind::Xor => {
+            let q = p - Vec2::new(0.08, 0.0);
+            let back = q - Vec2::new(-1.05, 0.0);
+            shield(q).abs() < W
+                || (back.x > 0.0 && (back.length() - 0.605).abs() < W && q.y.abs() < 0.38)
+                || two(-0.42)
+                || line([0.5, 0.0], [0.72, 0.0])
+        }
+        Kind::Not => {
+            let (a, b, c) = ([-0.36, 0.36], [-0.36, -0.36], [0.24, 0.0]);
+            line(a, b)
+                || line(b, c)
+                || line(c, a)
+                || (p.distance(Vec2::new(0.37, 0.0)) - 0.11).abs() < W
+                || line([-0.72, 0.0], [-0.36, 0.0])
+                || line([0.48, 0.0], [0.72, 0.0])
+        }
+        Kind::Pulse => [
+            ([-0.76, 0.0], [-0.32, 0.0]),
+            ([-0.32, 0.0], [-0.14, 0.5]),
+            ([-0.14, 0.5], [0.1, -0.46]),
+            ([0.1, -0.46], [0.26, 0.0]),
+            ([0.26, 0.0], [0.76, 0.0]),
+        ]
+        .iter()
+        .any(|(a, b)| line(*a, *b)),
+        Kind::Activator => {
+            let r = p.length();
+            ((r - 0.42).abs() < W && !(p.y > 0.0 && p.x.abs() < 0.18))
+                || line([0.0, 0.6], [0.0, 0.1])
+        }
+        // A lens, and arrows to it or from it.
+        Kind::Pull | Kind::Push => {
+            let turn = if kind == Kind::Pull { -1.0 } else { 1.0 };
+            let arrow = |x: f32| {
+                let tip = [x + 0.1 * turn, 0.0];
+                let back = x - 0.1 * turn;
+                line(tip, [back, 0.24]) || line(tip, [back, -0.24])
+            };
+            (p.x + 0.62).abs() < 0.1 && p.y.abs() < 0.42
+                || [-0.2, 0.16, 0.52].into_iter().any(arrow)
+        }
+    }
+}
+
 /// Whether a point of the icon's square (-1 to 1, y up) is of its drawing.
 fn inside(icon: Icon, p: Vec2) -> bool {
     let line_at = |p: Vec2, a: [f32; 2], b: [f32; 2], w: f32| {
@@ -380,6 +459,7 @@ fn inside(icon: Icon, p: Vec2) -> bool {
     let disc = |c: [f32; 2], r: f32| p.distance(Vec2::from(c)) < r;
     let ring = |c: [f32; 2], r: f32, w: f32| (p.distance(Vec2::from(c)) - r).abs() < w;
     match icon {
+        Icon::Gate(kind) => gate(kind, Vec2::new(p.x, p.y - 0.24) / 0.98),
         // An open book, the same on both sides.
         Icon::Journal => {
             let m = Vec2::new(p.x.abs(), p.y);

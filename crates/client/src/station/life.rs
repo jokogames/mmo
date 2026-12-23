@@ -626,7 +626,7 @@ pub fn hide_unseen(
     sight: Res<Sight>,
     mut wait: Local<f32>,
     insides: Query<&Children, With<Insides>>,
-    mut pieces: Query<(&bevy::camera::primitives::Aabb, &mut Visibility)>,
+    mut pieces: Query<(&bevy::camera::primitives::Aabb, &Transform, &mut Visibility)>,
 ) {
     // (Now and then too: a piece built since has no bounds yet.)
     *wait -= time.delta_secs();
@@ -638,7 +638,11 @@ pub fn hide_unseen(
         return;
     };
     for child in children.iter() {
-        if let Ok((bounds, mut seen)) = pieces.get_mut(child) {
+        // (Its bounds are in its own frame: the links and the lasers' beams, placed on the
+        // insides, are left to be seen.)
+        if let Ok((bounds, at, mut seen)) = pieces.get_mut(child)
+            && *at == Transform::IDENTITY
+        {
             let touched = sight.touches(Vec3::from(bounds.min()), Vec3::from(bounds.max()));
             seen.set_if_neq(if touched {
                 Visibility::Inherited

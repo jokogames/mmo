@@ -7,7 +7,9 @@
 //! - XOR when an odd number of them are;
 //! - the pulse beats, a short flash every second, while any parent is on (always, unlinked);
 //! - the activator is a switch: E turns it on or off, and so does each signal that comes to it
-//!   (a parent's off-to-on).
+//!   (a parent's off-to-on);
+//! - the pulling and the pushing lasers fire while any parent is on ([`crate::laser`]). They are
+//!   the only ones that look somewhere: each has a paint for each of the six ways.
 //!
 //! The whole circuit moves one step a tick, ten a second, every voxel from what its parents were
 //! the tick before: a signal takes a tenth of a second through each gate, and loops just beat.
@@ -25,21 +27,42 @@ pub enum Kind {
     Xor,
     Pulse,
     Activator,
+    Pull,
+    Push,
 }
 
-pub const KINDS: [Kind; 6] = [
+pub const KINDS: [Kind; 8] = [
     Kind::And,
     Kind::Or,
     Kind::Not,
     Kind::Xor,
     Kind::Pulse,
     Kind::Activator,
+    Kind::Pull,
+    Kind::Push,
 ];
 
+/// The kinds that are the same whichever way they are seen: the first ones, a paint each.
+const ROUND: u8 = 6;
 /// The paint of the first kind; the others follow. A paint is what voxel edits keep.
 pub const FIRST: u8 = 50;
-/// The look of a voxel on, which nobody sets: the paint of its kind and so many more.
-pub const LIT: u8 = KINDS.len() as u8;
+/// The lasers' paints, after the looks of the others: for each, one for each way ([`WAYS`]).
+const LASERS: u8 = FIRST + 2 * ROUND;
+const LASER_PAINTS: u8 = 2 * WAYS.len() as u8;
+/// The last paint of all, a laser's look on.
+pub const LAST: u8 = LASERS + 2 * LASER_PAINTS - 1;
+
+/// The ways a laser may look, in the order of its paints.
+pub const WAYS: [Cell; 6] = [
+    [-1, 0, 0],
+    [1, 0, 0],
+    [0, -1, 0],
+    [0, 1, 0],
+    [0, 0, -1],
+    [0, 0, 1],
+];
+/// Up: the way of a laser nobody has placed yet.
+const UP: u8 = 3;
 
 /// Ticks a second.
 pub const RATE: f64 = 10.0;
@@ -56,17 +79,33 @@ pub const LINK_REACH: i32 = 256;
 pub type Cell = [i32; 3];
 
 impl Kind {
+    /// Its place among [`KINDS`].
+    pub fn index(self) -> usize {
+        KINDS.iter().position(|k| *k == self).unwrap_or(0)
+    }
+
     pub fn paint(self) -> u8 {
-        FIRST + KINDS.iter().position(|k| *k == self).unwrap_or(0) as u8
+        match self {
+            Kind::Pull => LASERS + UP,
+            Kind::Push => LASERS + WAYS.len() as u8 + UP,
+            _ => FIRST + self.index() as u8,
+        }
     }
 
     /// The kind a paint is, its look on as well.
     pub fn of(paint: u8) -> Option<Kind> {
-        let i = paint.checked_sub(FIRST)?;
-        KINDS
-            .get((i % LIT) as usize)
-            .copied()
-            .filter(|_| i < 2 * LIT)
+        match paint {
+            FIRST..LASERS => KINDS.get(((paint - FIRST) % ROUND) as usize).copied(),
+            LASERS..=LAST if ((paint - LASERS) % LASER_PAINTS) < WAYS.len() as u8 => {
+                Some(Kind::Pull)
+            }
+            LASERS..=LAST => Some(Kind::Push),
+            _ => None,
+        }
+    }
+
+    pub fn is_laser(self) -> bool {
+        matches!(self, Kind::Pull | Kind::Push)
     }
 
     pub fn name(self, french: bool) -> &'static str {
@@ -83,24 +122,59 @@ impl Kind {
             (Kind::Pulse, true) => "Impulsion",
             (Kind::Activator, false) => "Activator (E)",
             (Kind::Activator, true) => "Activateur (E)",
+            (Kind::Pull, false) => "Pulling laser",
+            (Kind::Pull, true) => "Laser tracteur",
+            (Kind::Push, false) => "Pushing laser",
+            (Kind::Push, true) => "Laser répulseur",
         }
     }
 }
 
-/// The paint a voxel of that paint is set, off: its look on taken back to its kind's.
+/// Whether a paint is a look on.
+pub fn is_lit(paint: u8) -> bool {
+    match paint {
+        FIRST..LASERS => paint - FIRST >= ROUND,
+        LASERS..=LAST => paint - LASERS >= LASER_PAINTS,
+        _ => false,
+    }
+}
+
+/// The way a laser looks.
+pub fn way_of(paint: u8) -> Option<Cell> {
+    (LASERS..=LAST)
+        .contains(&paint)
+        .then(|| WAYS[(paint - LASERS) as usize % WAYS.len()])
+}
+
+/// A paint turned to look that way when it is a laser's; as it is otherwise.
+pub fn turned(paint: u8, way: Cell) -> u8 {
+    match (way_of(paint), WAYS.iter().position(|w| *w == way)) {
+        (Some(_), Some(to)) => {
+            let i = paint - LASERS;
+            LASERS + i - i % WAYS.len() as u8 + to as u8
+        }
+        _ => paint,
+    }
+}
+
+/// The paint a voxel of that paint is set, off: its look on taken back to its kind's (a laser
+/// still looks the same way).
 pub fn unlit(paint: u8) -> u8 {
-    match Kind::of(paint) {
-        Some(kind) => kind.paint(),
-        None => paint,
+    match paint {
+        _ if !is_lit(paint) => paint,
+        FIRST..LASERS => paint - ROUND,
+        _ => paint - LASER_PAINTS,
     }
 }
 
 /// The paint it is drawn with, on or off.
 pub fn look(paint: u8, on: bool) -> u8 {
-    match Kind::of(paint) {
-        Some(kind) if on => kind.paint() + LIT,
-        Some(kind) => kind.paint(),
-        None => paint,
+    let off = unlit(paint);
+    match off {
+        _ if !on => off,
+        FIRST..LASERS => off + ROUND,
+        LASERS..=LAST => off + LASER_PAINTS,
+        _ => off,
     }
 }
 
@@ -154,6 +228,14 @@ impl Circuit {
 
     pub fn is_on(&self, at: Cell) -> bool {
         self.on.contains(&at)
+    }
+
+    /// The lasers firing.
+    pub fn firing(&self) -> impl Iterator<Item = Cell> + '_ {
+        self.on
+            .iter()
+            .filter(|at| self.kinds.get(*at).is_some_and(|k| k.is_laser()))
+            .copied()
     }
 
     /// Every voxel on, plain children included.
@@ -304,7 +386,7 @@ impl Circuit {
             let was = self.on.contains(&at);
             let now = match self.kinds.get(&at) {
                 Some(Kind::And) => count > 0 && lit == count,
-                Some(Kind::Or) => lit > 0,
+                Some(Kind::Or | Kind::Pull | Kind::Push) => lit > 0,
                 Some(Kind::Not) => lit == 0,
                 Some(Kind::Xor) => lit % 2 == 1,
                 Some(Kind::Pulse) => (count == 0 || lit > 0) && beat,
@@ -475,8 +557,20 @@ mod tests {
             assert_eq!(unlit(look(kind.paint(), true)), kind.paint());
         }
         assert_eq!(Kind::of(FIRST - 1), None);
-        assert_eq!(Kind::of(FIRST + 2 * LIT), None);
-        const { assert!(FIRST + 2 * LIT <= 64, "the server keeps paints under 64") };
+        assert_eq!(Kind::of(LAST + 1), None);
+        // Every paint is a kind's, on or off, and only a laser's look somewhere.
+        for paint in FIRST..=LAST {
+            let kind = Kind::of(paint).unwrap();
+            assert_eq!(look(unlit(paint), is_lit(paint)), paint);
+            assert_eq!(way_of(paint).is_some(), kind.is_laser());
+            for way in WAYS {
+                let there = turned(paint, way);
+                assert_eq!(Kind::of(there), Some(kind));
+                assert_eq!(is_lit(there), is_lit(paint));
+                assert_eq!(way_of(there), kind.is_laser().then_some(way));
+            }
+        }
+        assert_eq!(turned(7, WAYS[0]), 7);
         let mut c = Circuit::new([([0, 0, 0], Kind::Or.paint())], [], []);
         assert_eq!(c.link([5, 5, 5], [0, 0, 0]), None, "from no gate");
         assert_eq!(c.link([0, 0, 0], [LINK_REACH + 1, 0, 0]), None);

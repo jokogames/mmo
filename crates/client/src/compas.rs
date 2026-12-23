@@ -457,7 +457,8 @@ pub fn act(
     if buttons.just_pressed(MouseButton::Left) {
         change(&mut compas, aim.body, aim.ship, aim.cell, AIR, false);
     } else if buttons.just_pressed(MouseButton::Right) && aim.normal != IVec3::ZERO {
-        let paint = compas.paint;
+        // (A laser looks away from what it is set on.)
+        let paint = mmo_protocol::logic::turned(compas.paint, aim.normal.to_array());
         change(
             &mut compas,
             aim.body,
@@ -472,7 +473,9 @@ pub fn act(
     {
         let paint = mmo_protocol::logic::unlit(body.grid.get(aim.cell));
         if paint != AIR {
-            compas.picked = Some(paint);
+            // (As the catalogue has it: a laser's way is not picked.)
+            let kind = mmo_protocol::logic::Kind::of(paint);
+            compas.picked = Some(kind.map_or(paint, |k| k.paint()));
         }
     }
 }

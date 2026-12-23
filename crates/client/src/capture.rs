@@ -10,6 +10,9 @@
 //! - `build`: build mode, the Compas over the promenade, a small column of gold set before it.
 //! - `logic`: the same, before a row of logic voxels linked together and a door, its activator
 //!   turned on (all taken away again on the server just before the picture).
+//!   `logic-near`: close by, a second row over it left unlinked, the lasers firing up.
+//! - `laser`: a ship in the hangar before a pulling laser (`laser-push`: a pushing one); how far
+//!   it went is printed.
 //! - `ship`: a small ship started with the Compas on the first pad and built voxel by voxel, then
 //!   seen from the deck.
 //! - `launch`: the player runs the guided way to their shuttle and takes its controls: the
@@ -701,7 +704,89 @@ fn scenario(
             }
             wanted.step = 1;
         }
-        (Some("logic"), 0) if elapsed > 1.0 => {
+        (Some(name @ ("laser" | "laser-push")), 0) if elapsed > 1.0 => {
+            if let (Some(mut compas), Ok(mut body), Some(connection)) =
+                (compas, insides.single_mut(), &pilot.connection)
+            {
+                use mmo_protocol::logic::{Kind, turned};
+                let kind = if name == "laser" {
+                    Kind::Pull
+                } else {
+                    Kind::Push
+                };
+                transform.translation = Vec3::new(6.0, 0.0, -86.0);
+                compas.fly_out(Vec3::new(1.6, 4.3, -88.6));
+                rig.yaw = -0.55;
+                rig.pitch = -0.12;
+                // On a stand, a NOT over it for its signal; down the esplanade, a ship.
+                let (laser, gate) = ([12, 12, -376], [12, 13, -376]);
+                let mut voxels: Vec<([i32; 3], u8)> = (0..12).map(|y| ([12, y, -376], 1)).collect();
+                voxels.push((laser, turned(kind.paint(), [1, 0, 0])));
+                voxels.push((gate, Kind::Not.paint()));
+                for (at, voxel) in voxels {
+                    body.set(IVec3::from_array(at), voxel);
+                    connection.send(mmo_protocol::ClientMessage::Edit {
+                        edit: mmo_protocol::VoxelEdit {
+                            at,
+                            voxel,
+                            ship: None,
+                        },
+                    });
+                }
+                connection.send(mmo_protocol::ClientMessage::NewShip {
+                    place: crate::ship::place_of(&Transform::from_xyz(
+                        if name == "laser" { 90.0 } else { 14.0 },
+                        3.1,
+                        -93.9,
+                    )),
+                });
+            }
+            wanted.step = 1;
+        }
+        (Some("laser" | "laser-push"), 1) => {
+            // The ship built, then watched.
+            let Some((ship, mut body, _)) = ships
+                .iter_mut()
+                .find(|(s, _, _)| !s.starter && s.owner == session.name)
+            else {
+                return;
+            };
+            if *started == 0.0 {
+                *started = elapsed;
+                for (at, voxel) in little_ship(&body.grid) {
+                    body.set(at, voxel);
+                    if let Some(connection) = &pilot.connection {
+                        connection.send(mmo_protocol::ClientMessage::Edit {
+                            edit: mmo_protocol::VoxelEdit {
+                                at: at.to_array(),
+                                voxel,
+                                ship: Some(ship.id),
+                            },
+                        });
+                    }
+                }
+            }
+            // Turned on a while before the picture, for the ship to be on its way.
+            if elapsed > 8.5
+                && let Some(connection) = &pilot.connection
+            {
+                connection.send(mmo_protocol::ClientMessage::Link {
+                    ship: None,
+                    from: [12, 13, -376],
+                    to: [12, 12, -376],
+                });
+                wanted.step = 2;
+            }
+        }
+        (Some("laser" | "laser-push"), 2) if elapsed > 13.8 => {
+            for (ship, _, at) in &ships {
+                if !ship.starter && ship.owner == session.name {
+                    println!("laser: the ship is at {:?}", at.translation);
+                }
+            }
+            wanted.step = 3;
+        }
+        (Some(name @ ("logic" | "logic-near")), 0) if elapsed > 1.0 => {
             if let (Some(mut compas), Ok(mut body), Some(connection)) =
                 (compas, insides.single_mut(), &pilot.connection)
             {
@@ -711,8 +796,13 @@ fn scenario(
                 rig.yaw = 0.0;
                 rig.pitch = -0.2;
                 let z = -186;
-                let cell = |x: i32, y: i32| [x, y, z];
-                let gates = [
+                let near = name == "logic-near";
+                let cell = |x: i32, y: i32| [if near { 12 + (x - 12) / 2 } else { x }, y, z];
+                if near {
+                    compas.fly_out(Vec3::new(5.2, 1.75, -44.6));
+                    rig.pitch = -0.12;
+                }
+                let mut gates = vec![
                     (12, Kind::Activator),
                     (16, Kind::Pulse),
                     (20, Kind::Or),
@@ -720,17 +810,28 @@ fn scenario(
                     (28, Kind::And),
                     (32, Kind::Xor),
                 ];
+                if near {
+                    gates.extend([(36, Kind::Pull), (40, Kind::Push)]);
+                }
                 let mut voxels: Vec<([i32; 3], u8)> = gates
                     .iter()
                     .map(|(x, k)| (cell(*x, 5), k.paint()))
                     .collect();
+                if near {
+                    // The same, unlinked; the lasers' lenses this way.
+                    voxels.extend(gates.iter().map(|(x, k)| {
+                        let paint = mmo_protocol::logic::turned(k.paint(), [0, 0, 1]);
+                        (cell(*x, 7), paint)
+                    }));
+                }
                 // Their stands, and a door of panels.
-                for (x, _) in gates {
+                for &(x, _) in &gates {
                     for y in 0..5 {
                         voxels.push((cell(x, y), 3));
                     }
                 }
                 let door: Vec<[i32; 3]> = (36..40)
+                    .filter(|_| !near)
                     .flat_map(|x| (0..12).map(move |y| cell(x, y)))
                     .collect();
                 voxels.extend(door.iter().map(|at| (*at, 1)));
@@ -756,6 +857,9 @@ fn scenario(
                 );
                 let mut links = vec![(a, r), (a, n), (a, and), (p, and), (a, xor), (p, xor)];
                 links.extend(door.iter().map(|d| (r, *d)));
+                if near {
+                    links.extend([(a, cell(36, 5)), (a, cell(40, 5))]);
+                }
                 for (from, to) in links {
                     connection.send(mmo_protocol::ClientMessage::Link {
                         ship: None,
@@ -771,7 +875,7 @@ fn scenario(
             }
             wanted.step = 1;
         }
-        (Some("logic"), 1) if elapsed > 13.0 => {
+        (Some("logic" | "logic-near"), 1) if elapsed > 13.0 => {
             // Taken away again on the server just before the picture (the game keeps them until
             // then), so that the promenade stays clear for everyone.
             if let Some(connection) = &pilot.connection {

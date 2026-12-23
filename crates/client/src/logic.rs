@@ -1,5 +1,5 @@
-//! Logic voxels in the game ([`mmo_protocol::logic`]): their paints, dim off and bright on; the
-//! links, drawn while building; V in build mode links a gate (the parent) to another voxel (its
+//! Logic voxels in the game ([`mmo_protocol::logic`]): their paints, dim off and bright on (the
+//! blocks themselves are drawn by [`crate::device`]); the links, drawn while building; V in build mode links a gate (the parent) to another voxel (its
 //! child), V on it again cancels, and V on a link already there takes it away; E on foot, aimed
 //! at an activator, turns it. The server works the circuits out and tells everyone what turned
 //! on or off: a gate's look changes, a plain voxel linked opens as a door (it is not there while
@@ -8,25 +8,28 @@
 use std::collections::{BTreeSet, HashMap};
 
 use bevy::prelude::*;
-use mmo_protocol::logic::{self, Cell, FIRST, KINDS, Kind, LIT};
+use mmo_protocol::logic::{self, Cell, FIRST, KINDS, Kind, LAST};
 use mmo_protocol::{ClientMessage, ServerMessage};
 
 use crate::Session;
 use crate::compas::{Bodies, Compas, meet};
+use crate::device::{ScreenMaterial, link_color};
 use crate::lang::t;
 use crate::net::Connection;
 use crate::player::{CameraRig, Footing, Player};
-use crate::voxel::{AIR, Finish, Grid, Voxel};
+use crate::voxel::{AIR, Faces, Finish, Grid, Voxel};
 use crate::{InGame, Screen};
 
 /// Each kind's colour, off then lit.
-const COLORS: [[f32; 3]; 6] = [
+pub const COLORS: [[f32; 3]; 8] = [
     [0.15, 0.45, 1.6], // AND, blue
     [0.2, 1.5, 0.45],  // OR, green
     [1.7, 0.18, 0.12], // NOT, red
     [1.1, 0.25, 1.7],  // XOR, violet
     [1.8, 0.95, 0.1],  // pulse, amber
     [1.5, 1.6, 1.7],   // activator, white
+    [0.1, 1.5, 1.4],   // pulling laser, turquoise
+    [1.8, 0.3, 0.85],  // pushing laser, pink
 ];
 
 /// How far from the eyes an activator is turned, metres.
@@ -40,12 +43,14 @@ pub fn paints(grid: &mut Grid) {
         "the station's paints run into the logic's"
     );
     grid.pad_to(FIRST as usize);
-    for c in COLORS {
-        let dim = [c[0] * 0.07 + 0.02, c[1] * 0.07 + 0.02, c[2] * 0.07 + 0.02];
-        grid.paint(dim, Finish::Glow);
-    }
-    for c in COLORS {
-        grid.paint([c[0] * 2.0, c[1] * 2.0, c[2] * 2.0], Finish::Glow);
+    for paint in FIRST..=LAST {
+        let c = Kind::of(paint).map_or([1.0; 3], |k| COLORS[k.index()]);
+        let color = if logic::is_lit(paint) {
+            c.map(|c| c * 2.0)
+        } else {
+            c.map(|c| c * 0.07 + 0.02)
+        };
+        grid.add_paint(color, Finish::Screen);
     }
 }
 
@@ -67,6 +72,8 @@ pub struct Wiring {
     open: HashMap<(Option<u64>, Cell), Voxel>,
     /// The gate picked as a parent in build mode.
     parent: Option<(Option<u64>, IVec3)>,
+    /// The lasers on, as last told ([`crate::laser`]).
+    pub firing: BTreeSet<(Option<u64>, Cell)>,
 }
 
 impl Wiring {
@@ -159,6 +166,7 @@ fn receive(time: Res<Time>, mut news: ResMut<LogicNews>, mut wiring: ResMut<Wiri
             ServerMessage::ShipRemoved { ship } => {
                 wiring.links.remove(&Some(ship));
                 wiring.open.retain(|(s, _), _| *s != Some(ship));
+                wiring.firing.retain(|(s, _)| *s != Some(ship));
             }
             _ => {}
         }
@@ -184,7 +192,12 @@ fn apply(time: Res<Time>, mut wiring: ResMut<Wiring>, mut bodies: Bodies) {
         };
         let at = IVec3::from_array(cell);
         let voxel = body.grid.get(at);
-        if Kind::of(voxel).is_some() {
+        if let Some(kind) = Kind::of(voxel) {
+            if on && kind.is_laser() {
+                wiring.firing.insert((ship, cell));
+            } else {
+                wiring.firing.remove(&(ship, cell));
+            }
             let look = logic::look(voxel, on);
             if look != voxel {
                 body.set(at, look);
@@ -301,16 +314,40 @@ struct LinkBeam;
 /// What links are drawn with.
 #[derive(Resource)]
 struct Beams {
-    mesh: Handle<Mesh>,
-    off: Handle<StandardMaterial>,
-    on: Handle<StandardMaterial>,
+    /// A metre long along z, one for each kind's colour, off and on.
+    links: Vec<[Handle<Mesh>; 2]>,
+    material: Handle<ScreenMaterial>,
+    /// Round the parent picked.
+    frame: Handle<Mesh>,
     parent: Handle<StandardMaterial>,
+}
+
+/// A link's mesh: four sides a metre long along z, the light going from its start to its end.
+fn link_mesh(color: [f32; 3], on: bool) -> Mesh {
+    let color = link_color([color[0], color[1], color[2], 1.0], on);
+    let mut faces = Faces::default();
+    for (out, side) in [
+        (Vec3::X, Vec3::Y),
+        (Vec3::NEG_X, Vec3::Y),
+        (Vec3::Y, Vec3::X),
+        (Vec3::NEG_Y, Vec3::X),
+    ] {
+        let corners = [(-0.5, 0.0), (0.5, 0.0), (0.5, 1.0), (-0.5, 1.0)];
+        faces.polygon(
+            &corners.map(|(x, z)| out * 0.5 + side * x + Vec3::Z * (z - 0.5)),
+            out,
+            color,
+            Some(&corners.map(|(x, z)| Vec2::new(x, z))),
+        );
+    }
+    faces.build()
 }
 
 fn beams(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut screens: ResMut<Assets<ScreenMaterial>>,
 ) {
     let glow = |c: LinearRgba| StandardMaterial {
         base_color: c.into(),
@@ -319,9 +356,12 @@ fn beams(
         ..default()
     };
     commands.insert_resource(Beams {
-        mesh: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
-        off: materials.add(glow(LinearRgba::rgb(0.03, 0.12, 0.3))),
-        on: materials.add(glow(LinearRgba::rgb(0.25, 0.8, 1.0))),
+        links: COLORS
+            .iter()
+            .map(|c| [false, true].map(|on| meshes.add(link_mesh(*c, on))))
+            .collect(),
+        material: screens.add(ScreenMaterial::default()),
+        frame: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         parent: materials.add(glow(LinearRgba::rgb(1.5, 1.0, 0.2))),
     });
 }
@@ -361,22 +401,11 @@ fn draw(
             let grid = ship.map(|s| s.id);
             let local = at.compute_affine().inverse().transform_point3(compas.at);
             let near = |c: Vec3| c.distance(local) < 60.0;
-            let mut beam = |a: Vec3, b: Vec3, width: f32, material: &Handle<StandardMaterial>| {
-                let length = a.distance(b);
-                if length < 1e-3 {
-                    return;
-                }
-                let way = (b - a) / length;
-                commands.spawn((
-                    LinkBeam,
-                    ChildOf(entity),
-                    Mesh3d(beams.mesh.clone()),
-                    MeshMaterial3d(material.clone()),
-                    Transform::from_translation((a + b) / 2.0)
-                        .with_rotation(Quat::from_rotation_arc(Vec3::Z, way))
-                        .with_scale(Vec3::new(width, width, length)),
-                    bevy::light::NotShadowCaster,
-                ));
+            let along = |a: Vec3, b: Vec3, width: f32| {
+                let length = a.distance(b).max(1e-4);
+                Transform::from_translation((a + b) / 2.0)
+                    .with_rotation(Quat::from_rotation_arc(Vec3::Z, (b - a) / length))
+                    .with_scale(Vec3::new(width, width, length))
             };
             if let Some(links) = wiring.links.get(&grid) {
                 for (from, to) in links {
@@ -386,20 +415,47 @@ fn draw(
                         continue;
                     }
                     let lit = body.grid.get(from);
-                    let on = Kind::of(lit).is_some() && lit >= FIRST + LIT;
-                    let material = if on { &beams.on } else { &beams.off };
-                    beam(a, b, 0.015, material);
-                    let way = (b - a).normalize_or_zero() * body.grid.scale * 0.6;
-                    beam(b - way * 1.6, b - way * 0.9, 0.045, material);
+                    let Some(kind) = Kind::of(lit) else {
+                        continue;
+                    };
+                    let mesh = &beams.links[kind.index()][logic::is_lit(lit) as usize];
+                    // The line, and a thicker end where it comes to the child.
+                    let way = (b - a).normalize_or_zero() * body.grid.scale;
+                    for (from, to, width) in [(a, b, 0.018), (b - way * 1.1, b - way * 0.5, 0.05)] {
+                        commands.spawn((
+                            LinkBeam,
+                            ChildOf(entity),
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(beams.material.clone()),
+                            along(from, to, width),
+                            bevy::light::NotShadowCaster,
+                        ));
+                    }
                 }
             }
             if let Some((g, cell)) = wiring.parent
                 && g == grid
             {
                 let c = body.grid.center(cell);
-                let r = body.grid.scale * 0.7;
-                for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
-                    beam(c - axis * r, c + axis * r, 0.05, &beams.parent);
+                // A frame of light round it, its edges.
+                let r = body.grid.scale * 0.58;
+                for axis in 0..3 {
+                    for (u, v) in [(-r, -r), (r, -r), (r, r), (-r, r)] {
+                        let mut a = Vec3::ZERO;
+                        a[axis] = -r;
+                        a[(axis + 1) % 3] = u;
+                        a[(axis + 2) % 3] = v;
+                        let mut b = a;
+                        b[axis] = r;
+                        commands.spawn((
+                            LinkBeam,
+                            ChildOf(entity),
+                            Mesh3d(beams.frame.clone()),
+                            MeshMaterial3d(beams.parent.clone()),
+                            along(c + a, c + b, body.grid.scale * 0.05),
+                            bevy::light::NotShadowCaster,
+                        ));
+                    }
                 }
             }
         }

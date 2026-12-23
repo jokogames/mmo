@@ -16,6 +16,8 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
+use crate::device;
+
 /// A chunk is this many voxels a side.
 const CHUNK: i32 = 16;
 const CHUNK_VOLUME: usize = (CHUNK * CHUNK * CHUNK) as usize;
@@ -39,15 +41,10 @@ pub enum Finish {
     Glow,
     /// Stained glass: see-through, faintly lit.
     Glass,
+    /// An active block's, which is not a plain cube: a small machine with screens
+    /// ([`crate::device`]).
+    Screen,
 }
-
-pub const FINISHES: [Finish; 5] = [
-    Finish::Matte,
-    Finish::Polished,
-    Finish::Metal,
-    Finish::Glow,
-    Finish::Glass,
-];
 
 /// A voxel's paint: its colour (linear, alpha for glass) and its finish.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -158,6 +155,20 @@ impl Grid {
         );
         self.palette.push(paint);
         (self.palette.len() - 1) as Voxel
+    }
+
+    /// One more paint, though the grid may have the same already: what tells them apart is not
+    /// how they are painted.
+    pub fn add_paint(&mut self, color: [f32; 3], finish: Finish) {
+        assert!(
+            self.palette.len() < 256,
+            "a grid's palette holds 255 paints"
+        );
+        let [r, g, b] = color;
+        self.palette.push(Paint {
+            color: [r, g, b, 1.0],
+            finish,
+        });
     }
 
     pub fn finish(&self, voxel: Voxel) -> Finish {
@@ -396,6 +407,9 @@ impl Grid {
         const P: i32 = CHUNK + 2;
         let at = |p: IVec3| padded[((p.x + 1) + P * ((p.y + 1) + P * (p.z + 1))) as usize];
         let solid = |v: Voxel| v != AIR && self.finish(v) != Finish::Glass;
+        // An active block does not fill its cell: what is behind it shows round its corners.
+        let device = |v: Voxel| v != AIR && self.finish(v) == Finish::Screen;
+        self.mesh_devices(key, padded, out);
         // Each of the six directions: the axis it is along, its sign.
         for axis in 0..3 {
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -413,13 +427,13 @@ impl Grid {
                             p[u] = i;
                             p[v] = j;
                             let here = at(p);
-                            if here == AIR {
+                            if here == AIR || device(here) {
                                 continue;
                             }
                             let there = at(p + normal);
                             let glass = self.finish(here) == Finish::Glass;
                             let hidden = if glass { there != AIR } else { solid(there) };
-                            if hidden {
+                            if hidden && !device(there) {
                                 continue;
                             }
                             // Ambient occlusion at the face's corners, from the voxels in front.
@@ -436,7 +450,7 @@ impl Grid {
                                     let s1 = solid(at(front + eu * su));
                                     let s2 = solid(at(front + ev * sv));
                                     let c = solid(at(front + eu * su + ev * sv));
-                                    ao[k] = if s1 && s2 {
+                                    ao[k] = if (s1 && s2) || device(there) {
                                         0
                                     } else {
                                         3 - (s1 as u8 + s2 as u8 + c as u8)
@@ -506,14 +520,52 @@ impl Grid {
     }
 }
 
+impl Grid {
+    /// The active blocks of a chunk, each drawn on its own.
+    fn mesh_devices(&self, key: IVec3, padded: &[Voxel], out: &mut HashMap<Finish, Faces>) {
+        const P: i32 = CHUNK + 2;
+        let at = |p: IVec3| padded[((p.x + 1) + P * ((p.y + 1) + P * (p.z + 1))) as usize];
+        for z in 0..CHUNK {
+            for y in 0..CHUNK {
+                for x in 0..CHUNK {
+                    let p = IVec3::new(x, y, z);
+                    let here = at(p);
+                    if here == AIR || self.finish(here) != Finish::Screen {
+                        continue;
+                    }
+                    let near = device::SIDES_OF.map(|n| at(p + n));
+                    let shut = |v: Voxel| {
+                        v != AIR && !matches!(self.finish(v), Finish::Glass | Finish::Screen)
+                    };
+                    if near.iter().all(|v| shut(*v)) {
+                        continue;
+                    }
+                    device::draw(
+                        out,
+                        device::Spot {
+                            center: self.center(key * CHUNK + p),
+                            scale: self.scale,
+                        },
+                        here,
+                        self.palette[here as usize].color,
+                        near.map(|v| v == AIR || self.finish(v) == Finish::Glass),
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// How dark each level of ambient occlusion makes a corner.
 const SHADE: [f32; 4] = [0.42, 0.62, 0.8, 1.0];
 
 #[derive(Default)]
-struct Faces {
+pub struct Faces {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     colors: Vec<[f32; 4]>,
+    /// Only the screens have them.
+    uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
 }
 
@@ -547,25 +599,75 @@ impl Faces {
         self.indices.extend(order.iter().map(|k| first + k));
     }
 
-    fn build(self) -> Mesh {
-        Mesh::new(
+    /// A flat convex shape through its corners, in order either way round, facing `normal`.
+    pub fn polygon(
+        &mut self,
+        corners: &[Vec3],
+        normal: Vec3,
+        color: [f32; 4],
+        uvs: Option<&[Vec2]>,
+    ) {
+        let first = self.positions.len() as u32;
+        for c in corners {
+            self.positions.push(c.to_array());
+            self.normals.push(normal.to_array());
+            self.colors.push(color);
+        }
+        self.uvs
+            .extend(uvs.into_iter().flatten().map(|uv| uv.to_array()));
+        let turn = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+        let outward = turn.dot(normal) > 0.0;
+        for k in 1..corners.len() as u32 - 1 {
+            let (a, b) = if outward { (k, k + 1) } else { (k + 1, k) };
+            self.indices.extend([first, first + a, first + b]);
+        }
+    }
+
+    /// A rounded side: a face with a normal at each of its corners, seen from outside.
+    pub fn smooth(
+        &mut self,
+        corners: [Vec3; 4],
+        normals: [Vec3; 4],
+        color: [f32; 4],
+        uvs: [Vec2; 4],
+    ) {
+        let first = self.positions.len();
+        self.polygon(&corners, normals[0] + normals[1], color, Some(&uvs));
+        for (at, normal) in self.normals[first..].iter_mut().zip(normals) {
+            *at = normal.to_array();
+        }
+    }
+
+    pub fn build(self) -> Mesh {
+        let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-        .with_inserted_indices(Indices::U32(self.indices))
+        .with_inserted_indices(Indices::U32(self.indices));
+        if !self.uvs.is_empty() {
+            mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs);
+        }
+        mesh
     }
 }
 
 /// The materials voxels are drawn with, one per finish: white, the colour is in the vertices.
 #[derive(Resource, Clone)]
-pub struct VoxelMaterials(HashMap<Finish, Handle<StandardMaterial>>);
+pub struct VoxelMaterials {
+    plain: HashMap<Finish, Handle<StandardMaterial>>,
+    screen: Handle<device::ScreenMaterial>,
+}
 
 impl VoxelMaterials {
-    pub fn get(&self, finish: Finish) -> Handle<StandardMaterial> {
-        self.0[&finish].clone()
+    /// Gives a mesh its finish's material.
+    fn put_on(&self, part: &mut EntityCommands, finish: Finish) {
+        match self.plain.get(&finish) {
+            Some(plain) => part.insert(MeshMaterial3d(plain.clone())),
+            None => part.insert(MeshMaterial3d(self.screen.clone())),
+        };
     }
 }
 
@@ -573,45 +675,67 @@ pub struct VoxelPlugin;
 
 impl Plugin for VoxelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<MeshQueue>()
+        app.add_plugins(device::DevicePlugin)
+            .init_resource::<MeshQueue>()
             .init_resource::<MeshBudget>()
             .add_systems(PreStartup, make_materials)
             .add_systems(PostUpdate, (redraw_bodies, release_meshes));
     }
 }
 
-fn make_materials(mut commands: Commands, mut materials: ResMut<Assets<StandardMaterial>>) {
-    let mut handles = HashMap::new();
-    for finish in FINISHES {
-        let material = match finish {
-            Finish::Matte => StandardMaterial {
+fn make_materials(
+    mut commands: Commands,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut screens: ResMut<Assets<device::ScreenMaterial>>,
+) {
+    let plain = [
+        (
+            Finish::Matte,
+            StandardMaterial {
                 perceptual_roughness: 0.85,
                 ..default()
             },
-            Finish::Polished => StandardMaterial {
+        ),
+        (
+            Finish::Polished,
+            StandardMaterial {
                 perceptual_roughness: 0.5,
                 reflectance: 0.3,
                 ..default()
             },
-            Finish::Metal => StandardMaterial {
+        ),
+        (
+            Finish::Metal,
+            StandardMaterial {
                 perceptual_roughness: 0.55,
                 metallic: 0.4,
                 reflectance: 0.4,
                 ..default()
             },
-            Finish::Glow => StandardMaterial {
+        ),
+        (
+            Finish::Glow,
+            StandardMaterial {
                 unlit: true,
                 ..default()
             },
-            Finish::Glass => StandardMaterial {
+        ),
+        (
+            Finish::Glass,
+            StandardMaterial {
                 unlit: true,
                 alpha_mode: AlphaMode::Blend,
                 ..default()
             },
-        };
-        handles.insert(finish, materials.add(material));
-    }
-    commands.insert_resource(VoxelMaterials(handles));
+        ),
+    ];
+    commands.insert_resource(VoxelMaterials {
+        plain: plain
+            .into_iter()
+            .map(|(finish, material)| (finish, materials.add(material)))
+            .collect(),
+        screen: screens.add(device::ScreenMaterial::default()),
+    });
 }
 
 /// A grid in the scene that can change: its meshes, by region, are drawn again where it changed
@@ -704,11 +828,8 @@ fn release_meshes(
         if commands.get_entity(parent).is_err() {
             continue;
         }
-        let mut part = commands.spawn((
-            Mesh3d(meshes.add(mesh)),
-            MeshMaterial3d(materials.get(finish)),
-            ChildOf(parent),
-        ));
+        let mut part = commands.spawn((Mesh3d(meshes.add(mesh)), ChildOf(parent)));
+        materials.put_on(&mut part, finish);
         if !shadows {
             part.insert(bevy::light::NotShadowCaster);
         }
@@ -747,13 +868,9 @@ pub fn redraw_bodies(
                 .into_iter()
                 .map(|(finish, mesh)| {
                     budget = budget.saturating_sub(triangles(&mesh));
-                    commands
-                        .spawn((
-                            Mesh3d(meshes.add(mesh)),
-                            MeshMaterial3d(materials.get(finish)),
-                            ChildOf(entity),
-                        ))
-                        .id()
+                    let mut part = commands.spawn((Mesh3d(meshes.add(mesh)), ChildOf(entity)));
+                    materials.put_on(&mut part, finish);
+                    part.id()
                 })
                 .collect();
             if !parts.is_empty() {
@@ -831,10 +948,53 @@ mod tests {
     }
 
     #[test]
+    fn an_active_block_shows_its_screens_and_what_is_behind_it() {
+        let mut grid = Grid::new(0.25);
+        let stone = grid.paint([0.5, 0.5, 0.5], Finish::Matte);
+        crate::logic::paints(&mut grid);
+        let gate = mmo_protocol::logic::Kind::And.paint();
+        let quads = |grid: &Grid, finish: Finish| {
+            grid.meshes()
+                .iter()
+                .filter(|(f, _)| *f == finish)
+                .map(|(_, m)| m.indices().unwrap().len() / 6)
+                .sum::<usize>()
+        };
+        grid.set(IVec3::ZERO, gate);
+        assert_eq!(quads(&grid, Finish::Screen), 6);
+        // Against a wall: no screen on that side, and the wall is not cut out behind it.
+        grid.set(IVec3::NEG_X, stone);
+        assert_eq!(quads(&grid, Finish::Screen), 5);
+        assert_eq!(quads(&grid, Finish::Matte), 6);
+        // It stays in its cell, but for the activator's buttons.
+        for (_, mesh) in grid.meshes() {
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!()
+            };
+            assert!(
+                p.iter()
+                    .all(|p| p[0] < 0.2501 && p[1] > -1e-4 && p[2] < 0.2501)
+            );
+        }
+        // Walled in, it is not drawn at all.
+        for n in device::SIDES_OF {
+            grid.set(n, stone);
+        }
+        assert_eq!(quads(&grid, Finish::Screen), 0);
+    }
+
+    #[test]
     fn faces_look_outward() {
         let mut grid = Grid::new(1.0);
         let stone = grid.paint([0.5, 0.5, 0.5], Finish::Matte);
         grid.set(IVec3::ZERO, stone);
+        crate::logic::paints(&mut grid);
+        grid.set(
+            IVec3::new(3, 0, 0),
+            mmo_protocol::logic::Kind::Activator.paint(),
+        );
         for (_, mesh) in grid.meshes() {
             let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
                 mesh.attribute(Mesh::ATTRIBUTE_POSITION)

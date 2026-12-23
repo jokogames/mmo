@@ -8,7 +8,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use mmo_protocol::caves::{self, Ore};
-use mmo_protocol::deck;
 use mmo_protocol::logic::{self, Circuit};
 use mmo_protocol::nav::{self, Anchor, Frame, Nav, Warp, Way};
 use mmo_protocol::procgen::galaxy_info;
@@ -18,7 +17,10 @@ use mmo_protocol::{
     GalaxyInfo, MAX_BASE_REACH, MAX_SHIP_REACH, Place, ServerMessage, Ship, ShipPlace, TESTING,
     VoxelEdit, Welcome,
 };
+use mmo_protocol::{deck, laser};
 use serde::{Deserialize, Serialize};
+
+mod tractor;
 
 /// The save file's format. A file of another format is set aside, not read: the galaxy starts
 /// over (v0.4.0 left the probe behind for people aboard Everlasting Encounter).
@@ -34,7 +36,7 @@ const FIRST_BOOKMARK: &str = "Proxima b";
 /// How far from the station's origin a voxel may be changed (in its voxels: 2 km), how many
 /// paints there are at most, and how many changed voxels are kept.
 const MAX_EDIT_REACH: i32 = 8_000;
-const MAX_PAINT: u8 = 63;
+const MAX_PAINT: u8 = logic::LAST;
 const MAX_EDITS: usize = 1_000_000;
 
 /// Ships in the galaxy at most, ships a player may have started, and voxels a ship may have.
@@ -228,6 +230,10 @@ pub struct Galaxy {
     circuits: BTreeMap<Option<u64>, Circuit>,
     /// The ore taken out of the caves, by cave.
     gathered: HashMap<Frame, BTreeSet<[i32; 3]>>,
+    /// How fast lasers move the ships nobody flies ([`tractor`]).
+    drifts: BTreeMap<u64, laser::V3>,
+    /// The shapes of the ships lasers met, until they are built on again.
+    hulls: HashMap<u64, tractor::Hull>,
     dirty: bool,
 }
 
@@ -327,6 +333,8 @@ impl Galaxy {
                             .into_iter()
                             .map(|(cave, cells)| (cave, cells.into_iter().collect()))
                             .collect(),
+                        drifts: BTreeMap::new(),
+                        hulls: HashMap::new(),
                         dirty: replanned || renamed,
                     });
                 }
@@ -357,6 +365,8 @@ impl Galaxy {
             nav: Nav::new(),
             circuits: BTreeMap::new(),
             gathered: HashMap::new(),
+            drifts: BTreeMap::new(),
+            hulls: HashMap::new(),
             dirty: true,
         })
     }
@@ -917,6 +927,7 @@ impl Galaxy {
         if !(sane && room) {
             return ShipEdit::Refused;
         }
+        self.hulls.remove(&id);
         if edit.voxel == 0 {
             ship.voxels.remove(&edit.at);
         } else {
