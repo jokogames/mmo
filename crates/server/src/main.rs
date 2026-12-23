@@ -106,10 +106,11 @@ async fn main() -> Result<()> {
         loop {
             tick.tick().await;
             let mut galaxy = galaxy.lock().await;
+            galaxy.tick_senses();
             for told in galaxy.tick_logic() {
                 news.send((EVERYONE, told)).ok();
             }
-            for told in galaxy.tick_lasers() {
+            for told in galaxy.tick_moves() {
                 news.send((EVERYONE, told)).ok();
             }
         }
@@ -361,9 +362,14 @@ async fn aboard(
                     _ => {}
                 }
             }
-            Ok(ClientMessage::NewShip { place }) => {
+            Ok(ClientMessage::NewShip { place, drone }) => {
                 let mut galaxy = galaxy.lock().await;
-                if let Some(ship) = galaxy.new_ship(name, place).and_then(|id| galaxy.ship(id)) {
+                let id = if drone {
+                    galaxy.new_drone(name, place)
+                } else {
+                    galaxy.new_ship(name, place)
+                };
+                if let Some(ship) = id.and_then(|id| galaxy.ship(id)) {
                     println!("{address}: {name} starts {} (ship {})", ship.name, ship.id);
                     let ship = Box::new(ship);
                     news.send((EVERYONE, ServerMessage::ShipAdded { ship }))
@@ -672,7 +678,10 @@ mod tests {
             frame: mmo_protocol::nav::Frame::Station,
         };
         alpha
-            .send(send(ClientMessage::NewShip { place }))
+            .send(send(ClientMessage::NewShip {
+                place,
+                drone: false,
+            }))
             .await
             .unwrap();
         // Told to both, the builder too.

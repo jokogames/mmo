@@ -107,10 +107,11 @@ pub enum Group {
     Light,
     Glass,
     Logic,
+    Autonomy,
     Other,
 }
 
-const GROUPS: [Group; 9] = [
+const GROUPS: [Group; 10] = [
     Group::Hull,
     Group::Metal,
     Group::Dark,
@@ -119,6 +120,7 @@ const GROUPS: [Group; 9] = [
     Group::Light,
     Group::Glass,
     Group::Logic,
+    Group::Autonomy,
     Group::Other,
 ];
 
@@ -133,6 +135,7 @@ impl Group {
             Group::Light => t("Lights", "Lumières"),
             Group::Glass => t("Glass", "Verres"),
             Group::Logic => t("Logic", "Logique"),
+            Group::Autonomy => t("Autopilot", "Autopilote"),
             Group::Other => t("Others", "Autres"),
         }
     }
@@ -186,7 +189,9 @@ const NAMES: [(&str, &str, Group); 40] = [
 /// A material's name and family.
 pub fn name_of(voxel: Voxel) -> (String, Group) {
     if let Some(kind) = Kind::of(voxel) {
-        return (kind.name(french()).to_string(), Group::Logic);
+        let flies = kind.is_sensor() || kind.is_drive() || kind == Kind::Beacon;
+        let group = if flies { Group::Autonomy } else { Group::Logic };
+        return (kind.name(french()).to_string(), group);
     }
     match NAMES.get((voxel as usize).wrapping_sub(1)) {
         Some((en, fr, group)) => (t(en, fr).to_string(), *group),
@@ -208,6 +213,18 @@ fn code(kind: Kind) -> &'static str {
         Kind::Activator => "ACT",
         Kind::Pull => t("PULL", "TIRER"),
         Kind::Push => t("PUSH", "POUSSER"),
+        Kind::Delay => t("1 S", "1 S"),
+        Kind::Beacon => t("CALL", "BALISE"),
+        Kind::Full => t("FULL", "PLEIN"),
+        Kind::Dock => t("DOCK", "HANGAR"),
+        Kind::Unload => t("UNLOAD", "VIDER"),
+        Kind::Thruster => t("THRUST", "MOTEUR"),
+        Kind::Gyro => "GYRO",
+        Kind::Drill => t("MINE", "MINER"),
+        Kind::SeekRock => t("ROCK", "ROCHE"),
+        Kind::SeekHome => t("HOME", "RETOUR"),
+        Kind::SeekBeacon => t("TO CALL", "CAP"),
+        Kind::Range => t("NEAR", "PROCHE"),
     }
 }
 
@@ -1112,6 +1129,9 @@ mod tests {
                 p.glass_cyan
             ]
         );
-        assert!(KINDS.iter().all(|k| name_of(k.paint()).1 == Group::Logic));
+        assert!(KINDS.iter().all(|k| {
+            let group = name_of(k.paint()).1;
+            group == Group::Logic || group == Group::Autonomy
+        }));
     }
 }

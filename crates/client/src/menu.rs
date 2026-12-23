@@ -466,6 +466,7 @@ fn receive(
                 | ServerMessage::Piloted { .. }
                 | ServerMessage::Hold { .. }
                 | ServerMessage::Account { .. }
+                | ServerMessage::Delivered { .. }
                 | ServerMessage::ShipWarped { .. }
                 | ServerMessage::ShipPlaced { .. }),
             ) => {

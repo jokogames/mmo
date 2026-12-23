@@ -21,7 +21,7 @@ use crate::voxel::{AIR, Faces, Finish, Grid, Voxel};
 use crate::{InGame, Screen};
 
 /// Each kind's colour, off then lit.
-pub const COLORS: [[f32; 3]; 8] = [
+pub const COLORS: [[f32; 3]; 20] = [
     [0.15, 0.45, 1.6], // AND, blue
     [0.2, 1.5, 0.45],  // OR, green
     [1.7, 0.18, 0.12], // NOT, red
@@ -30,6 +30,18 @@ pub const COLORS: [[f32; 3]; 8] = [
     [1.5, 1.6, 1.7],   // activator, white
     [0.1, 1.5, 1.4],   // pulling laser, turquoise
     [1.8, 0.3, 0.85],  // pushing laser, pink
+    [1.7, 1.3, 0.2],   // delay, yellow
+    [0.3, 1.1, 1.9],   // beacon, sky
+    [1.9, 0.6, 0.1],   // hold full, orange
+    [0.5, 0.75, 1.8],  // in the hangar, periwinkle
+    [1.4, 1.5, 0.3],   // unloader, lime
+    [0.35, 0.95, 1.9], // thruster, blue flame
+    [1.2, 0.5, 1.8],   // gyroscope, lilac
+    [1.9, 0.35, 1.5],  // drill, magenta
+    [1.8, 0.75, 0.25], // way to the asteroid, copper
+    [0.25, 1.6, 0.8],  // way to the hangar, mint
+    [0.3, 1.1, 1.9],   // way to a beacon, as the beacon
+    [1.8, 0.3, 0.2],   // obstacle, red
 ];
 
 /// How far from the eyes an activator is turned, metres.
@@ -193,7 +205,7 @@ fn apply(time: Res<Time>, mut wiring: ResMut<Wiring>, mut bodies: Bodies) {
         let at = IVec3::from_array(cell);
         let voxel = body.grid.get(at);
         if let Some(kind) = Kind::of(voxel) {
-            if on && kind.is_laser() {
+            if on && kind.shines() {
                 wiring.firing.insert((ship, cell));
             } else {
                 wiring.firing.remove(&(ship, cell));
@@ -472,10 +484,14 @@ fn draw(
         .to_string(),
         (false, Some(name)) => format!(
             "{name}  ·  {}",
-            t(
-                "V on a gate: pick it as parent",
-                "V sur une porte : la choisir comme parent"
-            )
+            compas
+                .paint()
+                .and_then(Kind::of)
+                .and_then(about)
+                .unwrap_or(t(
+                    "V on a gate: pick it as parent",
+                    "V sur une porte : la choisir comme parent"
+                ))
         ),
         (false, None) => String::new(),
     };
@@ -491,6 +507,61 @@ fn draw(
             text.0.clone_from(&line);
         }
     }
+}
+
+/// What the blocks that make a ship fly by itself do, in a line.
+fn about(kind: Kind) -> Option<&'static str> {
+    Some(match kind {
+        Kind::Delay => t(
+            "on a second after its signal, off with it",
+            "s'allume une seconde après son signal, s'éteint avec lui",
+        ),
+        Kind::Beacon => t(
+            "ships with a beacon sensor come to it; linked, only while its signal is on",
+            "les vaisseaux à capteur de balise viennent à elle ; reliée, seulement quand son signal est allumé",
+        ),
+        Kind::Full => t(
+            "on while the ship's hold is full",
+            "allumé quand la soute du vaisseau est pleine",
+        ),
+        Kind::Dock => t(
+            "on while the ship is in the hangar",
+            "allumé quand le vaisseau est au hangar",
+        ),
+        Kind::Unload => t(
+            "on in the hangar, empties the hold into its owner's account",
+            "allumé au hangar, vide la soute sur le compte du propriétaire",
+        ),
+        Kind::Thruster => t(
+            "pushes the ship away from its flame",
+            "pousse le vaisseau à l'opposé de sa flamme",
+        ),
+        Kind::Gyro => t(
+            "turns the ship's nose to where it looks; ahead or behind, rolls it",
+            "tourne le nez du vaisseau vers où il regarde ; devant ou derrière, le fait rouler",
+        ),
+        Kind::Drill => t(
+            "mines the asteroid ahead of it, within 250 m",
+            "mine l'astéroïde devant lui, à moins de 250 m",
+        ),
+        Kind::SeekRock => t(
+            "on while the way to the asteroid goes where it looks",
+            "allumé tant que le chemin de l'astéroïde va où il regarde",
+        ),
+        Kind::SeekHome => t(
+            "on while the way to the hangar goes where it looks",
+            "allumé tant que le chemin du hangar va où il regarde",
+        ),
+        Kind::SeekBeacon => t(
+            "on while the nearest beacon is where it looks",
+            "allumé tant que la balise la plus proche est où il regarde",
+        ),
+        Kind::Range => t(
+            "on when something is within 30 m where it looks, farther at speed",
+            "allumé quand un obstacle est à moins de 30 m où il regarde, plus loin en vitesse",
+        ),
+        _ => return None,
+    })
 }
 
 fn spawn_hints(mut commands: Commands) {

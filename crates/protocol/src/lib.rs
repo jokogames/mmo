@@ -6,6 +6,8 @@
 
 pub mod caves;
 pub mod deck;
+pub mod drive;
+pub mod drone;
 pub mod laser;
 pub mod logic;
 pub mod milkyway;
@@ -23,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -69,9 +71,12 @@ pub enum ClientMessage {
     Edit {
         edit: VoxelEdit,
     },
-    /// A new ship started in build mode: its piloting post (its core), placed there.
+    /// A new ship started in build mode: its piloting post (its core), placed there; or with
+    /// `drone`, a whole mining drone ([`drone::miner`]), turned off.
     NewShip {
         place: ShipPlace,
+        #[serde(default)]
+        drone: bool,
     },
     /// Taking the controls of a ship (`Some`), or leaving them (`None`). The server answers
     /// everyone with [`ServerMessage::Piloted`]: only then is the player at the controls.
@@ -294,6 +299,9 @@ pub enum ServerMessage {
     Hold { ship: u64, ore: u32, mining: bool },
     /// The ore the player has brought back, all told (sent to them alone).
     Account { ore: u64 },
+    /// A ship nobody pilots emptied its hold in the hangar, for its owner (sent to everyone): what
+    /// they have brought back now, all told.
+    Delivered { owner: String, ore: u64 },
     /// A ship went into ultra-boost (sent to everyone, its pilot too): where it is at any time
     /// until it arrives follows from the warp.
     ShipWarped { ship: u64, warp: nav::Warp },

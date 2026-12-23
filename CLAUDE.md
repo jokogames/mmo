@@ -166,6 +166,17 @@ The project will be renamed (probably "Big Rip").
   (`galaxy/tractor.rs`), which knows the hangar only by its box; ships landed on a world and bots
   in flight are not moved. Captures `laser`, `laser-push`, `logic-near`; one capture at a time,
   several lose the graphics device.
+- 2026-12-23: Ships that fly by themselves by their logic (`mmo_protocol::drive`, protocol 19),
+  for players to program: thrusters (they push away from their flame), gyroscopes, mining laser,
+  unloader; sensors (hold full, in the hangar, obstacle, the way to the asteroid, to the hangar, to
+  a beacon), the beacon and the delay. A sensor linked to parents looks only while one is on. The
+  server works them out (`galaxy/tractor.rs`: `tick_senses`, the logic, `tick_moves`), on ships in
+  space or at the station, whether their owner is there or not; at a ship's controls its drives
+  rest. The seekers know the ways round the station (`drive::to_rock`, `to_hangar`), as the server
+  does not know its outside. The mining drone (`mmo_protocol::drone`, Shift+N in build mode) is
+  made of nothing but such blocks: a hundred ore a round, about 94 s. Paints of new kinds go in a
+  new `logic::RUNS` entry at the end: saves keep paints by number. Capture `drone` follows a round
+  and says what of the station it goes through.
 - 2026-12-22: The Compas's materials are a belt of nine (1 to 9, the wheel) under the view, and a
   catalogue by family with a search (I, or Tab in build mode; a click, 1 to 9 over one, or a drag
   onto the belt): `inventory.rs`. The navigation (Tab) has three tabs, the system one is in, the

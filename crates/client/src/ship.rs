@@ -481,6 +481,18 @@ fn news(
                             .into(),
                             now + 6.0,
                         ));
+                    } else if ship.owner == session.name
+                        && ship.lit.is_empty()
+                        && !ship.links.is_empty()
+                    {
+                        helm.said = Some((
+                            t(
+                                "Mining drone ready: E on the activator on its roof turns it on",
+                                "Drone mineur prêt : E sur l'activateur de son toit pour l'allumer",
+                            )
+                            .into(),
+                            now + 8.0,
+                        ));
                     } else if ship.owner == session.name {
                         helm.said = Some((
                             format!(
@@ -623,6 +635,18 @@ fn news(
                         s.laser_until = now + LASER_SHOWN;
                     }
                 }
+            }
+            ServerMessage::Delivered { owner, ore: total } if owner == session.name => {
+                let brought = total.saturating_sub(ore.0);
+                ore.0 = total;
+                helm.said = Some((
+                    format!(
+                        "{} +{brought}  ·  {total} {}",
+                        t("Drone unloaded:", "Drone déchargé :"),
+                        t("all told", "au total")
+                    ),
+                    now + 5.0,
+                ));
             }
             ServerMessage::Account { ore: total } => {
                 let brought = total.saturating_sub(ore.0);

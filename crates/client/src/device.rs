@@ -2,8 +2,9 @@
 //! a voxel of its grid like any other (solid, aimed at, placed and taken off), but drawn as a small
 //! machine: white bevelled corners held by steel, and on every open side a screen set back behind
 //! them, where `device.wgsl` draws what the block is, asleep or at work. The activator has a button
-//! on its screens, out when it is off and pressed in when it is on; the lasers have their lens on
-//! the side they look to, and their other screens show which way they move ships.
+//! on its screens, out when it is off and pressed in when it is on; the blocks that look somewhere
+//! (lasers, thrusters, seekers...) have their lens on that side, and their other screens' signs
+//! point to it.
 //!
 //! The mesher ([`crate::voxel`]) asks for them here; they go in the same meshes as the rest.
 
@@ -18,11 +19,12 @@ use crate::voxel::{Faces, Finish, Voxel};
 
 /// What the shader is told a block is, in its vertices' alpha: the kind (the logic's in their
 /// order, then these), and what is added to it.
-const POST: u8 = 8;
-const LINK: u8 = 9;
-const BEAM: u8 = 10;
-const ON: u8 = 16;
-const CAP: u8 = 32;
+const POST: u8 = 20;
+const LINK: u8 = 21;
+const BEAM: u8 = 22;
+const FLAME: u8 = 23;
+const ON: u8 = 32;
+const CAP: u8 = 64;
 
 /// The casing, in voxels: the corners' size and bevel, the steel between them, how far in it is
 /// and how thick, how deep the screens are and where they start under the steel.
@@ -105,10 +107,15 @@ pub fn link_color(color: [f32; 4], on: bool) -> [f32; 4] {
     [r, g, b, (LINK + if on { ON } else { 0 }) as f32]
 }
 
-/// The same for a laser's beam.
-pub fn beam_color(color: [f32; 4], pulls: bool) -> [f32; 4] {
+/// The same for what goes out of a block at work: a laser's beam, a thruster's flame.
+pub fn beam_color(color: [f32; 4], kind: Kind) -> [f32; 4] {
     let [r, g, b] = hue(color);
-    [r, g, b, (BEAM + if pulls { 0 } else { ON }) as f32]
+    let code = match kind {
+        Kind::Pull => BEAM,
+        Kind::Thruster => FLAME + ON,
+        _ => BEAM + ON,
+    };
+    [r, g, b, code as f32]
 }
 
 /// The six sides, in the order the mesher gives which are open: -x, +x, -y, +y, -z, +z.

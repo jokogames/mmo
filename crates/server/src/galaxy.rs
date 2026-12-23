@@ -232,6 +232,8 @@ pub struct Galaxy {
     gathered: HashMap<Frame, BTreeSet<[i32; 3]>>,
     /// How fast lasers move the ships nobody flies ([`tractor`]).
     drifts: BTreeMap<u64, laser::V3>,
+    /// How fast gyroscopes turn them, about their own axes.
+    spins: BTreeMap<u64, laser::V3>,
     /// The shapes of the ships lasers met, until they are built on again.
     hulls: HashMap<u64, tractor::Hull>,
     dirty: bool,
@@ -334,6 +336,7 @@ impl Galaxy {
                             .map(|(cave, cells)| (cave, cells.into_iter().collect()))
                             .collect(),
                         drifts: BTreeMap::new(),
+                        spins: BTreeMap::new(),
                         hulls: HashMap::new(),
                         dirty: replanned || renamed,
                     });
@@ -366,6 +369,7 @@ impl Galaxy {
             circuits: BTreeMap::new(),
             gathered: HashMap::new(),
             drifts: BTreeMap::new(),
+            spins: BTreeMap::new(),
             hulls: HashMap::new(),
             dirty: true,
         })
@@ -836,6 +840,19 @@ impl Galaxy {
             },
         );
         self.dirty = true;
+        Some(id)
+    }
+
+    /// A player starts a mining drone, whole, turned off, its core there. Its id, unless refused
+    /// as any new ship is.
+    pub fn new_drone(&mut self, owner: &str, place: ShipPlace) -> Option<u64> {
+        let id = self.new_ship(owner, place)?;
+        let (voxels, links) = mmo_protocol::drone::miner();
+        let circuit = Circuit::new(voxels.iter().copied(), links, []);
+        self.circuits.insert(Some(id), circuit);
+        let ship = self.ships.get_mut(&id)?;
+        ship.name = format!("Drone mineur {id} de {owner}");
+        ship.voxels = voxels.into_iter().collect();
         Some(id)
     }
 

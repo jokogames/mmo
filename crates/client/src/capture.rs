@@ -13,6 +13,9 @@
 //!   `logic-near`: close by, a second row over it left unlinked, the lasers firing up.
 //! - `laser`: a ship in the hangar before a pulling laser (`laser-push`: a pushing one); how far
 //!   it went is printed.
+//! - `drone`: a mining drone set in the hangar and turned on, followed on its round: a picture at
+//!   each step (`<file>-<step>.png`), the last once it is back and unloaded; what of the station
+//!   it went through is printed.
 //! - `ship`: a small ship started with the Compas on the first pad and built voxel by voxel, then
 //!   seen from the deck.
 //! - `launch`: the player runs the guided way to their shuttle and takes its controls: the
@@ -90,12 +93,12 @@ impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (scenario, trip, build_house, open_over, capture)
+            (scenario, trip, drone, build_house, open_over, capture)
                 .run_if(in_state(Screen::Playing).and_then(crate::loading::loaded)),
         )
         .add_systems(
             PostUpdate,
-            watch
+            (watch, watch_drone)
                 .after(crate::player::follow_camera)
                 .before(TransformSystems::Propagate)
                 .run_if(in_state(Screen::Playing)),
@@ -299,6 +302,7 @@ fn after(scenario: &CaptureScenario) -> f64 {
         ) => 600.0,
         Some(s) if s.starts_with("trip") || s.starts_with("found") => 900.0,
         Some("ground") => 14.0,
+        Some("drone") => 240.0,
         Some("cave" | "cave-out") => 30.0,
         Some("arrival") => 1.6,
         _ => 14.0,
@@ -439,6 +443,127 @@ fn trip(
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path));
         taken.push(step);
+    }
+}
+
+/// `drone`: a mining drone's round, by itself.
+#[allow(clippy::too_many_arguments)]
+fn drone(
+    mut commands: Commands,
+    time: Res<Time>,
+    arrived: Res<crate::loading::Arrived>,
+    session: Res<Session>,
+    wanted: Res<Capture>,
+    connection: Option<Res<crate::net::Connection>>,
+    mut scenario: ResMut<CaptureScenario>,
+    mut players: Query<&mut Transform, (With<Player>, Without<crate::ship::Ship>)>,
+    ships: Query<(
+        &crate::ship::Ship,
+        &crate::voxel::VoxelBody,
+        &Transform,
+        &GlobalTransform,
+    )>,
+    solids: Query<(&crate::voxel::Solid, &GlobalTransform)>,
+    insides: Query<(&crate::voxel::VoxelBody, &GlobalTransform), With<crate::station::Insides>>,
+    mut taken: Local<Vec<&'static str>>,
+    mut met: Local<Option<Vec3>>,
+) {
+    let elapsed = time.elapsed_secs_f64() - arrived.0;
+    let (Some("drone"), Some(connection), Ok(mut body)) =
+        (scenario.name.as_deref(), connection, players.single_mut())
+    else {
+        return;
+    };
+    let start = Vec3::new(14.0, mmo_protocol::drone::HEIGHT, -90.0);
+    if scenario.step == 0 {
+        body.translation = start.with_y(0.0) + Vec3::new(3.0, 0.0, 4.0);
+        if elapsed > 1.0 {
+            connection.send(mmo_protocol::ClientMessage::NewShip {
+                place: crate::ship::place_of(&Transform::from_translation(start)),
+                drone: true,
+            });
+            scenario.step = 1;
+        }
+        return;
+    }
+    let Some((ship, voxels, at, global)) = ships
+        .iter()
+        .find(|(s, ..)| !s.starter && s.owner == session.name)
+    else {
+        return;
+    };
+    if scenario.step == 1 && elapsed > 6.0 {
+        connection.send(mmo_protocol::ClientMessage::Press {
+            ship: Some(ship.id),
+            at: mmo_protocol::drone::SWITCH,
+        });
+        scenario.step = 2;
+    }
+    let p = at.translation;
+    // What it goes through.
+    let far = met.is_none_or(|m| m.distance(p) > 20.0);
+    let through = |grid: &crate::voxel::Grid, theirs: &GlobalTransform| {
+        let into = theirs.affine().inverse() * global.affine();
+        voxels
+            .grid
+            .voxels()
+            .any(|(c, _)| grid.at_point(into.transform_point3(voxels.grid.center(c))) != 0)
+    };
+    if far
+        && (solids.iter().any(|(s, g)| through(&s.grid, g))
+            || insides.iter().any(|(b, g)| through(&b.grid, g)))
+    {
+        println!("drone: through the station at {p}");
+        *met = Some(p);
+    }
+    let out = p.z < -600.0;
+    let been = |step: &str| taken.contains(&step);
+    let step = if elapsed < 5.0 {
+        None
+    } else if !been("set") {
+        Some("set")
+    } else if !been("off") && p.z < -130.0 {
+        Some("off")
+    } else if !been("way") && out {
+        Some("way")
+    } else if !been("mine") && ship.hold > 30 {
+        Some("mine")
+    } else if !been("back") && been("mine") && p.z > -260.0 {
+        Some("back")
+    } else if !been("down") && been("back") && p.y < 5.0 {
+        Some("down")
+    } else if been("down") && ship.hold == 0 {
+        scenario.step = 9;
+        None
+    } else {
+        None
+    };
+    if let (Some(step), Some(path)) = (step, &wanted.0) {
+        println!("drone: {step} at {:.1} s, {p}", elapsed);
+        let path = path.replace(".png", &format!("-{step}.png"));
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(path));
+        taken.push(step);
+    }
+}
+
+/// The view on the drone.
+fn watch_drone(
+    scenario: Res<CaptureScenario>,
+    session: Res<Session>,
+    ships: Query<(&crate::ship::Ship, &GlobalTransform)>,
+    mut cameras: Query<&mut Transform, With<crate::sky::MainCamera>>,
+) {
+    if scenario.name.as_deref() == Some("drone")
+        && let Ok(mut camera) = cameras.single_mut()
+        && let Some((_, at)) = ships
+            .iter()
+            .find(|(s, _)| !s.starter && s.owner == session.name)
+    {
+        let (_, turn, p) = at.to_scale_rotation_translation();
+        let from = p + turn * Vec3::new(2.3, 2.4, 3.0);
+        *camera = Transform::from_translation(from).looking_at(p, turn * Vec3::Y);
     }
 }
 
@@ -739,6 +864,7 @@ fn scenario(
                         3.1,
                         -93.9,
                     )),
+                    drone: false,
                 });
             }
             wanted.step = 1;
@@ -901,6 +1027,7 @@ fn scenario(
             if let Some(connection) = &pilot.connection {
                 connection.send(mmo_protocol::ClientMessage::NewShip {
                     place: crate::ship::place_of(&Transform::from_xyz(6.125, 0.875, -150.125)),
+                    drone: false,
                 });
             }
             wanted.step = 1;

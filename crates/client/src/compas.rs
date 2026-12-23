@@ -8,7 +8,8 @@
 //! Stations, ships and bases are only changed by players this way. Each change is sent to the server,
 //! kept there and passed on to everyone aboard ([`RemoteEdits`]). The Compas aims at whatever is
 //! nearest, the station or a ship, and changes that. N starts a new ship: its piloting post,
-//! where the place box is, turned the way the Compas looks ([`crate::ship`]).
+//! where the place box is, turned the way the Compas looks ([`crate::ship`]); Shift+N a whole
+//! mining drone, standing there ([`mmo_protocol::drone`]).
 
 use crate::lang::t;
 use bevy::prelude::*;
@@ -506,9 +507,17 @@ fn new_ship(
             Some(at.transform_point(body.grid.center(aim.cell + aim.normal)))
         })
         .unwrap_or(ahead);
+    // (A drone stands on its skids on what is aimed at, not in it.)
+    let drone = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+    let at = if drone {
+        at + Vec3::Y * mmo_protocol::drone::HEIGHT
+    } else {
+        at
+    };
     if let Some(connection) = &connection {
         connection.send(ClientMessage::NewShip {
             place: place_of(&Transform::from_translation(at).with_rotation(turn)),
+            drone,
         });
     }
 }

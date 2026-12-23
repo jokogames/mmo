@@ -1,9 +1,9 @@
 // The screens of the active blocks (`device.rs`): what each one is, drawn as light in dark glass,
 // asleep or at work; and the light running along their links. One quad a screen, no texture.
 //
-// The vertices' colour is the block's hue, and in its alpha a code: the kind (the logic's eight in
-// their order, 8 a ship's post, 9 a link, 10 a laser's beam), 16 more when it is on (when it
-// pushes, for a beam), 32 more on a button's cap or a lens.
+// The vertices' colour is the block's hue, and in its alpha a code: the kind (the logic's twenty in
+// their order, 20 a ship's post, 21 a link, 22 a laser's beam, 23 a thruster's flame), 32 more when
+// it is on (when it pushes, for a beam), 64 more on a button's cap or a lens.
 // uv: -1 to 1 across a screen, u to the right and v up; along a link, v from 0 to 1.
 
 #import bevy_pbr::forward_io::VertexOutput
@@ -35,6 +35,20 @@ fn ink(d: f32, soft: f32) -> f32 {
 fn shield(p: vec2<f32>) -> f32 {
     let bow = length(vec2<f32>(p.x + 0.36, abs(p.y) + 0.725)) - 1.065;
     return max(bow, 0.605 - length(p - vec2<f32>(-0.86, 0.0)));
+}
+
+// The seekers' arrow, at the top, the way they look.
+fn heading(p: vec2<f32>) -> f32 {
+    let q = vec2<f32>(abs(p.x), p.y);
+    return segment(q, vec2<f32>(0.0, 0.74), vec2<f32>(0.34, 0.42));
+}
+
+// Waves going out of a point to both sides.
+fn waves(p: vec2<f32>, size: f32) -> f32 {
+    let r = length(p) / size;
+    let aside = max(abs(p.y) - abs(p.x), 0.0) * 0.8;
+    let rings = min(abs(r - 0.45), abs(r - 0.8)) * size;
+    return min(max(rings, aside), max(r - 0.1, 0.0) * size);
 }
 
 // How far a point is from the lines of a kind's glyph.
@@ -108,8 +122,115 @@ fn glyph(kind: u32, p: vec2<f32>, time: f32) -> f32 {
             }
             return d;
         }
-        // A ship's post: two broken rings turning against each other round its heart.
+        // The delay: a clock, its hand going round.
         case 8u: {
+            let a = time * 0.8;
+            let hand = segment(p, vec2<f32>(0.0), vec2<f32>(sin(a), cos(a)) * 0.42);
+            return min(abs(length(p) - 0.62), min(hand, segment(p, vec2<f32>(0.0), vec2<f32>(0.24, 0.0))));
+        }
+        // The beacon: it calls all round.
+        case 9u: {
+            return waves(p, 0.9);
+        }
+        // The hold, full to the top.
+        case 10u: {
+            let q = vec2<f32>(abs(p.x), p.y);
+            let box = min(
+                segment(q, vec2<f32>(0.56, 0.6), vec2<f32>(0.56, -0.6)),
+                segment(q, vec2<f32>(0.56, -0.6), vec2<f32>(0.0, -0.6)),
+            );
+            var fill = 1.0;
+            for (var k = 0; k < 3; k++) {
+                let y = 0.36 - f32(k) * 0.32;
+                fill = min(fill, segment(q, vec2<f32>(0.0, y), vec2<f32>(0.32, y)));
+            }
+            return min(box, fill);
+        }
+        // The hangar: its roof, its floor, a ship in it.
+        case 11u: {
+            let q = vec2<f32>(abs(p.x), p.y);
+            let walls = min(
+                segment(q, vec2<f32>(0.0, 0.66), vec2<f32>(0.64, 0.28)),
+                min(segment(q, vec2<f32>(0.64, 0.28), vec2<f32>(0.64, -0.58)),
+                    segment(q, vec2<f32>(0.64, -0.58), vec2<f32>(0.0, -0.58))),
+            );
+            return min(walls, max(length(p - vec2<f32>(0.0, -0.18)) - 0.14, 0.0));
+        }
+        // The unloader: down into a tray.
+        case 12u: {
+            let q = vec2<f32>(abs(p.x), p.y);
+            let tray = min(
+                segment(q, vec2<f32>(0.6, -0.2), vec2<f32>(0.6, -0.62)),
+                segment(q, vec2<f32>(0.6, -0.62), vec2<f32>(0.0, -0.62)),
+            );
+            let arrow = min(
+                segment(q, vec2<f32>(0.0, 0.66), vec2<f32>(0.0, -0.3)),
+                segment(q, vec2<f32>(0.0, -0.3), vec2<f32>(0.26, -0.02)),
+            );
+            return min(tray, arrow);
+        }
+        // A thruster: its bell, its flames.
+        case 13u: {
+            let q = vec2<f32>(abs(p.x), p.y);
+            let bell = min(
+                segment(q, vec2<f32>(0.0, -0.62), vec2<f32>(0.2, -0.62)),
+                min(segment(q, vec2<f32>(0.2, -0.62), vec2<f32>(0.44, -0.06)),
+                    segment(q, vec2<f32>(0.44, -0.06), vec2<f32>(0.0, -0.06))),
+            );
+            let flames = min(
+                segment(q, vec2<f32>(0.0, 0.16), vec2<f32>(0.0, 0.7)),
+                segment(q, vec2<f32>(0.26, 0.16), vec2<f32>(0.26, 0.44)),
+            );
+            return min(bell, flames);
+        }
+        // A gyroscope: its axis, its wheel seen aslant, an arrow the way the nose goes.
+        case 14u: {
+            let wheel = abs(length(vec2<f32>(p.x, (p.y + 0.16) * 2.2)) - 0.62) * 0.7;
+            let q = vec2<f32>(abs(p.x), p.y);
+            let axis = segment(p, vec2<f32>(0.0, -0.7), vec2<f32>(0.0, 0.7));
+            return min(wheel, min(axis, segment(q, vec2<f32>(0.0, 0.72), vec2<f32>(0.24, 0.46))));
+        }
+        // The drill: a beam into a crystal.
+        case 15u: {
+            let q = vec2<f32>(abs(p.x), p.y);
+            let crystal = min(
+                segment(q, vec2<f32>(0.0, 0.72), vec2<f32>(0.4, 0.34)),
+                segment(q, vec2<f32>(0.4, 0.34), vec2<f32>(0.0, -0.04)),
+            );
+            let beam = segment(q, vec2<f32>(0.0, -0.72), vec2<f32>(0.0, -0.04));
+            return min(crystal, min(beam, segment(q, vec2<f32>(0.2, -0.2), vec2<f32>(0.34, -0.36))));
+        }
+        // The seekers: the way to a rock, home, to a beacon.
+        case 16u: {
+            let q = p - vec2<f32>(0.0, -0.22);
+            let a = atan2(q.y, q.x);
+            let rock = abs(length(q) - 0.36 - 0.05 * sin(a * 3.0 + 0.6) - 0.03 * cos(a * 5.0));
+            return min(heading(p), rock);
+        }
+        case 17u: {
+            let q = vec2<f32>(abs(p.x), p.y);
+            let house = min(
+                segment(q, vec2<f32>(0.0, 0.16), vec2<f32>(0.42, -0.14)),
+                min(segment(q, vec2<f32>(0.42, -0.14), vec2<f32>(0.42, -0.64)),
+                    segment(q, vec2<f32>(0.42, -0.64), vec2<f32>(0.0, -0.64))),
+            );
+            return min(heading(p), house);
+        }
+        case 18u: {
+            return min(heading(p), waves(p - vec2<f32>(0.0, -0.22), 0.72));
+        }
+        // The rangefinder: how far to a wall.
+        case 19u: {
+            let q = vec2<f32>(abs(p.x), p.y);
+            let wall = segment(q, vec2<f32>(0.6, 0.62), vec2<f32>(0.0, 0.62));
+            let arrow = min(
+                segment(q, vec2<f32>(0.0, -0.66), vec2<f32>(0.0, 0.36)),
+                segment(q, vec2<f32>(0.0, 0.36), vec2<f32>(0.24, 0.1)),
+            );
+            return min(min(wall, arrow), segment(q, vec2<f32>(0.0, -0.66), vec2<f32>(0.24, -0.66)));
+        }
+        // A ship's post: two broken rings turning against each other round its heart.
+        case 20u: {
             let r = length(p);
             let a = atan2(p.y, p.x) / TAU;
             let outer = abs(fract((a + time * 0.05) * 3.0) - 0.5) / 3.0 * TAU * r - 0.72 * r;
@@ -129,9 +250,9 @@ fn glyph(kind: u32, p: vec2<f32>, time: f32) -> f32 {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let time = globals.time;
     let code = u32(round(in.color.a));
-    let kind = code % 16u;
-    let on = (code / 16u) % 2u == 1u;
-    let cap = code >= 32u;
+    let kind = code % 32u;
+    let on = (code / 32u) % 2u == 1u;
+    let cap = code >= 64u;
     let hue = in.color.rgb;
     // Its heat: the hue going to white where the light is strongest.
     let hot = mix(hue, vec3<f32>(1.0), 0.55);
@@ -147,7 +268,20 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let right = (dpx * duy.y - dpy * dux.y) * over;
     let up = (dpy * dux.x - dpx * duy.x) * over;
 
-    if kind == 10u {
+    if kind == 23u {
+        // A flame: white where it comes out, its hue then nothing at its tip, never still.
+        let length_of = length(up);
+        let axis = up / max(length_of, 1e-6);
+        let sight = view.world_position - in.world_position.xyz;
+        let toward = normalize(sight - axis * dot(sight, axis));
+        let middle = abs(dot(toward, normalize(in.world_normal)));
+        let left = 1.0 - in.uv.y;
+        let flicker = 0.85 + 0.15 * sin(time * 41.0 + in.uv.y * 9.0) * sin(time * 27.0);
+        let c = hot * pow(middle, 5.0) * pow(left, 2.0) * 1.8
+            + hue * pow(middle, 1.5) * pow(left, 1.4) * 0.9;
+        return vec4<f32>(c * flicker * light.x, 0.0);
+    }
+    if kind == 22u {
         // A beam: brightest along its middle, waves of light going the way it moves ships, and a
         // flare where it lands.
         let length_of = length(up);
@@ -167,7 +301,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
             + hue * glow * (0.3 + 0.5 * pow(wave, 4.0) + 0.1 * fine + 0.7 * landing);
         return vec4<f32>(c * light.x, 0.0);
     }
-    if kind == 9u {
+    if kind == 21u {
         // Dashes going from the parent to the child, quick when it is on.
         let metres = in.uv.y * length(up);
         let wave = fract(metres * 2.2 - time * select(0.35, 2.4, on));

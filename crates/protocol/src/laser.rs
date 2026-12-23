@@ -21,8 +21,9 @@ pub type V3 = [f32; 3];
 /// A laser's beam, in the frame of what it stands on: the way it goes, and whether it pulls.
 /// `None` for any other voxel. (Whether it is on is the circuit's to say.)
 pub fn beam(paint: u8) -> Option<(V3, bool)> {
+    let kind = Kind::of(paint).filter(|k| k.is_laser())?;
     let way = logic::way_of(paint)?;
-    Some((way.map(|c| c as f32), Kind::of(paint) == Some(Kind::Pull)))
+    Some((way.map(|c| c as f32), kind == Kind::Pull))
 }
 
 /// The speed a beam wants a ship to have, whose hull it meets `far` metres off.

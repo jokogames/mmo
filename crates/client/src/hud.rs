@@ -1263,6 +1263,10 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
                 vec!["N"],
                 t("New ship (station)", "Nouveau vaisseau (station)"),
             ),
+            (
+                vec![t("Shift", "Maj"), "N"],
+                t("Mining drone (station)", "Drone mineur (station)"),
+            ),
             (vec!["B"], t("Put the Compass away", "Ranger le Compas")),
         ],
     }

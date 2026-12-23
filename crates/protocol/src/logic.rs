@@ -8,8 +8,17 @@
 //! - the pulse beats, a short flash every second, while any parent is on (always, unlinked);
 //! - the activator is a switch: E turns it on or off, and so does each signal that comes to it
 //!   (a parent's off-to-on);
-//! - the pulling and the pushing lasers fire while any parent is on ([`crate::laser`]). They are
-//!   the only ones that look somewhere: each has a paint for each of the six ways.
+//! - the pulling and the pushing lasers fire while any parent is on ([`crate::laser`]);
+//! - the delay is on once a parent has been on for a second without a break;
+//! - the beacon calls while any parent is on (always, unlinked);
+//! - the sensors say something of where they are ([`crate::drive`]): a hold full, a ship in the
+//!   hangar, something near ahead, the way to the asteroid, to the hangar, to a beacon. Linked to
+//!   parents, they only look while one is on;
+//! - the drives work while any parent is on, on a ship nobody pilots: thrusters, gyroscopes, the
+//!   drill, the unloader.
+//!
+//! The lasers, thrusters, gyroscopes, drills, seekers and rangefinders look somewhere: each has a
+//! paint for each of the six ways.
 //!
 //! The whole circuit moves one step a tick, ten a second, every voxel from what its parents were
 //! the tick before: a signal takes a tenth of a second through each gate, and loops just beat.
@@ -29,9 +38,33 @@ pub enum Kind {
     Activator,
     Pull,
     Push,
+    /// On a second after its signal.
+    Delay,
+    /// Called to by [`Kind::SeekBeacon`].
+    Beacon,
+    /// The ship's hold is full.
+    Full,
+    /// The ship is in the hangar.
+    Dock,
+    /// Empties the hold, in the hangar.
+    Unload,
+    /// Pushes the ship away from where it looks.
+    Thruster,
+    /// Turns the ship's nose to where it looks (rolls it, looking ahead or behind).
+    Gyro,
+    /// Mines the asteroid it looks at.
+    Drill,
+    /// On while the way to the asteroid goes where it looks.
+    SeekRock,
+    /// On while the way home, to the hangar, goes where it looks.
+    SeekHome,
+    /// On while the nearest beacon calling is where it looks.
+    SeekBeacon,
+    /// On while something is near where it looks.
+    Range,
 }
 
-pub const KINDS: [Kind; 8] = [
+pub const KINDS: [Kind; 20] = [
     Kind::And,
     Kind::Or,
     Kind::Not,
@@ -40,19 +73,68 @@ pub const KINDS: [Kind; 8] = [
     Kind::Activator,
     Kind::Pull,
     Kind::Push,
+    Kind::Delay,
+    Kind::Beacon,
+    Kind::Full,
+    Kind::Dock,
+    Kind::Unload,
+    Kind::Thruster,
+    Kind::Gyro,
+    Kind::Drill,
+    Kind::SeekRock,
+    Kind::SeekHome,
+    Kind::SeekBeacon,
+    Kind::Range,
 ];
 
-/// The kinds that are the same whichever way they are seen: the first ones, a paint each.
-const ROUND: u8 = 6;
-/// The paint of the first kind; the others follow. A paint is what voxel edits keep.
+/// The paint of the first kind; the others follow. A paint is what voxel edits keep: kinds are
+/// only ever added in new runs at the end.
 pub const FIRST: u8 = 50;
-/// The lasers' paints, after the looks of the others: for each, one for each way ([`WAYS`]).
-const LASERS: u8 = FIRST + 2 * ROUND;
-const LASER_PAINTS: u8 = 2 * WAYS.len() as u8;
-/// The last paint of all, a laser's look on.
-pub const LAST: u8 = LASERS + 2 * LASER_PAINTS - 1;
 
-/// The ways a laser may look, in the order of its paints.
+/// Kinds that follow each other, their paints together: all of them off, then all of them on;
+/// those that look somewhere have a paint for each way ([`WAYS`]).
+struct Run {
+    paint: u8,
+    kind: u8,
+    kinds: u8,
+    ways: u8,
+}
+
+impl Run {
+    /// How many paints it has off; as many follow, on.
+    const fn off(&self) -> u8 {
+        self.kinds * self.ways
+    }
+
+    const fn end(&self) -> u8 {
+        self.paint + 2 * self.off()
+    }
+}
+
+const fn run(paint: u8, kind: u8, kinds: u8, ways: u8) -> Run {
+    Run {
+        paint,
+        kind,
+        kinds,
+        ways,
+    }
+}
+
+const RUNS: [Run; 4] = [
+    run(FIRST, 0, 6, 1),
+    run(62, 6, 2, 6),
+    run(86, 8, 5, 1),
+    run(96, 13, 7, 6),
+];
+
+/// The last paint of all.
+pub const LAST: u8 = RUNS[3].end() - 1;
+
+fn run_of(paint: u8) -> Option<&'static Run> {
+    RUNS.iter().find(|r| (r.paint..r.end()).contains(&paint))
+}
+
+/// The ways a block may look, in the order of its paints.
 pub const WAYS: [Cell; 6] = [
     [-1, 0, 0],
     [1, 0, 0],
@@ -61,7 +143,7 @@ pub const WAYS: [Cell; 6] = [
     [0, 0, -1],
     [0, 0, 1],
 ];
-/// Up: the way of a laser nobody has placed yet.
+/// Up: the way of a block nobody has placed yet.
 const UP: u8 = 3;
 
 /// Ticks a second.
@@ -69,6 +151,8 @@ pub const RATE: f64 = 10.0;
 /// A pulse's beat, ticks, and how long it is on.
 const BEAT: u64 = 10;
 const FLASH: u64 = 2;
+/// What a delay waits, ticks.
+const DELAY: u64 = 10;
 
 /// Links one voxel may have at most, both ways, and in one grid.
 pub const MAX_LINKS_EACH: usize = 64;
@@ -85,23 +169,50 @@ impl Kind {
     }
 
     pub fn paint(self) -> u8 {
-        match self {
-            Kind::Pull => LASERS + UP,
-            Kind::Push => LASERS + WAYS.len() as u8 + UP,
-            _ => FIRST + self.index() as u8,
-        }
+        let i = self.index() as u8;
+        RUNS.iter()
+            .find(|r| (r.kind..r.kind + r.kinds).contains(&i))
+            .map_or(FIRST, |r| {
+                r.paint + (i - r.kind) * r.ways + if r.ways > 1 { UP } else { 0 }
+            })
+    }
+
+    /// Its paint, looking that way.
+    pub fn facing(self, way: Cell) -> u8 {
+        turned(self.paint(), way)
     }
 
     /// The kind a paint is, its look on as well.
     pub fn of(paint: u8) -> Option<Kind> {
-        match paint {
-            FIRST..LASERS => KINDS.get(((paint - FIRST) % ROUND) as usize).copied(),
-            LASERS..=LAST if ((paint - LASERS) % LASER_PAINTS) < WAYS.len() as u8 => {
-                Some(Kind::Pull)
-            }
-            LASERS..=LAST => Some(Kind::Push),
-            _ => None,
-        }
+        let r = run_of(paint)?;
+        let i = (paint - r.paint) % r.off() / r.ways;
+        KINDS.get((r.kind + i) as usize).copied()
+    }
+
+    /// Whether it says something of where it is rather than of its parents.
+    pub fn is_sensor(self) -> bool {
+        matches!(
+            self,
+            Kind::Full
+                | Kind::Dock
+                | Kind::SeekRock
+                | Kind::SeekHome
+                | Kind::SeekBeacon
+                | Kind::Range
+        )
+    }
+
+    /// Whether it makes the ship it is on do something.
+    pub fn is_drive(self) -> bool {
+        matches!(
+            self,
+            Kind::Unload | Kind::Thruster | Kind::Gyro | Kind::Drill
+        )
+    }
+
+    /// Whether light goes out of it while it is on: the lasers, the drill, the thrusters.
+    pub fn shines(self) -> bool {
+        self.is_laser() || matches!(self, Kind::Drill | Kind::Thruster)
     }
 
     pub fn is_laser(self) -> bool {
@@ -126,54 +237,68 @@ impl Kind {
             (Kind::Pull, true) => "Laser tracteur",
             (Kind::Push, false) => "Pushing laser",
             (Kind::Push, true) => "Laser répulseur",
+            (Kind::Delay, false) => "Delay (1 s)",
+            (Kind::Delay, true) => "Minuterie (1 s)",
+            (Kind::Beacon, false) => "Beacon",
+            (Kind::Beacon, true) => "Balise",
+            (Kind::Full, false) => "Sensor: hold full",
+            (Kind::Full, true) => "Capteur : soute pleine",
+            (Kind::Dock, false) => "Sensor: in the hangar",
+            (Kind::Dock, true) => "Capteur : au hangar",
+            (Kind::Unload, false) => "Unloader",
+            (Kind::Unload, true) => "Déchargeur",
+            (Kind::Thruster, false) => "Thruster",
+            (Kind::Thruster, true) => "Propulseur",
+            (Kind::Gyro, false) => "Gyroscope",
+            (Kind::Gyro, true) => "Gyroscope",
+            (Kind::Drill, false) => "Mining laser",
+            (Kind::Drill, true) => "Laser de minage",
+            (Kind::SeekRock, false) => "Sensor: way to the asteroid",
+            (Kind::SeekRock, true) => "Capteur : cap astéroïde",
+            (Kind::SeekHome, false) => "Sensor: way to the hangar",
+            (Kind::SeekHome, true) => "Capteur : cap hangar",
+            (Kind::SeekBeacon, false) => "Sensor: way to a beacon",
+            (Kind::SeekBeacon, true) => "Capteur : cap balise",
+            (Kind::Range, false) => "Sensor: obstacle",
+            (Kind::Range, true) => "Capteur : obstacle",
         }
     }
 }
 
 /// Whether a paint is a look on.
 pub fn is_lit(paint: u8) -> bool {
-    match paint {
-        FIRST..LASERS => paint - FIRST >= ROUND,
-        LASERS..=LAST => paint - LASERS >= LASER_PAINTS,
-        _ => false,
-    }
+    run_of(paint).is_some_and(|r| paint - r.paint >= r.off())
 }
 
-/// The way a laser looks.
+/// The way a block looks, if it looks somewhere.
 pub fn way_of(paint: u8) -> Option<Cell> {
-    (LASERS..=LAST)
-        .contains(&paint)
-        .then(|| WAYS[(paint - LASERS) as usize % WAYS.len()])
+    let r = run_of(paint).filter(|r| r.ways > 1)?;
+    Some(WAYS[((paint - r.paint) % r.ways) as usize])
 }
 
-/// A paint turned to look that way when it is a laser's; as it is otherwise.
+/// A paint turned to look that way when it looks somewhere; as it is otherwise.
 pub fn turned(paint: u8, way: Cell) -> u8 {
-    match (way_of(paint), WAYS.iter().position(|w| *w == way)) {
-        (Some(_), Some(to)) => {
-            let i = paint - LASERS;
-            LASERS + i - i % WAYS.len() as u8 + to as u8
-        }
+    let to = WAYS.iter().position(|w| *w == way);
+    match (run_of(paint).filter(|r| r.ways > 1), to) {
+        (Some(r), Some(to)) => paint - (paint - r.paint) % r.ways + to as u8,
         _ => paint,
     }
 }
 
-/// The paint a voxel of that paint is set, off: its look on taken back to its kind's (a laser
-/// still looks the same way).
+/// The paint a voxel of that paint is set, off: its look on taken back to its kind's (it still
+/// looks the same way).
 pub fn unlit(paint: u8) -> u8 {
-    match paint {
-        _ if !is_lit(paint) => paint,
-        FIRST..LASERS => paint - ROUND,
-        _ => paint - LASER_PAINTS,
+    match run_of(paint) {
+        Some(r) if paint - r.paint >= r.off() => paint - r.off(),
+        _ => paint,
     }
 }
 
 /// The paint it is drawn with, on or off.
 pub fn look(paint: u8, on: bool) -> u8 {
     let off = unlit(paint);
-    match off {
-        _ if !on => off,
-        FIRST..LASERS => off + ROUND,
-        LASERS..=LAST => off + LASER_PAINTS,
+    match run_of(off) {
+        Some(r) if on => off + r.off(),
         _ => off,
     }
 }
@@ -190,6 +315,10 @@ pub struct Circuit {
     pending: BTreeSet<Cell>,
     /// The activators whose parents were on when last looked at.
     armed: BTreeSet<Cell>,
+    /// The sensors that see what they look for, whether or not they are asked to look.
+    sensed: BTreeSet<Cell>,
+    /// Since when (tick) the signal of each delay has come.
+    since: BTreeMap<Cell, u64>,
     /// Turned by hand since the last tick: to be told with it.
     pressed: Vec<(Cell, bool)>,
     tick: u64,
@@ -238,6 +367,45 @@ impl Circuit {
             .copied()
     }
 
+    /// The gates on that are of such a kind.
+    pub fn working(&self, of: impl Fn(Kind) -> bool) -> impl Iterator<Item = (Cell, Kind)> {
+        self.on.iter().filter_map(move |at| {
+            let kind = *self.kinds.get(at)?;
+            of(kind).then_some((*at, kind))
+        })
+    }
+
+    /// Whether it has a gate of such a kind.
+    pub fn has(&self, of: impl Fn(Kind) -> bool) -> bool {
+        self.kinds.values().any(|k| of(*k))
+    }
+
+    /// The sensors asked to look: unlinked, or with a parent on.
+    pub fn sensors(&self) -> impl Iterator<Item = (Cell, Kind)> + '_ {
+        self.kinds
+            .iter()
+            .filter(|(at, k)| k.is_sensor() && self.asked(**at))
+            .map(|(at, k)| (*at, *k))
+    }
+
+    fn asked(&self, at: Cell) -> bool {
+        self.parents
+            .get(&at)
+            .is_none_or(|p| p.iter().any(|p| self.on.contains(p)))
+    }
+
+    /// What a sensor sees now.
+    pub fn sense(&mut self, at: Cell, sees: bool) {
+        let changed = if sees {
+            self.sensed.insert(at)
+        } else {
+            self.sensed.remove(&at)
+        };
+        if changed {
+            self.pending.insert(at);
+        }
+    }
+
     /// Every voxel on, plain children included.
     pub fn lit(&self) -> Vec<Cell> {
         self.on.iter().copied().collect()
@@ -270,12 +438,17 @@ impl Circuit {
             Some(kind) => {
                 if self.kinds.insert(at, kind) != Some(kind) {
                     self.on.remove(&at);
+                    self.sensed.remove(&at);
+                    self.since.remove(&at);
+                    self.wake_children(at);
                     self.pending.insert(at);
                 }
             }
             None => {
                 if self.kinds.remove(&at).is_some() {
                     self.on.remove(&at);
+                    self.sensed.remove(&at);
+                    self.since.remove(&at);
                     self.wake_children(at);
                     for child in self.children.remove(&at).unwrap_or_default() {
                         self.unlink_parent(at, child);
@@ -379,6 +552,8 @@ impl Circuit {
         }
         let mut changed = Vec::new();
         let pressed = std::mem::take(&mut self.pressed);
+        // The delays still counting: looked at again.
+        let mut counting = Vec::new();
         for at in todo {
             let parents = self.parents.get(&at);
             let count = parents.map_or(0, BTreeSet::len);
@@ -386,7 +561,36 @@ impl Circuit {
             let was = self.on.contains(&at);
             let now = match self.kinds.get(&at) {
                 Some(Kind::And) => count > 0 && lit == count,
-                Some(Kind::Or | Kind::Pull | Kind::Push) => lit > 0,
+                Some(
+                    Kind::Or
+                    | Kind::Pull
+                    | Kind::Push
+                    | Kind::Thruster
+                    | Kind::Gyro
+                    | Kind::Drill
+                    | Kind::Unload,
+                ) => lit > 0,
+                Some(Kind::Beacon) => count == 0 || lit > 0,
+                Some(
+                    Kind::Full
+                    | Kind::Dock
+                    | Kind::SeekRock
+                    | Kind::SeekHome
+                    | Kind::SeekBeacon
+                    | Kind::Range,
+                ) => (count == 0 || lit > 0) && self.sensed.contains(&at),
+                Some(Kind::Delay) if lit > 0 => {
+                    let since = *self.since.entry(at).or_insert(self.tick);
+                    let done = self.tick - since >= DELAY;
+                    if !done {
+                        counting.push(at);
+                    }
+                    done
+                }
+                Some(Kind::Delay) => {
+                    self.since.remove(&at);
+                    false
+                }
                 Some(Kind::Not) => lit == 0,
                 Some(Kind::Xor) => lit % 2 == 1,
                 Some(Kind::Pulse) => (count == 0 || lit > 0) && beat,
@@ -406,6 +610,7 @@ impl Circuit {
                 changed.push((at, now));
             }
         }
+        self.pending.extend(counting);
         // All at once, then their children answer at the next tick.
         for &(at, now) in &changed {
             if now {
@@ -550,7 +755,39 @@ mod tests {
     }
 
     #[test]
+    fn a_delay_waits_and_a_sensor_looks_when_asked() {
+        let (switch, delay, sensor) = ([0, 0, 0], [1, 0, 0], [2, 0, 0]);
+        let mut c = Circuit::new(
+            [
+                (switch, Kind::Activator.paint()),
+                (delay, Kind::Delay.paint()),
+                (sensor, Kind::Full.paint()),
+            ],
+            [(switch, delay), (switch, sensor)],
+            [],
+        );
+        c.sense(sensor, true);
+        run(&mut c, 3);
+        assert!(!c.is_on(sensor) && c.sensors().count() == 0, "not asked");
+        c.press(switch);
+        run(&mut c, 1);
+        assert!(c.is_on(sensor) && c.sensors().count() == 1);
+        run(&mut c, DELAY as usize - 1);
+        assert!(!c.is_on(delay));
+        run(&mut c, 1);
+        assert!(c.is_on(delay) && !c.busy());
+        c.sense(sensor, false);
+        c.press(switch);
+        run(&mut c, 1);
+        assert!(!c.is_on(delay) && !c.is_on(sensor));
+    }
+
+    #[test]
     fn paints_and_links_have_their_limits() {
+        // Those already kept in saves stay what they were.
+        assert_eq!(Kind::Activator.paint(), 55);
+        assert_eq!(Kind::Pull.paint(), 65);
+        assert_eq!(Kind::Push.paint(), 71);
         for kind in KINDS {
             assert_eq!(Kind::of(kind.paint()), Some(kind));
             assert_eq!(Kind::of(look(kind.paint(), true)), Some(kind));
@@ -562,12 +799,13 @@ mod tests {
         for paint in FIRST..=LAST {
             let kind = Kind::of(paint).unwrap();
             assert_eq!(look(unlit(paint), is_lit(paint)), paint);
-            assert_eq!(way_of(paint).is_some(), kind.is_laser());
+            let looks = way_of(kind.paint()).is_some();
+            assert_eq!(way_of(paint).is_some(), looks);
             for way in WAYS {
                 let there = turned(paint, way);
                 assert_eq!(Kind::of(there), Some(kind));
                 assert_eq!(is_lit(there), is_lit(paint));
-                assert_eq!(way_of(there), kind.is_laser().then_some(way));
+                assert_eq!(way_of(there), looks.then_some(way));
             }
         }
         assert_eq!(turned(7, WAYS[0]), 7);

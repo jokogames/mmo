@@ -285,7 +285,7 @@ pub enum Icon {
     Gate(Kind),
 }
 
-const ICONS: [Icon; 25] = [
+const ICONS: [Icon; 37] = [
     Icon::Journal,
     Icon::Compass,
     Icon::Ship,
@@ -311,6 +311,18 @@ const ICONS: [Icon; 25] = [
     Icon::Gate(Kind::Activator),
     Icon::Gate(Kind::Pull),
     Icon::Gate(Kind::Push),
+    Icon::Gate(Kind::Delay),
+    Icon::Gate(Kind::Beacon),
+    Icon::Gate(Kind::Full),
+    Icon::Gate(Kind::Dock),
+    Icon::Gate(Kind::Unload),
+    Icon::Gate(Kind::Thruster),
+    Icon::Gate(Kind::Gyro),
+    Icon::Gate(Kind::Drill),
+    Icon::Gate(Kind::SeekRock),
+    Icon::Gate(Kind::SeekHome),
+    Icon::Gate(Kind::SeekBeacon),
+    Icon::Gate(Kind::Range),
 ];
 
 /// The icons, white on nothing, tinted where they are used.
@@ -370,6 +382,9 @@ fn draw(icon: Icon) -> Image {
 /// Whether a point is of an active block's sign: the drawings of `device.wgsl`.
 fn gate(kind: Kind, p: Vec2) -> bool {
     const W: f32 = 0.06;
+    // (The tall ones a little smaller, to stay in the tile.)
+    let tall = kind == Kind::Beacon || kind.is_sensor() || kind.is_drive();
+    let p = if tall { p / 0.9 } else { p };
     let line = |a: [f32; 2], b: [f32; 2]| {
         let (a, b) = (Vec2::from(a), Vec2::from(b));
         let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
@@ -380,6 +395,20 @@ fn gate(kind: Kind, p: Vec2) -> bool {
         bow.max(0.605 - p.distance(Vec2::new(-0.86, 0.0)))
     };
     let two = |to: f32| line([-0.72, 0.16], [to, 0.16]) || line([-0.72, -0.16], [to, -0.16]);
+    // The same on both sides.
+    let q = Vec2::new(p.x.abs(), p.y);
+    let both = |a: [f32; 2], b: [f32; 2]| {
+        let (a, b) = (Vec2::from(a), Vec2::from(b));
+        let t = ((q - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+        q.distance(a + (b - a) * t) < W
+    };
+    let path = |points: &[[f32; 2]]| points.windows(2).any(|s| both(s[0], s[1]));
+    let waves = |p: Vec2, size: f32| {
+        let r = p.length() / size;
+        r < 0.17 || (p.x.abs() > p.y.abs() && [0.45, 0.8].iter().any(|k| (r - k).abs() * size < W))
+    };
+    let heading = || both([0.0, 0.74], [0.34, 0.42]);
+    let low = p + Vec2::new(0.0, 0.22);
     match kind {
         Kind::And => {
             let round = if p.x > 0.04 {
@@ -420,6 +449,52 @@ fn gate(kind: Kind, p: Vec2) -> bool {
             let r = p.length();
             ((r - 0.42).abs() < W && !(p.y > 0.0 && p.x.abs() < 0.18))
                 || line([0.0, 0.6], [0.0, 0.1])
+        }
+        Kind::Delay => {
+            (p.length() - 0.62).abs() < W
+                || line([0.0, 0.0], [0.0, 0.42])
+                || line([0.0, 0.0], [0.26, 0.0])
+        }
+        Kind::Beacon => waves(p, 0.9),
+        Kind::Full => {
+            path(&[[0.56, 0.6], [0.56, -0.6], [0.0, -0.6]])
+                || [0.36, 0.04, -0.28]
+                    .iter()
+                    .any(|y| both([0.0, *y], [0.3, *y]))
+        }
+        Kind::Dock => {
+            path(&[[0.0, 0.66], [0.64, 0.28], [0.64, -0.58], [0.0, -0.58]])
+                || p.distance(Vec2::new(0.0, -0.18)) < 0.18
+        }
+        Kind::Unload => {
+            path(&[[0.6, -0.2], [0.6, -0.62], [0.0, -0.62]])
+                || path(&[[0.0, 0.66], [0.0, -0.3], [0.26, -0.02]])
+        }
+        Kind::Thruster => {
+            path(&[[0.0, -0.62], [0.2, -0.62], [0.44, -0.06], [0.0, -0.06]])
+                || both([0.0, 0.16], [0.0, 0.7])
+                || both([0.26, 0.16], [0.26, 0.44])
+        }
+        Kind::Gyro => {
+            (Vec2::new(p.x, (p.y + 0.16) * 2.2).length() - 0.62).abs() < W * 1.5
+                || path(&[[0.0, -0.7], [0.0, 0.72], [0.24, 0.46]])
+        }
+        Kind::Drill => {
+            path(&[[0.0, 0.72], [0.4, 0.34], [0.0, -0.04], [0.0, -0.72]])
+                || both([0.2, -0.2], [0.34, -0.36])
+        }
+        Kind::SeekRock => {
+            let a = low.y.atan2(low.x);
+            let rock = 0.36 + 0.05 * (a * 3.0 + 0.6).sin() + 0.03 * (a * 5.0).cos();
+            heading() || (low.length() - rock).abs() < W
+        }
+        Kind::SeekHome => {
+            heading() || path(&[[0.0, 0.16], [0.42, -0.14], [0.42, -0.64], [0.0, -0.64]])
+        }
+        Kind::SeekBeacon => heading() || waves(low, 0.72),
+        Kind::Range => {
+            both([0.6, 0.62], [0.0, 0.62])
+                || path(&[[0.24, -0.66], [0.0, -0.66], [0.0, 0.36], [0.24, 0.1]])
         }
         // A lens, and arrows to it or from it.
         Kind::Pull | Kind::Push => {

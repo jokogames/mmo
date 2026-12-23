@@ -1,10 +1,11 @@
 //! The pulling and the pushing lasers ([`mmo_protocol::laser`]) in the game: where the beam of
 //! each one that is on goes and what stops it, and the beams drawn. The ship the player flies is
-//! moved by those that meet it ([`crate::ship`]); the server moves the ships nobody flies.
+//! moved by those that meet it ([`crate::ship`]); the server moves the ships nobody flies. The
+//! light of the drills on the asteroid and the flames of the thrusters are drawn here too.
 
 use bevy::prelude::*;
 use mmo_protocol::laser::{self, RANGE};
-use mmo_protocol::logic::{Cell, Kind, is_lit};
+use mmo_protocol::logic::{Cell, Kind, is_lit, way_of};
 use mmo_protocol::nav::Frame;
 
 use crate::compas::Bodies;
@@ -16,13 +17,18 @@ use crate::{InGame, Screen};
 /// How thick a beam is drawn (its radius, metres), and round how many sides.
 const RADIUS: f32 = 0.11;
 const SIDES: usize = 16;
+/// A thruster's flame: how thick at its start, how long.
+const FLAME: (f32, f32) = (0.1, 1.5);
 
-/// A laser that is on.
+/// What shines, a mesh for each.
+const SHINING: [Kind; 4] = [Kind::Pull, Kind::Push, Kind::Drill, Kind::Thruster];
+
+/// A laser that is on (or a drill, or a thruster).
 struct Beam {
     laser: (Option<u64>, Cell),
     /// What it stands on.
     body: Entity,
-    pulls: bool,
+    kind: Kind,
     /// From where, which way (in its body's frame) and how far.
     from: Vec3,
     way: Vec3,
@@ -42,7 +48,7 @@ impl Fired {
         let mut found = None;
         for beam in &self.0 {
             if let Some((_, way)) = beam.met.filter(|(met, _)| *met == ship) {
-                let speed = laser::wanted(way.to_array(), beam.pulls, beam.length);
+                let speed = laser::wanted(way.to_array(), beam.kind == Kind::Pull, beam.length);
                 *found.get_or_insert(Vec3::ZERO) += Vec3::from_array(speed);
             }
         }
@@ -54,10 +60,10 @@ impl Fired {
 #[derive(Component)]
 struct Drawn((Option<u64>, Cell));
 
-/// What beams are drawn with: a mesh for pushing and one for pulling, a metre long along z.
+/// What beams are drawn with: a mesh for each of [`SHINING`], a metre long along z.
 #[derive(Resource)]
 struct Look {
-    meshes: [Handle<Mesh>; 2],
+    meshes: [Handle<Mesh>; 4],
     material: Handle<ScreenMaterial>,
 }
 
@@ -74,10 +80,11 @@ impl Plugin for LaserPlugin {
     }
 }
 
-fn tube(pulls: bool) -> Mesh {
-    let kind = if pulls { Kind::Pull } else { Kind::Push };
+fn tube(kind: Kind) -> Mesh {
     let [r, g, b] = COLORS[kind.index()];
-    let color = beam_color([r, g, b, 1.0], pulls);
+    let color = beam_color([r, g, b, 1.0], kind);
+    // (A flame ends in a point, nearly.)
+    let tip = if kind == Kind::Thruster { 0.25 } else { 1.0 };
     let mut faces = Faces::default();
     let round = |k: usize| {
         let (s, c) = (k as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos();
@@ -86,7 +93,7 @@ fn tube(pulls: bool) -> Mesh {
     for k in 0..SIDES {
         let (a, b) = (round(k), round(k + 1));
         faces.smooth(
-            [a, b, b + Vec3::Z, a + Vec3::Z],
+            [a, b, b * tip + Vec3::Z, a * tip + Vec3::Z],
             [a, b, b, a],
             color,
             [Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y],
@@ -101,7 +108,7 @@ fn look(
     mut materials: ResMut<Assets<ScreenMaterial>>,
 ) {
     commands.insert_resource(Look {
-        meshes: [false, true].map(|pulls| meshes.add(tube(pulls))),
+        meshes: SHINING.map(|kind| meshes.add(tube(kind))),
         material: materials.add(ScreenMaterial {
             added: true,
             ..default()
@@ -131,14 +138,47 @@ fn aim(wiring: Res<Wiring>, bodies: Bodies, mut fired: ResMut<Fired>) {
         };
         // (Taken off since, or turned off.)
         let voxel = voxels.grid.get(IVec3::from_array(cell));
-        let Some((way, pulls)) = laser::beam(voxel).filter(|_| is_lit(voxel)) else {
+        let (Some(kind), Some(way)) = (Kind::of(voxel), way_of(voxel).filter(|_| is_lit(voxel)))
+        else {
             continue;
         };
         if ship.is_some_and(|s| s.warp.is_some()) {
             continue;
         }
-        let way = Vec3::from_array(way);
+        // (At a ship's controls, its own drives rest.)
+        if !kind.is_laser() && ship.is_none_or(|s| s.pilot.is_some() || s.base.is_some()) {
+            continue;
+        }
+        let way = IVec3::from_array(way).as_vec3();
         let from = voxels.grid.center(IVec3::from_array(cell)) + way * voxels.grid.scale * 0.51;
+        let mut beam = Beam {
+            laser: (grid, cell),
+            body,
+            kind,
+            from,
+            way,
+            length: FLAME.1,
+            met: None,
+        };
+        if kind == Kind::Thruster {
+            fired.0.push(beam);
+            continue;
+        }
+        if kind == Kind::Drill {
+            // Seen only on the asteroid.
+            let start = at.transform_point(from).to_array();
+            let along = (at.rotation * way).to_array();
+            let rock = mmo_protocol::drive::meets_rock(start, along)
+                .filter(|far| *far <= mmo_protocol::drive::DRILL);
+            if let Some(far) = rock
+                && ship.is_some_and(|s| s.frame == Frame::Station)
+                && cast(&voxels.grid, from, way, far).is_none()
+            {
+                beam.length = far;
+                fired.0.push(beam);
+            }
+            continue;
+        }
         let mut length = cast(&voxels.grid, from, way, RANGE).unwrap_or(RANGE);
         // The rest in the frame it is in.
         let frame = ship.map_or(Frame::Station, |s| s.frame);
@@ -165,15 +205,9 @@ fn aim(wiring: Res<Wiring>, bodies: Bodies, mut fired: ResMut<Fired>) {
                 met = s.filter(|s| s.base.is_none()).map(|_| (other, along));
             }
         }
-        fired.0.push(Beam {
-            laser: (grid, cell),
-            body,
-            pulls,
-            from,
-            way,
-            length,
-            met,
-        });
+        beam.length = length;
+        beam.met = met;
+        fired.0.push(beam);
     }
 }
 
@@ -185,9 +219,14 @@ fn show(
     mut drawn: Query<(Entity, &Drawn, &mut Transform)>,
 ) {
     let place = |beam: &Beam| {
+        let radius = if beam.kind == Kind::Thruster {
+            FLAME.0
+        } else {
+            RADIUS
+        };
         Transform::from_translation(beam.from)
             .with_rotation(Quat::from_rotation_arc(Vec3::Z, beam.way))
-            .with_scale(Vec3::new(RADIUS, RADIUS, beam.length.max(0.01)))
+            .with_scale(Vec3::new(radius, radius, beam.length.max(0.01)))
     };
     let mut kept = Vec::new();
     for (entity, of, mut at) in &mut drawn {
@@ -204,7 +243,7 @@ fn show(
             InGame,
             Drawn(beam.laser),
             ChildOf(beam.body),
-            Mesh3d(look.meshes[beam.pulls as usize].clone()),
+            Mesh3d(look.meshes[SHINING.iter().position(|k| *k == beam.kind).unwrap_or(0)].clone()),
             MeshMaterial3d(look.material.clone()),
             place(beam),
             bevy::light::NotShadowCaster,
