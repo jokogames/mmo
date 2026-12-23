@@ -9,7 +9,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use bevy::prelude::*;
 use mmo_protocol::logic::{self, Cell, FIRST, KINDS, Kind, LAST};
-use mmo_protocol::{ClientMessage, ServerMessage};
+use mmo_protocol::nav::Frame;
+use mmo_protocol::{ClientMessage, ServerMessage, platform};
 
 use crate::Session;
 use crate::compas::{Bodies, Compas, meet};
@@ -44,6 +45,8 @@ pub const COLORS: [[f32; 3]; 20] = [
     [1.8, 0.3, 0.2],   // obstacle, red
 ];
 
+/// Links on one grid that make those far off not worth drawing.
+const MANY: usize = 400;
 /// How far from the eyes an activator is turned, metres.
 const PRESS_REACH: f32 = 4.0;
 
@@ -108,6 +111,60 @@ pub struct LogicNews(pub Vec<ServerMessage>);
 #[derive(Component)]
 struct PressHint;
 
+/// Whether an activator near is aimed at: E is for it, then, not for a ship's controls.
+#[derive(Resource, Default)]
+pub struct Aimed(pub bool);
+
+/// The panel that tells what the experiment one stands at is, on Special's platform; its title
+/// (true) and its words.
+#[derive(Component)]
+struct Explained;
+#[derive(Component)]
+struct ExplainedText(bool);
+
+/// The experiment near, on Special's platform, told.
+fn explain(
+    helm: Res<crate::ship::Helm>,
+    compas: Option<Res<Compas>>,
+    players: Query<(&Transform, &Footing), With<Player>>,
+    mut panels: Query<&mut Visibility, With<Explained>>,
+    mut texts: Query<(&mut Text, &ExplainedText)>,
+) {
+    let near = players
+        .single()
+        .ok()
+        .filter(|(_, f)| f.frame == Frame::platform() && helm.ship.is_none())
+        .and_then(|(at, _)| {
+            // (Building, one is where the Compas flies.)
+            let at = match compas.as_ref().filter(|c| c.active) {
+                Some(compas) => compas.at,
+                None => at.translation,
+            };
+            platform::experiment_at(at.x, at.z)
+        });
+    for mut panel in &mut panels {
+        panel.set_if_neq(if near.is_some() {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+    let Some((number, experiment)) = near else {
+        return;
+    };
+    let language = usize::from(crate::lang::french());
+    for (mut text, title) in &mut texts {
+        let words = if title.0 {
+            format!("{}  ·  {}", number + 1, experiment.name[language])
+        } else {
+            experiment.words[language].to_string()
+        };
+        if text.0 != words {
+            text.0 = words;
+        }
+    }
+}
+
 #[derive(Component)]
 struct ParentHint;
 
@@ -119,12 +176,13 @@ pub struct LogicPlugin;
 impl Plugin for LogicPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Wiring>()
+            .init_resource::<Aimed>()
             .init_resource::<LogicNews>()
             .add_systems(Startup, beams)
             .add_systems(OnEnter(Screen::Playing), (start, spawn_hints))
             .add_systems(
                 Update,
-                (receive, apply, link, press, draw)
+                (receive, apply, link, press, explain, draw)
                     .chain()
                     .after(crate::compas::apply_remote)
                     .run_if(in_state(Screen::Playing)),
@@ -141,10 +199,17 @@ fn start(session: Res<Session>, time: Res<Time>, mut wiring: ResMut<Wiring>) {
         .insert(None, welcome.station_links.iter().copied().collect());
     wiring.lit(None, welcome.station_lit.iter().copied(), true, now);
     for ship in &welcome.ships {
-        wiring
-            .links
-            .insert(Some(ship.id), ship.links.iter().copied().collect());
+        wiring.links.insert(Some(ship.id), links_of(ship));
         wiring.lit(Some(ship.id), ship.lit.iter().copied(), true, now);
+    }
+}
+
+/// A ship's links: of Special's platform, only what was changed of them is told.
+fn links_of(ship: &mmo_protocol::Ship) -> BTreeSet<(Cell, Cell)> {
+    if ship.platform {
+        platform::changed(&[], &ship.links).1.into_iter().collect()
+    } else {
+        ship.links.iter().copied().collect()
     }
 }
 
@@ -170,9 +235,7 @@ fn receive(time: Res<Time>, mut news: ResMut<LogicNews>, mut wiring: ResMut<Wiri
                 wiring.lit(ship, off, false, now);
             }
             ServerMessage::ShipAdded { ship } => {
-                wiring
-                    .links
-                    .insert(Some(ship.id), ship.links.iter().copied().collect());
+                wiring.links.insert(Some(ship.id), links_of(&ship));
                 wiring.lit(Some(ship.id), ship.lit.iter().copied(), true, now);
             }
             ServerMessage::ShipRemoved { ship } => {
@@ -280,6 +343,7 @@ fn press(
     players: Query<(&Transform, &Footing), With<Player>>,
     bodies: Bodies,
     mut hints: Query<&mut Visibility, With<PressHint>>,
+    mut at_one: ResMut<Aimed>,
 ) {
     let building = compas.as_ref().is_some_and(|c| c.active);
     let aimed = if let (false, None, Ok((at, footing))) = (building, helm.ship, players.single()) {
@@ -302,6 +366,7 @@ fn press(
     } else {
         None
     };
+    at_one.0 = aimed.is_some();
     for mut hint in &mut hints {
         hint.set_if_neq(if aimed.is_some() {
             Visibility::Inherited
@@ -412,7 +477,10 @@ fn draw(
         for (entity, body, at, ship) in bodies.iter() {
             let grid = ship.map(|s| s.id);
             let local = at.compute_affine().inverse().transform_point3(compas.at);
-            let near = |c: Vec3| c.distance(local) < 60.0;
+            // (Where there are very many, only those close by.)
+            let many = wiring.links.get(&grid).is_some_and(|l| l.len() > MANY);
+            let seen = if many { 16.0 } else { 60.0 };
+            let near = |c: Vec3| c.distance(local) < seen;
             let along = |a: Vec3, b: Vec3, width: f32| {
                 let length = a.distance(b).max(1e-4);
                 Transform::from_translation((a + b) / 2.0)
@@ -566,6 +634,35 @@ fn about(kind: Kind) -> Option<&'static str> {
 
 fn spawn_hints(mut commands: Commands) {
     use crate::ui::{self, BRIGHT, SOFT, WARM};
+    commands
+        .spawn((
+            InGame,
+            Explained,
+            Visibility::Hidden,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                top: Val::Px(84.0),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+        ))
+        .with_children(|bar| {
+            bar.spawn((
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(4.0),
+                    max_width: Val::Px(560.0),
+                    ..ui::panel(UiRect::axes(Val::Px(16.0), Val::Px(10.0)))
+                },
+                ui::glass(WARM),
+            ))
+            .with_children(|panel| {
+                panel.spawn((ExplainedText(true), ui::label("", 16.0, 600, BRIGHT)));
+                panel.spawn((ExplainedText(false), ui::label("", 13.0, 400, SOFT)));
+            });
+        });
     for (hint, top, words) in [
         (
             true,

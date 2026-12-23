@@ -10,7 +10,7 @@ use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseSc
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use mmo_protocol::nav::{Frame, Site};
-use mmo_protocol::{ClientMessage, Place};
+use mmo_protocol::{ClientMessage, Place, platform};
 
 use crate::avatar::{Gait, Stride, spawn_avatar};
 use crate::net::Connection;
@@ -382,6 +382,8 @@ fn walk(
     else {
         return;
     };
+    // On Special's platform, there is only what ships and bases are made of.
+    let open = footing.frame == Frame::platform();
     let grid = &insides.grid;
     let site = underfoot.0.as_ref();
     let ships: Vec<(&Grid, &Transform)> = ships
@@ -403,7 +405,7 @@ fn walk(
         if at.y < top - STEP {
             at.y = top;
         }
-    } else if footing.frame != Frame::Station {
+    } else if !footing.frame.has_deck() {
         return;
     }
     // Wanted motion along the deck, relative to where the view looks.
@@ -446,6 +448,7 @@ fn walk(
             let (lo, hi) = (p.xz() - RADIUS, p.xz() + RADIUS);
             ground_under(site, lo, hi) > p.y + 0.02 || in_ships(p, &ships)
         }
+        None if open => in_ships(p, &ships),
         None => blocked(p, grid, &ships),
     };
     let floor = |(min, max): (Vec2, Vec2), from: f32, down_to: f32| match site {
@@ -455,6 +458,7 @@ fn walk(
                 .chain((down_to..=from + 0.02).contains(&ground).then_some(ground))
                 .reduce(f32::max)
         }
+        None if open => on_ships(&ships, (min, max), from, down_to).reduce(f32::max),
         None => floor_under(grid, &ships, (min, max), from, down_to),
     };
     let footprint = |p: Vec3| {
@@ -471,6 +475,7 @@ fn walk(
         moved[axis] += step[axis];
         let room = match site {
             Some(_) => moved.xz().length() < GROUND_REACH,
+            None if open => true,
             None => deck.on_deck(moved.x, moved.z, RADIUS),
         };
         if !room {
@@ -478,7 +483,7 @@ fn walk(
             continue;
         }
         // Nor into the station's people (but out of one, if ever in).
-        let met = |p: Vec3| site.is_none() && p.y < HEIGHT && deck.met([p.x, p.z], RADIUS);
+        let met = |p: Vec3| site.is_none() && !open && p.y < HEIGHT && deck.met([p.x, p.z], RADIUS);
         if met(moved) && !met(next) {
             player.velocity[axis] = 0.0;
             continue;
@@ -524,7 +529,11 @@ fn walk(
         }
     }
     if site.is_none() && next.y < LOST {
-        next = ARRIVAL;
+        next = if open {
+            Vec3::from_array(platform::ARRIVAL)
+        } else {
+            ARRIVAL
+        };
         player.velocity = Vec3::ZERO;
     }
     transform.translation = next;
@@ -652,9 +661,9 @@ pub fn follow_camera(
     deck: Res<Deck>,
     stations: Query<&Transform, (With<Station>, Without<MainCamera>, Without<Player>)>,
     underfoot: Res<Underfoot>,
-    players: Query<(&Transform, Option<&ChildOf>), (With<Player>, Without<MainCamera>)>,
+    players: Query<(&Transform, &Footing, Option<&ChildOf>), (With<Player>, Without<MainCamera>)>,
     ships: Query<
-        (&Transform, &Ship, Option<&ChildOf>),
+        (&Transform, &Ship, Option<&ChildOf>, &VoxelBody),
         (Without<MainCamera>, Without<Player>, Without<Station>),
     >,
     frames: Query<
@@ -670,7 +679,7 @@ pub fn follow_camera(
     mut cameras: Query<&mut Transform, With<MainCamera>>,
     caves: Query<(&VoxelBody, &Transform), (With<crate::caves::CaveBody>, Without<MainCamera>)>,
 ) {
-    let (Some(rig), Ok(station), Ok((player, parent)), Ok(mut camera)) = (
+    let (Some(rig), Ok(station), Ok((player, footing, parent)), Ok(mut camera)) = (
         rig,
         stations.single(),
         players.single(),
@@ -680,7 +689,7 @@ pub fn follow_camera(
     };
     // At a ship's controls, the view follows the ship.
     // In its frame: the station's, a beacon's, or none in ultra-boost.
-    if let Some((at, ship, parent)) = helm.and_then(|h| h.ship).and_then(|e| ships.get(e).ok()) {
+    if let Some((at, ship, parent, _)) = helm.and_then(|h| h.ship).and_then(|e| ships.get(e).ok()) {
         let frame = match parent.map(|p| p.parent()) {
             Some(p) => stations
                 .get(p)
@@ -725,6 +734,14 @@ pub fn follow_camera(
         let inside = if let Some(site) = &underfoot.0 {
             at.y > site.height(at.x, at.z) + 0.3
                 && caves.iter().all(|(body, place)| {
+                    let local = place.compute_affine().inverse().transform_point3(at);
+                    body.grid.at_point(local) == crate::voxel::AIR
+                })
+        } else if footing.frame == Frame::platform() {
+            ships
+                .iter()
+                .filter(|(_, s, ..)| s.frame == footing.frame && s.warp.is_none())
+                .all(|(place, _, _, body)| {
                     let local = place.compute_affine().inverse().transform_point3(at);
                     body.grid.at_point(local) == crate::voxel::AIR
                 })

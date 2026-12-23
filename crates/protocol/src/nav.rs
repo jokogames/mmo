@@ -93,6 +93,8 @@ pub enum Anchor {
     Belt(Belt),
     /// A portal (by its index in [`PORTALS`]), in front of its ring.
     Portal(usize),
+    /// Special's platform ([`crate::platform`]), on its orbit round a planet of the system.
+    Platform(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -570,7 +572,53 @@ pub fn beacons() -> Vec<Beacon> {
         Anchor::Portal(1),
     ));
     all.extend(far_beacons().iter().cloned());
+    // (Last, for the others to keep their numbers.)
+    if let Some((system, planet)) = far_beacons()
+        .iter()
+        .find(|b| b.en == PLATFORM_PLANET)
+        .and_then(|b| match b.anchor {
+            Anchor::Planet(i) => Some((b.system, i)),
+            _ => None,
+        })
+    {
+        all.push(beacon(
+            "Special's platform",
+            "Plateforme de Special",
+            system,
+            Anchor::Platform(planet),
+        ));
+    }
     all
+}
+
+/// The planet Special's platform goes round, how far from its middle (in its radii), how high the
+/// planet stands over the deck, and how the orbit leans toward the star, radians.
+const PLATFORM_PLANET: &str = "TRAPPIST-1 e";
+const PLATFORM_ORBIT: f64 = 2.2;
+const PLATFORM_VIEW: f64 = 0.38;
+const PLATFORM_LEAN: f64 = std::f64::consts::FRAC_PI_4;
+
+/// The beacon of Special's platform.
+pub fn platform_beacon() -> u16 {
+    static ID: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+    *ID.get_or_init(|| {
+        beacons()
+            .iter()
+            .position(|b| matches!(b.anchor, Anchor::Platform(_)))
+            .map_or(u16::MAX, |id| id as u16)
+    })
+}
+
+impl Frame {
+    /// The frame of Special's platform, whose deck is at y = 0.
+    pub fn platform() -> Frame {
+        Frame::Beacon(platform_beacon())
+    }
+
+    /// Whether one walks there on a deck, with nothing under it: the station's, the platform's.
+    pub fn has_deck(self) -> bool {
+        self == Frame::Station || self == Frame::platform()
+    }
 }
 
 /// The beacon of a portal, by the portal's index.
@@ -856,6 +904,36 @@ impl Nav {
         orbit::add(host, [p.orbit * angle.cos(), 0.0, -p.orbit * angle.sin()])
     }
 
+    /// Where Special's platform is at `t`, around its star, and how it is turned: the planet
+    /// always at the same height ahead (-z), the star always over the deck.
+    fn platform_place(&self, system: usize, planet: usize, t: f64) -> (V3, DQuat) {
+        let system = &self.systems[system];
+        let center = system.planet_state(planet, t).position;
+        let body = &system.planets[planet];
+        let to_star = normalize(orbit::scale(center, -1.0), [1.0, 0.0, 0.0]);
+        // The orbit's axis, between the star and the north.
+        let (lean, straight) = PLATFORM_LEAN.sin_cos();
+        let axis = normalize(
+            orbit::add(orbit::scale(to_star, lean), orbit::scale(NORTH, straight)),
+            NORTH,
+        );
+        let side = normalize(orbit::cross(axis, to_star), [0.0, 0.0, 1.0]);
+        let ahead = orbit::cross(side, axis);
+        let far = body.radius * PLATFORM_ORBIT;
+        let angle = ((body.mu() / far.powi(3)).sqrt() * t).rem_euclid(std::f64::consts::TAU);
+        let out = orbit::add(
+            orbit::scale(side, angle.cos()),
+            orbit::scale(ahead, angle.sin()),
+        );
+        let (s, c) = PLATFORM_VIEW.sin_cos();
+        let up = orbit::sub(orbit::scale(axis, c), orbit::scale(out, s));
+        let forward = orbit::sub(orbit::scale(out, -c), orbit::scale(axis, s));
+        (
+            orbit::add(center, orbit::scale(out, far)),
+            look_rotation(forward, up),
+        )
+    }
+
     /// What a beacon looks toward (its frame's -z) and where it stands, at `t`.
     fn beacon_place(&self, id: u16, t: f64) -> (V3, V3) {
         let Some(beacon) = self.beacon(id) else {
@@ -910,6 +988,10 @@ impl Nav {
                 let host = system.planet_state(PORTALS[i].planet, t).position;
                 (center, orbit::sub(host, center))
             }
+            Anchor::Platform(i) => {
+                let (at, turn) = self.platform_place(beacon.system, i, t);
+                (at, rotate(turn, [0.0, 0.0, -1.0]))
+            }
         }
     }
 
@@ -921,6 +1003,11 @@ impl Nav {
                 (at, station_rotation(at))
             }
             Frame::Beacon(id) => {
+                if let Some(b) = self.beacon(id)
+                    && let Anchor::Platform(planet) = b.anchor
+                {
+                    return self.platform_place(b.system, planet, t);
+                }
                 let (at, look) = self.beacon_place(id, t);
                 (at, look_rotation(look, NORTH))
             }
@@ -1617,6 +1704,8 @@ pub fn lagrange_four(position: V3, velocity: V3) -> V3 {
 pub fn arrival_base(beacon: &Beacon) -> [f32; 3] {
     match beacon.anchor {
         Anchor::Station => [6.0, 150.0, -1_600.0],
+        // Before its deck, a little over it.
+        Anchor::Platform(_) => [0.0, 60.0, 260.0],
         _ => [0.0; 3],
     }
 }
@@ -1631,6 +1720,7 @@ fn arrival(beacon: &Beacon, [x, y, z]: [f32; 3], ship: u64) -> [f32; 3] {
         Anchor::Station => [x + a * 500.0, y + b * 160.0, z],
         // Within the relay's ring.
         Anchor::Portal(_) => [x + a * 500.0, y + b * 500.0, z],
+        Anchor::Platform(_) => [x + a * 240.0, y + b * 60.0, z],
         _ => [x + a * 1_200.0, y + b * 1_200.0, z],
     }
 }

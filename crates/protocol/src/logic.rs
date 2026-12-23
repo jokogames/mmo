@@ -322,6 +322,8 @@ pub struct Circuit {
     /// Turned by hand since the last tick: to be told with it.
     pressed: Vec<(Cell, bool)>,
     tick: u64,
+    /// Finding its state again: no activator turns.
+    settling: bool,
 }
 
 impl Circuit {
@@ -345,6 +347,19 @@ impl Circuit {
         }
         circuit.pending.extend(circuit.kinds.keys().copied());
         circuit
+    }
+
+    /// Its gates brought to what its activators say, none of these turning: for a circuit built
+    /// or read again, whose signals are not to be taken for new ones.
+    pub fn settle(&mut self) {
+        self.settling = true;
+        for _ in 0..64 {
+            if self.pending.is_empty() {
+                break;
+            }
+            self.step();
+        }
+        self.settling = false;
     }
 
     pub fn is_empty(&self) -> bool {
@@ -602,7 +617,7 @@ impl Circuit {
                     } else {
                         self.armed.remove(&at);
                     }
-                    was ^ coming
+                    was ^ (coming && !self.settling)
                 }
                 None => lit > 0,
             };

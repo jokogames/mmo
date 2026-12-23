@@ -417,7 +417,7 @@ pub fn door_names(
     helm: Option<Res<Helm>>,
     stations: Query<&GlobalTransform, With<Station>>,
     eyes: Query<(&Camera, &GlobalTransform), With<MainCamera>>,
-    players: Query<&Transform, With<Player>>,
+    players: Query<(&Transform, &crate::player::Footing), With<Player>>,
     mut names: Query<(
         &DoorName,
         &mut Node,
@@ -427,8 +427,9 @@ pub fn door_names(
     )>,
 ) {
     let mut shown: Vec<(&'static str, Vec2)> = Vec::new();
-    if let (Ok(station), Ok((camera, eye)), Ok(player)) =
+    if let (Ok(station), Ok((camera, eye)), Ok((player, footing))) =
         (stations.single(), eyes.single(), players.single())
+        && footing.frame == mmo_protocol::nav::Frame::Station
         && helm.is_none_or(|h| h.ship.is_none())
     {
         let feet = [player.translation.x, player.translation.z];

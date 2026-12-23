@@ -379,7 +379,7 @@ fn steps(
         *fall = 0.0;
         return;
     }
-    let outside = footing.frame != Frame::Station;
+    let outside = !footing.frame.has_deck();
     if body.grounded && *fall < -3.0 {
         player.play(Landing, (-*fall / 14.0).clamp(0.2, 0.7));
         gone.0 = 0.0;

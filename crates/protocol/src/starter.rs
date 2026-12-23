@@ -13,9 +13,14 @@ pub mod paint {
     pub const SEAM: u8 = 2;
     pub const GUNMETAL: u8 = 3;
     pub const CHROME: u8 = 7;
+    pub const STEEL: u8 = 8;
+    pub const DARK_STEEL: u8 = 9;
+    pub const TRIM: u8 = 12;
     pub const DEEP_BLUE: u8 = 16;
     pub const NEON_CYAN: u8 = 25;
     pub const NEON_MAGENTA: u8 = 29;
+    pub const NEON_GREEN: u8 = 30;
+    pub const NEON_AMBER: u8 = 31;
     pub const RED_LIGHT: u8 = 32;
     pub const GLASS_CYAN: u8 = 34;
 }

@@ -217,7 +217,7 @@ async fn serve(
     let (mut heard, presence, welcome, others) = {
         let mut galaxy = galaxy.lock().await;
         let heard = news.subscribe();
-        let (welcome, out) = galaxy.arrive(&name, bot);
+        let (welcome, out, told) = galaxy.arrive(&name, bot);
         let (presence, others) = galaxy.come_aboard(&name, bot);
         news.send((
             presence,
@@ -234,6 +234,9 @@ async fn serve(
             let ship = Box::new(ship);
             news.send((presence, ServerMessage::ShipAdded { ship }))
                 .ok();
+        }
+        for message in told {
+            news.send((presence, message)).ok();
         }
         // Back at the controls they held.
         for ship in welcome

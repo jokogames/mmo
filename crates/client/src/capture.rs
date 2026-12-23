@@ -25,6 +25,8 @@
 //!   where they stand to the ground there. A picture at each step (`<file>-<step>.png`), the last
 //!   once the autopilot is off.
 //!   `trip:<beacon>` goes to another place (`trip:0` home, from a world's ground).
+//! - `platform` (`--name Special`): Special's platform: a picture (`<file>-<step>.png`) from where
+//!   one arrives, from over it, and at each experiment, its activators turned.
 //! - `from:x,y,z,yaw,pitch`: the station seen from a point outside.
 //! - `ground`: for a player left on a world, a run of some 60 m over it.
 //! - `board`: the player walks (runs) the guided way from the arrival point to the ship; how long
@@ -93,7 +95,15 @@ impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             Update,
-            (scenario, trip, drone, build_house, open_over, capture)
+            (
+                scenario,
+                trip,
+                drone,
+                platform.before(crate::space::Step::Physics),
+                build_house,
+                open_over,
+                capture,
+            )
                 .run_if(in_state(Screen::Playing).and_then(crate::loading::loaded)),
         )
         .add_systems(
@@ -302,7 +312,7 @@ fn after(scenario: &CaptureScenario) -> f64 {
         ) => 600.0,
         Some(s) if s.starts_with("trip") || s.starts_with("found") => 900.0,
         Some("ground") => 14.0,
-        Some("drone") => 240.0,
+        Some("drone" | "platform") => 240.0,
         Some("cave" | "cave-out") => 30.0,
         Some("arrival") => 1.6,
         _ => 14.0,
@@ -443,6 +453,202 @@ fn trip(
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path));
         taken.push(step);
+    }
+}
+
+/// A picture of the platform: its name, where the view is (on foot, or flying with the Compas),
+/// its yaw and pitch, the activators turned before it (of the platform, by their cells), and how
+/// long after it is taken, seconds.
+type PlatformView = (&'static str, bool, [f32; 5], &'static [[i32; 3]], f64);
+
+const PLATFORM: [PlatformView; 14] = [
+    ("arrival", false, [0.0, 0.0, 28.5, 0.0, -0.12], &[], 5.0),
+    ("over", true, [44.0, 30.0, 52.0, 0.7, -0.42], &[], 3.0),
+    (
+        "gates",
+        false,
+        [-24.0, 0.0, 11.5, 0.0, -0.1],
+        &[[-102, 4, 41]],
+        2.0,
+    ),
+    (
+        "counter",
+        false,
+        [-8.0, 0.0, 11.5, 0.0, -0.1],
+        &[[-32, 4, 41]],
+        9.0,
+    ),
+    (
+        "digits",
+        false,
+        [8.0, 0.0, 11.5, 0.0, -0.1],
+        &[[32, 4, 41]],
+        5.5,
+    ),
+    ("traffic", false, [24.0, 0.0, 11.5, 0.0, -0.05], &[], 3.0),
+    ("door", false, [-24.0, 0.0, -4.0, 0.0, -0.1], &[], 11.0),
+    (
+        "safe",
+        false,
+        [-8.0, 0.0, -4.5, 0.0, -0.1],
+        &[[-41, 4, -23], [-29, 4, -23], [-23, 4, -23]],
+        3.0,
+    ),
+    (
+        "alight",
+        false,
+        [8.0, 0.0, -5.0, 0.0, -0.1],
+        &[
+            [21, 2, -36],
+            [27, 2, -36],
+            [24, 5, -36],
+            [21, 8, -36],
+            [27, 8, -36],
+        ],
+        3.0,
+    ),
+    (
+        "crane",
+        false,
+        [24.0, 0.0, -3.0, 0.0, 0.1],
+        &[[96, 4, -20]],
+        6.0,
+    ),
+    ("pong", true, [-20.0, 4.0, -12.0, 0.0, -0.3], &[], 3.0),
+    (
+        "organ",
+        true,
+        [5.0, 7.0, -10.0, 0.0, -0.4],
+        &[[20, 4, -96]],
+        6.0,
+    ),
+    ("top", false, [24.5, 0.0, -20.0, 0.0, -0.1], &[], 4.0),
+    ("shuttle", true, [6.0, 13.0, -14.0, 0.2, -0.2], &[], 4.0),
+];
+
+/// `platform`: from one view to the next.
+#[allow(clippy::too_many_arguments)]
+fn platform(
+    mut commands: Commands,
+    time: Res<Time>,
+    arrived: Res<crate::loading::Arrived>,
+    wanted: Res<Capture>,
+    connection: Option<Res<crate::net::Connection>>,
+    mut scenario: ResMut<CaptureScenario>,
+    (rig, compas): (
+        Option<ResMut<CameraRig>>,
+        Option<ResMut<crate::compas::Compas>>,
+    ),
+    (mut runner, helm, mut keys): (
+        ResMut<Autopilot>,
+        Res<crate::ship::Helm>,
+        ResMut<ButtonInput<KeyCode>>,
+    ),
+    mut players: Query<(&mut Player, &mut Transform, &crate::player::Footing)>,
+    ships: Query<&crate::ship::Ship>,
+    mut at: Local<(usize, f64, bool)>,
+) {
+    if scenario.name.as_deref() != Some("platform") || scenario.step >= 9 {
+        return;
+    }
+    let now = time.elapsed_secs_f64();
+    let (Some(mut rig), Some(mut compas), Ok((mut player, mut body, footing))) =
+        (rig, compas, players.single_mut())
+    else {
+        return;
+    };
+    if now - arrived.0 < 2.0 {
+        return;
+    }
+    let Some((name, flying, [x, y, z, yaw, pitch], pressed, wait)) = PLATFORM.get(at.0) else {
+        // Through the door on foot, then into the ship and out of it again.
+        let door = mmo_protocol::platform::EXPERIMENTS[4]
+            .at
+            .map(|c| c as f32 * 0.25);
+        let since = now - at.1;
+        let stage = at.0 - PLATFORM.len();
+        let next = match stage {
+            0 => {
+                compas.active = false;
+                body.translation = Vec3::new(door[0], 0.0, door[1] + 4.0);
+                true
+            }
+            1 if since > 9.0 => {
+                runner.0 = Some(Vec3::new(door[0], 0.0, door[1] - 5.0));
+                true
+            }
+            2 if since > 3.0 => {
+                println!("platform: through the door, at {:?}", body.translation);
+                runner.0 = None;
+                let dock = mmo_protocol::platform::DOCK;
+                body.translation = Vec3::from_array(mmo_protocol::rules::boarding_spot(dock));
+                true
+            }
+            // (Told again while it moves: the server takes so long a step only after a while.)
+            3 if since < 10.0 => {
+                body.translation.x += 0.004 * (since * 3.0).sin() as f32;
+                false
+            }
+            3 => {
+                keys.press(KeyCode::KeyF);
+                true
+            }
+            4 if since > 2.0 => {
+                println!("platform: at the controls: {}", helm.ship.is_some());
+                keys.release(KeyCode::KeyF);
+                true
+            }
+            5 if since > 0.5 => {
+                keys.press(KeyCode::KeyF);
+                true
+            }
+            6 if since > 2.0 => {
+                println!(
+                    "platform: out again: {}, at {:?} in {:?}",
+                    helm.ship.is_none(),
+                    body.translation,
+                    footing.frame
+                );
+                scenario.step = 9;
+                true
+            }
+            _ => false,
+        };
+        if next {
+            *at = (at.0 + 1, now, false);
+        }
+        return;
+    };
+    if !at.2 {
+        *at = (at.0, now, true);
+        compas.active = false;
+        if *flying {
+            compas.fly_out(Vec3::new(*x, *y, *z));
+        } else {
+            body.translation = Vec3::new(*x, *y, *z);
+            player.velocity = Vec3::ZERO;
+            player.heading = *yaw;
+        }
+        (rig.yaw, rig.pitch, rig.distance) = (*yaw, *pitch, 4.5);
+        let platform = ships
+            .iter()
+            .find(|s| s.base.is_some() && s.frame == mmo_protocol::nav::Frame::platform());
+        if let (Some(connection), Some(platform)) = (&connection, platform) {
+            for cell in *pressed {
+                connection.send(mmo_protocol::ClientMessage::Press {
+                    ship: Some(platform.id),
+                    at: *cell,
+                });
+            }
+        }
+    } else if now - at.1 > *wait {
+        println!("platform: {name}, at {:?}", body.translation);
+        if let Some(path) = &wanted.0 {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(path.replace(".png", &format!("-{name}.png"))));
+        }
+        *at = (at.0 + 1, now, false);
     }
 }
 

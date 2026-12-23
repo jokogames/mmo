@@ -115,7 +115,17 @@ fn label(text: &str, size: f32, color: Color) -> impl Bundle {
     )
 }
 
-fn start(mut commands: Commands, time: Res<Time>, mut budget: ResMut<MeshBudget>) {
+fn start(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut budget: ResMut<MeshBudget>,
+    session: Option<Res<crate::Session>>,
+) {
+    let platform = session.is_some_and(|s| {
+        s.welcome
+            .place
+            .is_some_and(|p| p.frame == mmo_protocol::nav::Frame::platform())
+    });
     commands.insert_resource(Loading {
         phase: Phase::Build,
         most_work: 0,
@@ -144,10 +154,17 @@ fn start(mut commands: Commands, time: Res<Time>, mut budget: ResMut<MeshBudget>
         .with_children(|root| {
             root.spawn((label("MMO", 58.0, TEXT), bevy::text::LetterSpacing::Px(9.0)));
             root.spawn(label(
-                t(
-                    "Docking at the Eternal Encounter",
-                    "Arrimage à l'Éternelle Rencontre",
-                ),
+                if platform {
+                    t(
+                        "In orbit round TRAPPIST-1 e",
+                        "En orbite autour de TRAPPIST-1 e",
+                    )
+                } else {
+                    t(
+                        "Docking at the Eternal Encounter",
+                        "Arrimage à l'Éternelle Rencontre",
+                    )
+                },
                 17.0,
                 FAINT,
             ));

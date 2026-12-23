@@ -13,6 +13,7 @@ pub mod logic;
 pub mod milkyway;
 pub mod nav;
 pub mod orbit;
+pub mod platform;
 pub mod procgen;
 pub mod reach;
 pub mod rules;
@@ -25,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 20;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -252,6 +253,10 @@ pub struct Ship {
     pub links: Vec<([i32; 3], [i32; 3])>,
     #[serde(default)]
     pub lit: Vec<[i32; 3]>,
+    /// Special's platform: a base whose voxels are [`platform::plan`]'s; `voxels` has only what
+    /// was changed since (0 where one was taken off).
+    #[serde(default)]
+    pub platform: bool,
 }
 
 /// Where a player stands: metres in the station's own frame (its deck at y = 0, its up along +y) or
@@ -380,6 +385,10 @@ pub struct Welcome {
 /// The name of the player kept for tests: each time they come, they start again deep in the
 /// station, their ship on its pad.
 pub const TESTING: &str = "Testing";
+
+/// The name of the player who starts, each time they come, on their own platform round TRAPPIST-1 e
+/// ([`platform`]), their ship beside them.
+pub const SPECIAL: &str = "Special";
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct GalaxyInfo {

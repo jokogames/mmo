@@ -1133,7 +1133,7 @@ fn beacon(open: &mut Open, id: u16, here: &Here) {
         Anchor::Station => {
             mmo_protocol::sol::station_state(&nav.systems[beacon.system], here.universe).position
         }
-        Anchor::Belt(_) => nav.beacon_world(id, here.universe),
+        Anchor::Belt(_) | Anchor::Platform(_) => nav.beacon_world(id, here.universe),
     };
     open.distance = (DVec3::from_array(middle) - here.view).length();
     open.go = Ok(Go::Beacon(id, None));
@@ -1144,6 +1144,7 @@ fn beacon(open: &mut Open, id: u16, here: &Here) {
         Anchor::Portal(_) => t("Portal", "Portail"),
         Anchor::Station => t("Station", "Station"),
         Anchor::Belt(_) => t("Asteroid belt", "Ceinture d'astéroïdes"),
+        Anchor::Platform(_) => t("Logic experiments", "Expériences logiques"),
     };
     match beacon.anchor {
         Anchor::Station => station(open, here),

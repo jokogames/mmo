@@ -14,12 +14,13 @@ use mmo_protocol::procgen::galaxy_info;
 use mmo_protocol::rules::{self, distance};
 use mmo_protocol::sol::sol;
 use mmo_protocol::{
-    GalaxyInfo, MAX_BASE_REACH, MAX_SHIP_REACH, Place, ServerMessage, Ship, ShipPlace, TESTING,
-    VoxelEdit, Welcome,
+    GalaxyInfo, MAX_BASE_REACH, MAX_SHIP_REACH, Place, SPECIAL, ServerMessage, Ship, ShipPlace,
+    TESTING, VoxelEdit, Welcome,
 };
 use mmo_protocol::{deck, laser};
 use serde::{Deserialize, Serialize};
 
+mod platform;
 mod tractor;
 
 /// The save file's format. A file of another format is set aside, not read: the galaxy starts
@@ -172,6 +173,9 @@ struct Saved {
     /// The station's changed voxels.
     #[serde(default)]
     station_edits: Vec<VoxelEdit>,
+    /// The plan Special's platform was built from: only what was changed of it is kept.
+    #[serde(default)]
+    platform: u32,
     #[serde(default)]
     ships: BTreeMap<u64, SavedShip>,
     #[serde(default)]
@@ -276,6 +280,15 @@ impl Galaxy {
                         saved.station_links.clear();
                         saved.station_latched.clear();
                     }
+                    let built = saved.platform;
+                    for ship in saved.ships.values_mut() {
+                        if ship.base && ship.place.frame == Frame::platform() {
+                            let (voxels, links) =
+                                mmo_protocol::platform::changed(&ship.voxels, &ship.links);
+                            ship.voxels = voxels.into_iter().collect();
+                            ship.links = links;
+                        }
+                    }
                     let mut circuits = BTreeMap::new();
                     circuits.insert(
                         None,
@@ -296,7 +309,14 @@ impl Galaxy {
                         );
                     }
                     circuits.retain(|_, c| !c.is_empty());
-                    return Ok(Self {
+                    for (id, ship) in &saved.ships {
+                        if ship.place.frame == Frame::platform()
+                            && let Some(circuit) = circuits.get_mut(&Some(*id))
+                        {
+                            circuit.settle();
+                        }
+                    }
+                    let mut galaxy = Self {
                         info: galaxy_info(&saved.id, saved.seed),
                         path,
                         epoch: saved.epoch,
@@ -339,7 +359,9 @@ impl Galaxy {
                         spins: BTreeMap::new(),
                         hulls: HashMap::new(),
                         dirty: replanned || renamed,
-                    });
+                    };
+                    galaxy.ready_platform(built);
+                    return Ok(galaxy);
                 }
                 _ => {
                     let aside = path.with_extension(format!("old-{}.json", now() as u64));
@@ -352,7 +374,7 @@ impl Galaxy {
                 }
             }
         }
-        Ok(Self {
+        let mut galaxy = Self {
             info: galaxy_info(id, seed),
             path,
             epoch: now(),
@@ -372,7 +394,9 @@ impl Galaxy {
             spins: BTreeMap::new(),
             hulls: HashMap::new(),
             dirty: true,
-        })
+        };
+        galaxy.ready_platform(mmo_protocol::platform::PLAN);
+        Ok(galaxy)
     }
 
     pub fn player_count(&self) -> usize {
@@ -392,8 +416,8 @@ impl Galaxy {
     /// A player connects: a known one finds where they were, on foot or at the controls of the ship
     /// they flew, a new one is registered and will start at the station's arrival point. Their
     /// ship comes out onto a free pad, or where they left it: it is given too, when it was stowed
-    /// (to tell everyone of it).
-    pub fn arrive(&mut self, name: &str, bot: bool) -> (Welcome, Option<Ship>) {
+    /// (to tell everyone of it), and the small ships put back in place for Special's coming.
+    pub fn arrive(&mut self, name: &str, bot: bool) -> (Welcome, Option<Ship>, Vec<ServerMessage>) {
         if !self.players.contains_key(name) {
             let record = PlayerRecord {
                 player_id: self.players.len() as u64 + 1,
@@ -419,6 +443,10 @@ impl Galaxy {
                 self.homes.remove(&id);
             }
         }
+        let mut toys = Vec::new();
+        if name == SPECIAL && !self.present.values().any(|p| p.name == name) {
+            toys = self.special_comes(starter);
+        }
         if bot
             && let Some(record) = self.players.get_mut(name)
             && record.place.is_some_and(|p| p.frame != Frame::Station)
@@ -438,7 +466,7 @@ impl Galaxy {
             record.place = record.place.filter(|p| match p.frame {
                 // Never inside a wall.
                 Frame::Station => deck::deck().on_deck(p.position[0], p.position[2], 0.2),
-                frame => ship == Some(frame),
+                frame => frame.has_deck() || ship == Some(frame),
             });
             let first = || self.nav.beacons.iter().position(|b| b.en == FIRST_BOOKMARK);
             if record.bookmarks.is_none() {
@@ -484,7 +512,7 @@ impl Galaxy {
                 .map(|(cave, cells)| (*cave, cells.iter().copied().collect()))
                 .collect(),
         };
-        (welcome, out)
+        (welcome, out, toys)
     }
 
     /// The starter ship of a player, given now if they have none yet.
@@ -758,8 +786,9 @@ impl Galaxy {
     /// A tick of every grid's logic: what changed, to tell everyone.
     pub fn tick_logic(&mut self) -> Vec<ServerMessage> {
         let mut told = Vec::new();
+        let resting = self.resting();
         for (&ship, circuit) in &mut self.circuits {
-            if !circuit.busy() {
+            if !circuit.busy() || resting.contains(&ship) {
                 continue;
             }
             let changed = circuit.step();
@@ -785,22 +814,33 @@ impl Galaxy {
     /// A ship as it is sent.
     pub fn ship(&self, id: u64) -> Option<Ship> {
         let record = self.ships.get(&id)?;
+        let links = self
+            .circuits
+            .get(&Some(id))
+            .map(Circuit::links)
+            .unwrap_or_default();
+        let platform = self.is_platform(id);
+        let (voxels, links) = if platform {
+            mmo_protocol::platform::changes(&record.voxels, &links)
+        } else {
+            (
+                record.voxels.iter().map(|(&at, &v)| (at, v)).collect(),
+                links,
+            )
+        };
         Some(Ship {
             id,
             name: record.name.clone(),
             owner: record.owner.clone(),
             place: record.place,
-            voxels: record.voxels.iter().map(|(&at, &v)| (at, v)).collect(),
+            voxels,
             pilot: self.pilots.get(&id).cloned(),
             starter: record.starter,
             home: self.homes.get(&id).copied(),
             hold: record.hold as u32,
             base: record.base,
-            links: self
-                .circuits
-                .get(&Some(id))
-                .map(Circuit::links)
-                .unwrap_or_default(),
+            links,
+            platform,
             lit: self
                 .circuits
                 .get(&Some(id))
@@ -818,7 +858,7 @@ impl Galaxy {
             .filter(|s| s.owner == owner && !s.starter && !s.base)
             .count();
         if !place.is_sane()
-            || place.frame != Frame::Station
+            || !place.frame.has_deck()
             || theirs >= MAX_SHIPS_EACH
             || self.ships.len() >= MAX_SHIPS
         {
@@ -1047,7 +1087,7 @@ impl Galaxy {
                 self.ships.get(id).is_none_or(|s| match s.place.frame {
                     Frame::Station => true,
                     Frame::Ground { .. } => !flying,
-                    _ => false,
+                    frame => frame.has_deck() && !flying,
                 })
             })
     }
@@ -1464,25 +1504,32 @@ impl Galaxy {
             seed: self.info.seed,
             epoch: self.epoch,
             plan: deck::PLAN,
+            platform: mmo_protocol::platform::PLAN,
             players: self.players.clone(),
             station_edits: self.edits(),
             ships: self
                 .ships
                 .iter()
                 .map(|(&id, ship)| {
+                    let links = self
+                        .circuits
+                        .get(&Some(id))
+                        .map(Circuit::links)
+                        .unwrap_or_default();
+                    let (voxels, links) = if self.is_platform(id) {
+                        mmo_protocol::platform::changes(&ship.voxels, &links)
+                    } else {
+                        (ship.voxels.iter().map(|(&at, &v)| (at, v)).collect(), links)
+                    };
                     let saved = SavedShip {
                         name: ship.name.clone(),
                         owner: ship.owner.clone(),
                         place: ship.place,
-                        voxels: ship.voxels.iter().map(|(&at, &v)| (at, v)).collect(),
+                        voxels,
                         starter: ship.starter,
                         hold: ship.hold as u32,
                         base: ship.base,
-                        links: self
-                            .circuits
-                            .get(&Some(id))
-                            .map(Circuit::links)
-                            .unwrap_or_default(),
+                        links,
                         latched: self
                             .circuits
                             .get(&Some(id))
@@ -1758,8 +1805,15 @@ mod tests {
         let mut again = Galaxy::load_or_create(&dir, "test", 1).unwrap();
         let welcome = again.arrive("Beta", false).0;
         // Alpha's, and the starter Beta was given.
-        assert_eq!(welcome.ships.len(), 2);
-        let ship = welcome.ships.iter().find(|s| !s.starter).unwrap();
+        assert_eq!(
+            welcome
+                .ships
+                .iter()
+                .filter(|s| s.place.frame == Frame::Station)
+                .count(),
+            2
+        );
+        let ship = welcome.ships.iter().find(|s| s.id == id).unwrap();
         assert_eq!((ship.id, ship.owner.as_str()), (id, "Alpha"));
         assert_eq!(ship.name, "Vaisseau 1 de Alpha");
         assert_eq!(ship.voxels, vec![([0, 0, 1], 7)]);
@@ -1841,14 +1895,21 @@ mod tests {
     fn a_starter_waits_on_a_pad_for_its_owner_alone() {
         let dir = temp("starter-test");
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
-        let (welcome, out) = galaxy.arrive("Alpha", false);
+        let (welcome, out, _) = galaxy.arrive("Alpha", false);
         let ship = out.expect("Alpha's ship comes out");
         assert!(ship.starter && ship.voxels.is_empty());
         assert_eq!(ship.home, Some(rules::pads()[0]));
-        assert_eq!(welcome.ships, vec![ship.clone()]);
+        assert_eq!(
+            welcome
+                .ships
+                .iter()
+                .filter(|s| s.owner == "Alpha")
+                .collect::<Vec<_>>(),
+            vec![&ship]
+        );
         let (alpha, _) = galaxy.come_aboard("Alpha", false);
         // A second one gets the next pad; their own, not Alpha's.
-        let (_, second) = galaxy.arrive("Beta", false);
+        let (_, second, _) = galaxy.arrive("Beta", false);
         let second = second.unwrap();
         assert_eq!(second.home, Some(rules::pads()[1]));
         let (beta, _) = galaxy.come_aboard("Beta", false);
@@ -1883,7 +1944,7 @@ mod tests {
                 .iter()
                 .all(|s| s.id != ship.id)
         );
-        let (back, again) = galaxy.arrive("Alpha", false);
+        let (back, again, _) = galaxy.arrive("Alpha", false);
         assert_eq!(again.unwrap().id, ship.id);
         assert!(back.ships.iter().any(|s| s.id == ship.id));
         std::fs::remove_dir_all(dir).ok();
@@ -2091,7 +2152,7 @@ mod tests {
 
         // Later, another: it is there, and their ship comes down beside it.
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
-        let (welcome, _) = galaxy.arrive("Beta", false);
+        let (welcome, _, _) = galaxy.arrive("Beta", false);
         let base = welcome.ships.iter().find(|s| s.id == id).unwrap();
         assert!(base.base && base.owner == "Alpha" && base.place.frame == site);
         assert_eq!(base.voxels.len(), 2);
@@ -2134,7 +2195,7 @@ mod tests {
 
         // The server restarted meanwhile: at the controls again, out there.
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
-        let (welcome, out) = galaxy.arrive("Alpha", false);
+        let (welcome, out, _) = galaxy.arrive("Alpha", false);
         let out = out.unwrap();
         assert_eq!((out.place, out.pilot.as_deref()), (far, Some("Alpha")));
         assert!(welcome.ships.contains(&out));
@@ -2238,7 +2299,7 @@ mod tests {
     fn a_ship_lands_is_left_and_climbs_again() {
         let dir = temp("landing-test");
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 9).unwrap();
-        let (welcome, _) = galaxy.arrive(TESTING, false);
+        let (welcome, _, _) = galaxy.arrive(TESTING, false);
         let b = galaxy
             .nav
             .beacons
@@ -2292,7 +2353,7 @@ mod tests {
         // Gone and back: deep in the station again, the ship on a pad, the bookmarks kept.
         galaxy.let_go(me, TESTING);
         galaxy.leave(me);
-        let (again, _) = galaxy.arrive(TESTING, false);
+        let (again, _, _) = galaxy.arrive(TESTING, false);
         assert_eq!(again.place.unwrap().position, deep);
         assert_eq!(again.bookmarks, vec![4]);
         assert_eq!(galaxy.ships[&id].place.frame, Frame::Station);

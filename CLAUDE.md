@@ -195,6 +195,14 @@ The project will be renamed (probably "Big Rip").
   sky), hoppers going by leaps, eight-legged stilts and clawed crabs; one to three pairs of eyes,
   feelers, spiked tails, six coat patterns; 13, 12 and 8 species a world by size. Capture
   `wild:<size>:<plan>` looks at one of a plan.
+- 2026-12-23: "Special" (`SPECIAL`) always starts on their own platform round TRAPPIST-1 e, their
+  ship beside them: a base in the frame of the last beacon (`nav::Anchor::Platform`,
+  `Frame::platform()`; new beacons go after the others, saves keep them by number), protocol 20. Its
+  12 experiments of logic blocks are written in `mmo_protocol::platform` with their small ships
+  (`toys`), the same on both sides: only changes travel and are saved. Changing the plan: raise
+  `platform::PLAN`, which builds it anew. Its circuits rest while nobody is there; obstacle sensors
+  of a station or a base see people too. Capture `platform` (`--name Special`): every experiment,
+  the door on foot, in and out of the ship.
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status

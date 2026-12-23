@@ -454,7 +454,7 @@ fn prompt(
     time: Res<Time>,
     session: Res<Session>,
     helm: Option<Res<Helm>>,
-    compas: Option<Res<crate::compas::Compas>>,
+    (compas, activator): (Option<Res<crate::compas::Compas>>, Res<crate::logic::Aimed>),
     players: Query<(&Transform, &Footing), With<Player>>,
     ships: Query<(&Ship, &Transform), Without<Player>>,
     flown: Query<&Ship, With<Helmed>>,
@@ -491,6 +491,7 @@ fn prompt(
         .into();
     } else if helm.ship.is_none()
         && !building
+        && !activator.0
         && let Ok((body, footing)) = players.single()
         && let Some(ship) = crate::ship::in_reach(
             ships

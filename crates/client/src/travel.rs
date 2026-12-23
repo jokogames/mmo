@@ -387,6 +387,13 @@ impl Autopilot {
                     .collect();
                 Phase::Leaving
             }
+            // Straight up from Special's platform, not through it.
+            Some(Leg::Warp(_) | Leg::Leap(_))
+                if frame == Frame::platform() && at.length() < 150.0 && at.y < 100.0 =>
+            {
+                self.waypoints = vec![at.with_y(140.0)];
+                Phase::Leaving
+            }
             Some(Leg::Warp(_) | Leg::Leap(_)) => Phase::Align,
         };
     }
@@ -566,6 +573,13 @@ impl Autopilot {
                     self.phase = Phase::Align;
                     return Some((Vec3::ZERO, at.rotation, false));
                 };
+                if frame == Frame::platform() {
+                    // Straight up, level: its nose has no room to turn so near the deck.
+                    if at.translation.y > next.y {
+                        self.waypoints.clear();
+                    }
+                    return Some((at.rotation.inverse() * Vec3::Y, at.rotation, false));
+                }
                 if next.distance(at.translation) < CORNER * 0.5 {
                     self.waypoints.remove(0);
                 }

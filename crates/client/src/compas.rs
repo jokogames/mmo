@@ -16,7 +16,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use mmo_protocol::{ClientMessage, MAX_BASE_REACH, VoxelEdit};
 
-use crate::ship::{Ship, ShipGrid, place_of, within_reach};
+use crate::ship::{Ship, ShipGrid, place_in, within_reach};
 use mmo_protocol::nav::{Frame, Site};
 
 use crate::avatar::{COMPAS_DOCK, DockedCompas, HIP};
@@ -175,8 +175,8 @@ fn toggle(
     let Ok((player, body, footing)) = players.single() else {
         return;
     };
-    // Aboard the station, or on the ground of a world.
-    if !matches!(footing.frame, Frame::Station | Frame::Ground { .. }) {
+    // Aboard the station, on Special's platform, or on the ground of a world.
+    if !footing.frame.has_deck() && !matches!(footing.frame, Frame::Ground { .. }) {
         return;
     }
     compas.active = !compas.active;
@@ -491,11 +491,11 @@ fn new_ship(
     feet: Query<&Footing, With<Player>>,
     bodies: Bodies,
 ) {
-    // (Ships are built at the station.)
-    let aboard = feet.single().is_ok_and(|f| f.frame == Frame::Station);
-    if !compas.active || !aboard || !keys.just_pressed(KeyCode::KeyN) {
+    // (Ships are built at the station, or on Special's platform.)
+    let here = feet.single().map(|f| f.frame).ok().filter(|f| f.has_deck());
+    let Some(here) = here.filter(|_| compas.active && keys.just_pressed(KeyCode::KeyN)) else {
         return;
-    }
+    };
     let quarter = std::f32::consts::FRAC_PI_2;
     let turn = Quat::from_rotation_y((rig.yaw / quarter).round() * quarter);
     let ahead = compas.at + look_of(&rig) * Vec3::NEG_Z * 2.0;
@@ -516,7 +516,7 @@ fn new_ship(
     };
     if let Some(connection) = &connection {
         connection.send(ClientMessage::NewShip {
-            place: place_of(&Transform::from_translation(at).with_rotation(turn)),
+            place: place_in(&Transform::from_translation(at).with_rotation(turn), here),
             drone,
         });
     }

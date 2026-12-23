@@ -213,7 +213,7 @@ fn plate(
         ),
         None => {
             if let Ok((_, footing)) = players.single()
-                && let Frame::Ground { body, .. } = footing.frame
+                && let Frame::Ground { body, .. } | Frame::Beacon(body) = footing.frame
             {
                 let name = cosmos.nav.beacon(body).map_or("", |b| b.name(french()));
                 set_text(&mut place, name);
@@ -445,19 +445,20 @@ fn room_title(
     deck: Res<Deck>,
     toasts: Res<Toasts>,
     autopilot: Res<Autopilot>,
-    players: Query<&Transform, With<Player>>,
+    players: Query<(&Transform, &Footing), With<Player>>,
     flown: Query<(), With<Helmed>>,
     mut titles: Query<(&mut Text, &mut TextColor, &mut TextShadow), With<RoomTitle>>,
     mut lines: Query<(&mut Node, &mut BackgroundColor), With<RoomLine>>,
     mut last: Local<(&'static str, f64)>,
 ) {
-    let (Ok(player), Ok((mut text, mut color, mut shadow)), Ok((mut line, mut lit))) =
+    let (Ok((player, footing)), Ok((mut text, mut color, mut shadow)), Ok((mut line, mut lit))) =
         (players.single(), titles.single_mut(), lines.single_mut())
     else {
         return;
     };
     let now = time.elapsed_secs_f64();
     if flown.is_empty()
+        && footing.frame == Frame::Station
         && let Some((room, titled)) = crate::station::room_here(&deck, player.translation)
         && room != last.0
     {

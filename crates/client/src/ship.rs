@@ -158,9 +158,10 @@ pub struct Ship {
 }
 
 impl Ship {
-    /// Whether it is this player's own ship, waiting for them at the station or where it landed.
+    /// Whether it is this player's own ship, waiting for them at the station, at Special's
+    /// platform or where it landed.
     pub fn waits_for(&self, name: &str) -> bool {
-        let down = matches!(self.frame, Frame::Station | Frame::Ground { .. });
+        let down = self.frame.has_deck() || matches!(self.frame, Frame::Ground { .. });
         self.starter && self.owner == name && down && self.warp.is_none()
     }
 }
@@ -406,7 +407,15 @@ fn spawn_ship(
         paints.new_grid()
     };
     let starter = ship.starter.then(mmo_protocol::starter::starter_ship);
-    for &(at, voxel) in starter.as_ref().unwrap_or(&ship.voxels) {
+    let platform = ship.platform.then(|| {
+        let (voxels, _) = mmo_protocol::platform::changed(&ship.voxels, &[]);
+        voxels.into_iter().collect::<Vec<_>>()
+    });
+    for &(at, voxel) in starter
+        .as_ref()
+        .or(platform.as_ref())
+        .unwrap_or(&ship.voxels)
+    {
         if (voxel as usize) < paints.core as usize && voxel != 0 {
             grid.set(IVec3::from_array(at), voxel);
         }
@@ -734,7 +743,7 @@ fn take_or_leave(
     time: Res<Time>,
     connection: Option<Res<Connection>>,
     session: Res<Session>,
-    deck: Res<Deck>,
+    (deck, activator): (Res<Deck>, Res<crate::logic::Aimed>),
     mut helm: ResMut<Helm>,
     mut rig: ResMut<crate::player::CameraRig>,
     compas: Option<Res<crate::compas::Compas>>,
@@ -752,7 +761,7 @@ fn take_or_leave(
         .and_then(|e| ships.get(e).ok())
         .is_some_and(|(_, s, ..)| matches!(s.frame, Frame::Ground { .. }) && s.warp.is_none());
     let pressed = keys.just_pressed(KeyCode::KeyF)
-        || ((helm.ship.is_none() || landed) && keys.just_pressed(KeyCode::KeyE))
+        || ((helm.ship.is_none() && !activator.0 || landed) && keys.just_pressed(KeyCode::KeyE))
         || (landed && autopilot.phase == Phase::StepOut);
     if !pressed || compas.is_some_and(|c| c.active) {
         return;
@@ -794,7 +803,7 @@ fn take_or_leave(
             autopilot.landed(now);
             return;
         }
-        if ship.frame != Frame::Station || ship.warp.is_some() {
+        if !ship.frame.has_deck() || ship.warp.is_some() {
             helm.said = Some((
                 t(
                     "Nowhere to step off out here: back to the station first",
@@ -806,17 +815,33 @@ fn take_or_leave(
             return;
         }
         // On the ship's top, straight over its core: the first place the body fits.
-        let others = ships_in(Frame::Station, &ships);
+        let aboard = ship.frame == Frame::Station;
+        let others = ships_in(ship.frame, &ships);
         let core = at.translation;
         let out = (0..400)
             .map(|k| core + Vec3::Y * (k as f32 * 0.25 - 0.5))
-            .find(|p| !blocked(*p, &insides.grid, &others));
-        match out.filter(|p| deck.on_deck(p.x, p.z, 0.35) && p.y > -2.0) {
+            .find(|p| {
+                if aboard {
+                    !blocked(*p, &insides.grid, &others)
+                } else {
+                    !in_ships(*p, &others)
+                }
+            });
+        let over = |p: &Vec3| {
+            p.y > -2.0
+                && if aboard {
+                    deck.on_deck(p.x, p.z, 0.35)
+                } else {
+                    mmo_protocol::platform::is_over(p.to_array())
+                }
+        };
+        match out.filter(over) {
             Some(p) => {
                 send(ClientMessage::ShipMoved {
                     ship: ship.id,
-                    place: place_of(at),
+                    place: place_in(at, ship.frame),
                 });
+                *footing = Footing::new(ship.frame);
                 send(ClientMessage::Pilot { ship: None });
                 helm.ship = None;
                 body.translation = p;
@@ -1444,7 +1469,11 @@ fn warp_along(
             ship.target = None;
             *at = transform_of(&arrival);
             let boosted = warp.way == nav::Way::Boost;
-            if boosted && let Some(nose) = ship.nose.take() {
+            // (Before Special's platform, it faces it.)
+            if boosted
+                && let Some(nose) = ship.nose.take()
+                && arrival.frame != Frame::platform()
+            {
                 // Turned as it came.
                 let (_, frame) = cosmos.nav.frame_at(arrival.frame, universe);
                 at.rotation = (dquat(frame).inverse() * nose).normalize();
@@ -1613,6 +1642,12 @@ fn place_in_frames(
     for (entity, mut footing, parent, player) in &mut people {
         let wanted = match footing.frame {
             Frame::Station => (cosmos.shown == nav::SOL).then_some(station),
+            // (Special's platform: where its beacon's ships are.)
+            Frame::Beacon(id) => frames
+                .beacons
+                .get(&id)
+                .copied()
+                .filter(|e| beacons.contains(*e)),
             frame => frame_of(&mut commands, &mut frames, frame),
         };
         if footing.there != wanted.is_some() {

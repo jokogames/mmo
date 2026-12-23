@@ -25,6 +25,8 @@ use super::{Galaxy, ShipRecord};
 const VOXEL: f32 = 0.25;
 /// Voxels tested against what stands round a ship moved, at most.
 const PROBES: usize = 600;
+/// How wide someone on foot is to a sensor, from their middle, metres.
+const SOMEONE: f32 = 0.45;
 /// How far a ship goes at once where there is something to run into, metres.
 const STEP: f32 = 0.6;
 /// How far from its core a ship's voxels are at most, metres.
@@ -228,7 +230,32 @@ fn into_the_rock(before: V3, after: V3, radius: f32) -> bool {
         && far < distance(before, ASTEROID_CENTER)
 }
 
+/// Whether a beam meets someone standing there (their feet), before what stops it.
+fn meets_someone(beam: &Beam, feet: V3) -> bool {
+    [0.4, 0.8, 1.2, 1.6].iter().any(|high| {
+        let to = [
+            feet[0] - beam.from[0],
+            feet[1] + high - beam.from[1],
+            feet[2] - beam.from[2],
+        ];
+        let along = (0..3).map(|i| to[i] * beam.way[i]).sum::<f32>();
+        let foot = beam.way.map(|c| c * along.clamp(0.0, beam.reach));
+        distance(to, foot) < SOMEONE
+    })
+}
+
 impl Galaxy {
+    /// Whether a ship or a base has a voxel there, but a door open.
+    fn full(&self, id: u64, at: Cell) -> bool {
+        self.ships.get(&id).is_some_and(|s| {
+            solid(s, at)
+                && !self
+                    .circuits
+                    .get(&Some(id))
+                    .is_some_and(|c| c.is_on(at) && c.kind(at).is_none())
+        })
+    }
+
     /// The paint of a block of the station's or of a ship's.
     fn block(&self, of: Option<u64>, at: Cell) -> Option<u8> {
         match of {
@@ -261,9 +288,12 @@ impl Galaxy {
                 (Frame::Station, from, way, None)
             }
             Some(id) => {
-                let ship = self.ships.get(&id).filter(|_| self.adrift(id))?;
+                let ship = self.ships.get(&id).filter(|s| {
+                    // (A base on a world has nothing round it that flies.)
+                    self.adrift(id) || s.base && s.place.frame.has_deck()
+                })?;
                 let start = [0, 1, 2].map(|i| at[i] as f32 * VOXEL + way[i] * VOXEL * 0.51);
-                let own = laser::meets(start, way, range, VOXEL, |c| solid(ship, c));
+                let own = laser::meets(start, way, range, VOXEL, |c| self.full(id, c));
                 let from = out_of(&ship.place, start);
                 let way = turn(ship.place.rotation, way);
                 (ship.place.frame, from, way, own)
@@ -308,7 +338,7 @@ impl Galaxy {
             .ships
             .iter()
             .filter(|(id, s)| {
-                s.place.frame == beam.frame && !s.base && beam.of != Some(**id) && self.seen(**id)
+                s.place.frame == beam.frame && beam.of != Some(**id) && self.seen(**id)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -325,7 +355,7 @@ impl Galaxy {
             }
             let from = into(&ship.place, beam.from);
             let way = turn_back(ship.place.rotation, beam.way);
-            let hit = laser::meets(from, way, beam.reach, VOXEL, |c| solid(ship, c));
+            let hit = laser::meets(from, way, beam.reach, VOXEL, |c| self.full(id, c));
             if let Some((_, far)) = hit
                 && first.is_none_or(|(_, f)| far < f)
             {
@@ -343,9 +373,9 @@ impl Galaxy {
         let near = self
             .ships
             .iter()
-            .filter(|(other, s)| **other != id && s.place.frame == place.frame && !s.base)
+            .filter(|(other, s)| **other != id && s.place.frame == place.frame)
             .filter(|(_, s)| {
-                distance(s.place.position, place.position) < far + FARTHEST_VOXEL * 2.0
+                s.base || distance(s.place.position, place.position) < far + FARTHEST_VOXEL * 2.0
             })
             .map(|(other, _)| *other)
             .collect::<Vec<_>>();
@@ -375,7 +405,7 @@ impl Galaxy {
             .ships
             .iter()
             .filter(|(other, s)| {
-                **other != id && s.place.frame == place.frame && !s.base && self.seen(**other)
+                **other != id && s.place.frame == place.frame && self.seen(**other)
             })
             .map(|(other, _)| *other)
             .collect();
@@ -385,15 +415,17 @@ impl Galaxy {
             distance(ship.place.position, place.position) < room
                 && probes
                     .iter()
-                    .any(|p| solid(ship, cell_of(into(&ship.place, *p))))
+                    .any(|p| self.full(other, cell_of(into(&ship.place, *p))))
         })
     }
 
     /// What the sensors asked to look see now: to be worked out before the logic's own tick.
     pub fn tick_senses(&mut self) {
+        let resting = self.resting();
         let asked: Vec<(Option<u64>, Cell, Kind)> = self
             .circuits
             .iter()
+            .filter(|(of, _)| !resting.contains(of))
             .flat_map(|(of, c)| c.sensors().map(|(at, kind)| (*of, at, kind)))
             .collect();
         for (of, at, kind) in asked {
@@ -421,8 +453,16 @@ impl Galaxy {
                 return false;
             };
             // (What it stands on is no obstacle.)
+            // (What does not fly sees people too: for doors.)
+            let flies = of.is_some_and(|id| self.ships.get(&id).is_some_and(|s| !s.base));
             return matches!(beam.stopped, Some(Stop::Wall | Stop::Rock))
-                || self.met(&beam).is_some();
+                || self.met(&beam).is_some()
+                || !flies
+                    && self.present.values().any(|p| {
+                        p.frame == beam.frame
+                            && meets_someone(&beam, p.from)
+                            && !self.pilots.values().any(|name| *name == p.name)
+                    });
         }
         // The others are a ship's own.
         let Some((id, ship)) = of.and_then(|id| Some((id, self.ships.get(&id)?))) else {
@@ -537,12 +577,15 @@ impl Galaxy {
     /// A tick of what moves the ships nobody flies, lasers and their own drives: where they are
     /// now and what their holds have, to tell everyone.
     pub fn tick_moves(&mut self) -> Vec<ServerMessage> {
+        let resting = self.resting();
         let firing: Vec<(Option<u64>, Cell)> = self
             .circuits
             .iter()
+            .filter(|(of, _)| !resting.contains(of))
             .flat_map(|(of, c)| c.firing().map(|at| (*of, at)))
             .collect();
-        let driven = self.driven();
+        let mut driven = self.driven();
+        driven.retain(|id| !resting.contains(&Some(*id)));
         if firing.is_empty() && driven.is_empty() && self.drifts.is_empty() {
             return Vec::new();
         }
