@@ -342,6 +342,16 @@ async fn aboard(
                     println!("{address}: {name}: move refused {place:?}");
                 }
             }
+            Ok(ClientMessage::Lift { to }) => {
+                let place = galaxy.lock().await.lift(presence, name, to);
+                if let Some(place) = place {
+                    news.send((presence, ServerMessage::Walked { presence, place }))
+                        .ok();
+                    write
+                        .send(Message::text(encode(&ServerMessage::Lifted { place })))
+                        .await?;
+                }
+            }
             Ok(ClientMessage::QuestDone { quest }) => {
                 println!("{address}: {name} completed quest {quest}");
                 galaxy.lock().await.quest_done(name, &quest);

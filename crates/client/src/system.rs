@@ -15,8 +15,9 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use mmo_protocol::nav::{self, Anchor, BELTS, Belt, Body, MOONS};
 use mmo_protocol::terrain::Terrain;
-use mmo_protocol::{Planet, PlanetKind};
+use mmo_protocol::{Planet, PlanetKind, StarKind};
 
+use crate::astro::Astro;
 use crate::atmosphere::Atmospheres;
 use crate::blocks::{self, Blocks};
 use crate::graphics::{DrawnIf, Param};
@@ -76,6 +77,10 @@ struct FarStar(Vec3);
 #[derive(Component)]
 struct Starlight;
 
+/// Where the system's light comes from: its star, or what glows round it.
+#[derive(Component)]
+struct LightFrom;
+
 /// A star system's body that turns on itself.
 #[derive(Component)]
 struct Turning(Body);
@@ -85,7 +90,7 @@ struct Turning(Body);
 #[derive(Resource, Default)]
 pub struct Frames {
     pub drawn: Option<usize>,
-    pub beacons: HashMap<u16, Entity>,
+    pub beacons: HashMap<u32, Entity>,
     pub open: HashMap<nav::Frame, Entity>,
 }
 
@@ -116,6 +121,7 @@ fn switch_system(
     meshes: ResMut<Assets<Mesh>>,
     materials: ResMut<Assets<StandardMaterial>>,
     atmospheres: Atmospheres,
+    astro: Astro,
 ) {
     if frames.drawn.is_none_or(|d| d == cosmos.shown) {
         return;
@@ -135,6 +141,7 @@ fn switch_system(
         meshes,
         materials,
         atmospheres,
+        astro,
     );
 }
 
@@ -147,12 +154,33 @@ pub fn spawn_system(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut atmospheres: Atmospheres,
+    mut astro: Astro,
 ) {
     let shown = cosmos.shown;
     let system = cosmos.system();
     let now = session.universe_time(&time);
-    let star_color = rgb(system.star.color);
-    let star_radius = system.star.radius as f32;
+    let lit_by = cosmos.lit_by();
+    // The disc of a black hole gives some light; a quiet one alone, none but the sky's.
+    let (light_color, light) = match (lit_by, system.star.kind) {
+        (Some((star, _)), _) => (rgb(star.color), 9_000.0),
+        (None, StarKind::BlackHole { feeding: true }) => (rgb(system.star.color), 5_000.0),
+        _ => (Color::WHITE, 250.0),
+    };
+    // A ball of light: the hot ones are what they are, black holes nothing at all.
+    let mut ball = |star: &mmo_protocol::Star, meshes: &mut Assets<Mesh>| {
+        (
+            Mesh3d(meshes.add(blocks::ball(star.radius as f32, 34, 0.55).mesh())),
+            MeshMaterial3d(materials.add(StandardMaterial {
+                // (Far brighter than white: the lens darkens for it, see `lens.rs`.)
+                base_color: Color::LinearRgba(rgb(star.color).to_linear() * STAR_LIGHT),
+                unlit: true,
+                ..default()
+            })),
+            // (It is what gives the light: it would shade everything.)
+            bevy::light::NotShadowCaster,
+        )
+    };
+    let dark = |star: &mmo_protocol::Star| matches!(star.kind, StarKind::BlackHole { .. });
     let mut frames = Frames {
         drawn: Some(shown),
         beacons: HashMap::new(),
@@ -164,34 +192,64 @@ pub fn spawn_system(
         .spawn((
             InGame,
             SystemThing,
-            Star,
             Gravity {
                 mu: system.star.mu(),
                 radius: system.star.radius,
             },
             WorldPos(DVec3::ZERO),
             WorldVel(DVec3::ZERO),
-            Mesh3d(meshes.add(blocks::ball(star_radius, 34, 0.55).mesh())),
-            MeshMaterial3d(materials.add(StandardMaterial {
-                // (Far brighter than white: the lens darkens for it, see `lens.rs`.)
-                base_color: Color::LinearRgba(star_color.to_linear() * STAR_LIGHT),
-                unlit: true,
-                ..default()
-            })),
             Transform::default(),
             Visibility::default(),
-            // (It is what gives the light: it would shade everything.)
-            bevy::light::NotShadowCaster,
         ))
         .id();
+    if !dark(&system.star) {
+        commands
+            .entity(star)
+            .insert((Star, ball(&system.star, &mut meshes)));
+    }
+    if lit_by.is_none_or(|(_, other)| other.is_none()) {
+        commands.entity(star).insert(LightFrom);
+    }
+    let mut stars = vec![(star, &system.star)];
+    // The others that go round it.
+    for (index, companion) in system.companions.iter().enumerate() {
+        let state = system.companion_state(index, now);
+        let mut body = commands.spawn((
+            InGame,
+            SystemThing,
+            Gravity {
+                mu: companion.star.mu(),
+                radius: companion.star.radius,
+            },
+            Rails::Companion(index),
+            WorldPos(dvec(state.position)),
+            WorldVel(dvec(state.velocity)),
+            Transform::default(),
+            Visibility::default(),
+        ));
+        if !dark(&companion.star) {
+            body.insert(ball(&companion.star, &mut meshes));
+        }
+        if lit_by.is_some_and(|(_, other)| other == Some(index)) {
+            body.insert((Star, LightFrom));
+        }
+        stars.push((body.id(), &companion.star));
+    }
+    for (entity, star) in stars {
+        let mut entity = commands.entity(entity);
+        astro.on_star(&mut entity, star, now, &mut meshes, &mut materials);
+    }
+    if let Some(cloud) = &system.cloud {
+        commands.spawn((InGame, SystemThing, astro.cloud(cloud, &mut meshes)));
+    }
 
     commands.spawn((
         InGame,
         SystemThing,
         Starlight,
         DirectionalLight {
-            color: star_color,
-            illuminance: 9_000.0,
+            color: light_color,
+            illuminance: light,
             // The station's hull stands between the Sun and its deck: without shadows the Sun
             // would light everything aboard from beneath.
             shadow_maps_enabled: true,
@@ -322,11 +380,10 @@ pub fn spawn_system(
         perceptual_roughness: 0.95,
         ..default()
     });
-    for (id, beacon) in cosmos.nav.beacons.iter().enumerate() {
-        if beacon.system != shown || beacon.anchor == Anchor::Station {
+    for (id, beacon) in cosmos.nav.beacons_of(shown) {
+        if beacon.anchor == Anchor::Station {
             continue;
         }
-        let id = id as u16;
         let (at, turn) = cosmos.nav.frame_at(nav::Frame::Beacon(id), now);
         let mut frame = commands.spawn((
             InGame,
@@ -615,7 +672,7 @@ fn turn_bodies(
 /// The star is a point, but a directional light aimed from it at what the camera looks at lights
 /// everything there as the star would.
 fn aim_starlight(
-    stars: Query<&Transform, (With<Star>, Without<Starlight>)>,
+    stars: Query<&Transform, (With<LightFrom>, Without<Starlight>)>,
     mut light: Query<&mut Transform, With<Starlight>>,
 ) {
     let (Ok(star), Ok(mut light)) = (stars.single(), light.single_mut()) else {

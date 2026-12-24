@@ -492,7 +492,7 @@ enum Opens {
     Navigation,
     Help,
     Settings,
-    Quit,
+    Menu,
 }
 
 /// How high the panels stand over the buttons.
@@ -533,7 +533,7 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
             &icons,
             Opens::Settings,
             Icon::Sliders,
-            t("Graphics", "Graphismes"),
+            t("Settings", "Paramètres"),
             "O",
             32.0,
         ));
@@ -547,14 +547,10 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
         ));
         side.spawn(great_button(
             &icons,
-            Opens::Quit,
+            Opens::Menu,
             Icon::Power,
-            if cfg!(target_arch = "wasm32") {
-                t("Leave", "Quitter")
-            } else {
-                t("Quit", "Quitter")
-            },
-            "",
+            "Menu",
+            t("Esc", "Échap"),
             32.0,
         ));
     });
@@ -649,7 +645,7 @@ fn open_panels(
     mut settings: ResMut<Settings>,
     pressed: Query<(&Interaction, &Opens), Changed<Interaction>>,
     mut buttons: Query<(&Opens, &mut Lights, &mut BorderColor)>,
-    mut quit: crate::menu::Quit,
+    mut pause: ResMut<crate::pause::Pause>,
     compas: Option<Res<crate::compas::Compas>>,
 ) {
     let Some(mut journal) = journal else {
@@ -684,9 +680,9 @@ fn open_panels(
     }
     if pressed
         .iter()
-        .any(|(i, o)| *o == Opens::Quit && *i == Interaction::Pressed)
+        .any(|(i, o)| *o == Opens::Menu && *i == Interaction::Pressed)
     {
-        quit.now();
+        pause.open = true;
     }
     // (Its key is its own: it is open over the menu too.)
     if pressed
@@ -701,7 +697,7 @@ fn open_panels(
             Opens::Navigation => places.open,
             Opens::Help => help.open,
             Opens::Settings => settings.open,
-            Opens::Quit => false,
+            Opens::Menu => pause.open,
         };
         lights.set_if_neq(if open {
             Lights(BUTTON_LIT, BUTTON_LIT)
@@ -1142,6 +1138,14 @@ pub struct Help {
     met: Vec<Mode>,
 }
 
+impl Help {
+    /// Opened, until it is closed.
+    pub fn show(&mut self) {
+        self.open = true;
+        self.until = None;
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Foot,
@@ -1192,13 +1196,14 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
                 ),
             ),
             (
-                vec![t("Wheel", "Molette")],
-                t("Nearer, farther", "Plus près, plus loin"),
+                vec!["V", t("Wheel", "Molette")],
+                t("First or third person", "Première ou troisième personne"),
             ),
             (vec!["B"], t("Build", "Construire")),
             (vec!["X"], t("Stop the autopilot", "Arrêter le pilote auto")),
             (vec!["M"], t("Music, sound", "Musique, son")),
-            (vec!["O"], t("Graphics settings", "Paramètres graphiques")),
+            (vec!["O"], t("Settings", "Paramètres")),
+            (vec![t("Esc", "Échap")], "Menu"),
         ],
         Mode::Flight => vec![
             (moves, t("Thrust", "Poussée")),
@@ -1230,7 +1235,8 @@ fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
             ),
             (vec!["F"], t("Leave the controls", "Quitter les commandes")),
             (vec!["M"], t("Music, sound", "Musique, son")),
-            (vec!["O"], t("Graphics settings", "Paramètres graphiques")),
+            (vec!["O"], t("Settings", "Paramètres")),
+            (vec![t("Esc", "Échap")], "Menu"),
         ],
         Mode::Build => vec![
             (moves, t("Fly", "Voler")),

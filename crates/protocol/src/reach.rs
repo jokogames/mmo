@@ -7,11 +7,13 @@
 //! `FIRST + k` is `reachable()[k]`. Keep the rule as it is: saved places name systems and
 //! beacons by number.
 
+use crate::nav::{Anchor, Beacon};
 use crate::orbit::{AU, G, SOLAR_MASS, SOLAR_RADIUS};
 use crate::stars::{self, CatalogStar};
-use crate::{Orbit, Planet, PlanetKind, Star, StarSystem};
+use crate::{Orbit, Planet, PlanetKind, Source, Star, StarKind, StarSystem};
+use std::collections::HashMap;
 use std::f64::consts::TAU;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 /// The first system number of the catalogue's.
 pub const FIRST: usize = 2;
@@ -31,6 +33,127 @@ pub struct Reached {
     pub system: StarSystem,
 }
 
+/// The systems of the catalogue's other stars are numbered from here, by their star's id.
+pub const FAR: usize = 1_000_000;
+/// Their beacons, from here, [`SLOTS`] to a star.
+const FAR_BEACONS: u32 = 1 << 24;
+const SLOTS: u32 = 16;
+/// The slots of a star's planets come after its own, those of its other stars from here.
+const COMPANIONS: usize = 10;
+
+/// The system of any star of the catalogue that is not among the [`reachable`] ones, and its
+/// beacons.
+pub struct Far {
+    pub reached: Reached,
+    /// The number of its first beacon.
+    pub first: u32,
+    pub beacons: Vec<Beacon>,
+}
+
+/// The system of a far star by its number, made the first time it is asked for.
+pub fn far(system: usize) -> Option<&'static Far> {
+    static MADE: OnceLock<Mutex<HashMap<u32, &'static Far>>> = OnceLock::new();
+    let id = u32::try_from(system.checked_sub(FAR)?).ok()?;
+    let star = by_id().get(&id)?;
+    let mut made = MADE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(far) = made.get(&id) {
+        return Some(far);
+    }
+    let name: &'static str = match names().get(&id) {
+        Some(name) => name,
+        None => Box::leak(format!("AT-HYG {id}").into_boxed_str()),
+    };
+    let known = known().get(&id).cloned().unwrap_or_default();
+    let reached = Reached {
+        id,
+        name,
+        position: star.position_ly(),
+        system: self::system(system, star, name, known),
+    };
+    let beacon = |name: &str, anchor| {
+        let name: &'static str = Box::leak(name.to_string().into_boxed_str());
+        Beacon {
+            en: name,
+            fr: name,
+            system,
+            anchor,
+        }
+    };
+    let mut beacons = vec![beacon(name, Anchor::Star)];
+    let of = &reached.system;
+    for (i, p) in of.planets.iter().enumerate().take(COMPANIONS - 1) {
+        beacons.push(beacon(&p.name, Anchor::Planet(i)));
+    }
+    let left = SLOTS as usize - COMPANIONS;
+    for (i, c) in of.companions.iter().enumerate().take(left) {
+        beacons.push(beacon(&c.name, Anchor::Companion(i)));
+    }
+    let far: &'static Far = Box::leak(Box::new(Far {
+        reached,
+        first: FAR_BEACONS + id * SLOTS,
+        beacons,
+    }));
+    made.insert(id, far);
+    Some(far)
+}
+
+/// A beacon of a far star's system, by its number.
+pub fn far_beacon(beacon: u32) -> Option<&'static Beacon> {
+    let k = beacon.checked_sub(FAR_BEACONS)?;
+    far(FAR + (k / SLOTS) as usize)?
+        .beacons
+        .get((k % SLOTS) as usize)
+}
+
+/// A star of the catalogue one can go to, by its system's number.
+pub fn reached(system: usize) -> Option<&'static Reached> {
+    system
+        .checked_sub(FIRST)
+        .and_then(|k| reachable().get(k))
+        .or_else(|| far(system).map(|f| &f.reached))
+}
+
+/// The catalogue's stars by their ids.
+fn by_id() -> &'static HashMap<u32, CatalogStar> {
+    static ALL: OnceLock<HashMap<u32, CatalogStar>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        stars::Catalog::parse(stars::BRIGHT)
+            .map(|c| c.stars().map(|s| (s.id, s)).collect())
+            .unwrap_or_default()
+    })
+}
+
+/// The proper names of the stars, by their ids.
+pub fn names() -> &'static HashMap<u32, &'static str> {
+    static ALL: OnceLock<HashMap<u32, &'static str>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        stars::NAMES
+            .lines()
+            .filter_map(|l| {
+                let (id, name) = l.split_once('\t')?;
+                Some((id.parse().ok()?, name.trim()))
+            })
+            .collect()
+    })
+}
+
+/// The planets the archive knows, by the id of their star.
+fn known() -> &'static HashMap<u32, Vec<Known>> {
+    static ALL: OnceLock<HashMap<u32, Vec<Known>>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut known: HashMap<u32, Vec<Known>> = HashMap::new();
+        for line in stars::PLANETS.lines().filter(|l| !l.starts_with('#')) {
+            if let Some((star, planet)) = Known::read(line) {
+                known.entry(star).or_default().push(planet);
+            }
+        }
+        known
+    })
+}
+
 /// Every star one can go to, nearest first.
 pub fn reachable() -> &'static [Reached] {
     static ALL: OnceLock<Vec<Reached>> = OnceLock::new();
@@ -45,7 +168,8 @@ pub fn system_of_star(id: u32) -> Option<usize> {
         _ => reachable()
             .iter()
             .position(|r| r.id == id)
-            .map(|k| FIRST + k),
+            .map(|k| FIRST + k)
+            .or_else(|| by_id().contains_key(&id).then_some(FAR + id as usize)),
     }
 }
 
@@ -53,19 +177,7 @@ fn build() -> Vec<Reached> {
     let Ok(catalog) = stars::Catalog::parse(stars::BRIGHT) else {
         return Vec::new();
     };
-    let names: std::collections::HashMap<u32, &'static str> = stars::NAMES
-        .lines()
-        .filter_map(|l| {
-            let (id, name) = l.split_once('\t')?;
-            Some((id.parse().ok()?, name.trim()))
-        })
-        .collect();
-    let mut known: std::collections::HashMap<u32, Vec<Known>> = Default::default();
-    for line in stars::PLANETS.lines().filter(|l| !l.starts_with('#')) {
-        if let Some((star, planet)) = Known::read(line) {
-            known.entry(star).or_default().push(planet);
-        }
-    }
+    let (names, known) = (names(), known());
     let mut chosen: Vec<(f64, CatalogStar, &'static str)> = catalog
         .stars()
         .filter(|s| s.id != stars::SUN && s.id != stars::PROXIMA_CENTAURI)
@@ -86,7 +198,7 @@ fn build() -> Vec<Reached> {
         .into_iter()
         .enumerate()
         .map(|(k, (_, star, name))| {
-            let planets = known.remove(&star.id).unwrap_or_default();
+            let planets = known.get(&star.id).cloned().unwrap_or_default();
             Reached {
                 id: star.id,
                 name,
@@ -146,6 +258,12 @@ pub fn star_of(star: &CatalogStar) -> (Star, f64) {
             radius: radius.clamp(0.008, 900.0) * SOLAR_RADIUS,
             mass: mass * SOLAR_MASS,
             color: star.color(),
+            // Hot and no bigger than a world: what is left of a star.
+            kind: if radius < 0.03 {
+                StarKind::WhiteDwarf
+            } else {
+                StarKind::Shining
+            },
         },
         light,
     )
@@ -159,7 +277,8 @@ fn system(index: usize, at: &CatalogStar, name: &str, known: Vec<Known>) -> Star
         .enumerate()
         .filter_map(|(i, k)| real_planet(k, at.id, i, mu, light))
         .collect();
-    if planets.is_empty() {
+    let real = !planets.is_empty();
+    if !real {
         planets = made_planets(at.id, name, &star, light);
     }
     // Inside out, and never inside the star.
@@ -167,11 +286,26 @@ fn system(index: usize, at: &CatalogStar, name: &str, known: Vec<Known>) -> Star
         .retain(|p| p.orbit.a * (1.0 - p.orbit.eccentricity) > star.radius * 6.0 + p.radius * 5.0);
     planets.sort_by(|a, b| a.orbit.a.total_cmp(&b.orbit.a));
     let p = at.position_ly();
+    // The other stars there: the known ones, else one made up as often as there really is.
+    let mut companions = crate::exotic::known_companions(name);
+    if companions.is_empty() && !real {
+        let seed = mix(u64::from(at.id) ^ 0xB1_0A17);
+        let clear = (planets.last()).map_or(0.0, |p| p.orbit.a * (1.0 + p.orbit.eccentricity));
+        let draws = std::array::from_fn(|i| unit(seed, i as u64));
+        companions.extend(crate::exotic::made_companion(name, &star, clear, draws));
+    }
     StarSystem {
         index: index as u64,
         name: name.to_string(),
         galactic_position: crate::milkyway::game_to_galactocentric(p),
         star,
+        companions,
+        cloud: None,
+        source: if real || planets.is_empty() {
+            Source::Real
+        } else {
+            Source::RealStar
+        },
         planets,
     }
 }

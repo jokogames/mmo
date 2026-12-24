@@ -156,7 +156,9 @@ fn look_at_star(
         let far = to.length().max(1.0);
         let way = to / far;
         let local = eye.rotation.inverse() * way;
-        let spread = (cosmos.system().star.radius as f32 / far).min(0.99).asin();
+        let spread = (cosmos.lit_by().map_or(1.0, |(star, _)| star.radius as f32) / far)
+            .min(0.99)
+            .asin();
         if local.z < -0.02 {
             let flat = local.xy() / -local.z;
             lens.star = flat.extend(spread.tan()).extend(1.0);
@@ -228,7 +230,7 @@ fn look_at_star(
 
 /// The star's colour, its brightest part at one.
 fn star_color(cosmos: &Cosmos) -> Vec3 {
-    let c = Vec3::from_array(cosmos.system().star.color);
+    let c = Vec3::from_array(cosmos.lit_by().map_or([1.0; 3], |(star, _)| star.color));
     // (Seen through all that light, paler than it is.)
     (c / c.max_element().max(0.01))
         .powf(1.6)
@@ -290,6 +292,7 @@ fn note(
             .transform_point3(eye.translation());
         deck.room_at(from.x, from.z)
             .is_some_and(|r| from.y > 0.0 && from.y < r.ceiling)
+            || crate::station::halls::within(from)
     });
     ui::set_text(
         &mut text,

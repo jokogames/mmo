@@ -63,10 +63,15 @@ pub struct Quit<'w, 's> {
 }
 
 impl Quit<'_, '_> {
+    /// Off the station, back to the first screen.
+    pub fn to_menu(&mut self) {
+        self.commands.remove_resource::<Connection>();
+        self.next.set(Screen::Menu);
+    }
+
     pub fn now(&mut self) {
         if cfg!(target_arch = "wasm32") {
-            self.commands.remove_resource::<Connection>();
-            self.next.set(Screen::Menu);
+            self.to_menu();
         } else {
             self.exit.write(AppExit::Success);
         }
@@ -242,7 +247,7 @@ fn spawn_menu(
             root.spawn(button(ConnectButton, t("BOARD", "EMBARQUER"), true));
             root.spawn(button(
                 crate::settings::OpensSettings,
-                t("Graphics settings", "Paramètres graphiques"),
+                t("Settings", "Paramètres"),
                 false,
             ));
             // A browser tab is closed by the browser.
@@ -439,6 +444,13 @@ fn receive(
                         .resource_mut::<crate::others::OthersNews>()
                         .0
                         .push(message);
+                });
+            }
+            NetEvent::Message(message @ ServerMessage::Lifted { .. }) => {
+                commands.queue(move |world: &mut World| {
+                    world
+                        .resource_mut::<crate::station::lift::Lift>()
+                        .said(message);
                 });
             }
             NetEvent::Message(message @ ServerMessage::Gathered { .. }) => {

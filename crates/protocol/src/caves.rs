@@ -129,7 +129,7 @@ pub fn ores_of(terrain: &Terrain) -> [Ore; 3] {
 }
 
 /// The cave of a region of a face, if it has one.
-fn cave_in(terrain: &Terrain, body: u16, face: u8, a: u32, b: u32) -> Option<Cave> {
+fn cave_in(terrain: &Terrain, body: u32, face: u8, a: u32, b: u32) -> Option<Cave> {
     let n = Terrain::columns(terrain.deepest());
     let regions = n >> SPAN;
     if a >= regions || b >= regions {
@@ -198,7 +198,7 @@ pub fn near_a_cave(terrain: &Terrain, dir: V3, room: f64) -> bool {
 }
 
 /// The caves within `reach` metres of a direction (`reach` well under a region's width).
-pub fn caves_near(terrain: &Terrain, body: u16, dir: V3, reach: f64) -> Vec<Cave> {
+pub fn caves_near(terrain: &Terrain, body: u32, dir: V3, reach: f64) -> Vec<Cave> {
     if !has_caves(terrain) {
         return Vec::new();
     }
@@ -494,18 +494,18 @@ mod tests {
     use super::*;
     use crate::nav::Nav;
 
-    fn proxima_b() -> (u16, Terrain) {
+    fn proxima_b() -> (u32, Terrain) {
         let nav = Nav::new();
         let id = nav
             .beacons
             .iter()
             .position(|b| b.en == "Proxima b")
-            .unwrap() as u16;
+            .unwrap() as u32;
         let (_, _, terrain) = nav.body(id).unwrap();
         (id, terrain)
     }
 
-    fn some_cave(terrain: &Terrain, body: u16) -> Cave {
+    fn some_cave(terrain: &Terrain, body: u32) -> Cave {
         let (face, a, b) = region_of(terrain, [0.3, 0.9, 0.3]);
         (0..40)
             .find_map(|k| cave_in(terrain, body, face, a + k, b))

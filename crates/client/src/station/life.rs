@@ -42,160 +42,53 @@ pub struct RoomLight(usize);
 #[derive(Component)]
 pub struct DoorName(usize);
 
-/// The colours of someone's clothes: coat, trim, legs.
-fn clothes(role: Role) -> [[f32; 3]; 3] {
+/// The colours of someone's clothes (sRGB): coat, trim, gloves (none: bare hands).
+fn clothes(role: Role) -> ([f32; 3], [f32; 3], Option<[f32; 3]>) {
+    let dark = [0.14, 0.14, 0.16];
     match role {
-        Role::Explorer => [[0.03, 0.06, 0.2], [0.75, 0.5, 0.15], [0.12, 0.12, 0.14]],
-        Role::Scientist => [[0.8, 0.82, 0.86], [0.1, 0.6, 0.85], [0.08, 0.1, 0.16]],
-        Role::Technician => [[0.7, 0.24, 0.03], [0.06, 0.06, 0.07], [0.1, 0.1, 0.11]],
-        Role::Medic => [[0.75, 0.82, 0.78], [0.05, 0.6, 0.25], [0.4, 0.55, 0.48]],
-        Role::Steward => [[0.22, 0.02, 0.2], [0.8, 0.1, 0.65], [0.03, 0.03, 0.04]],
-        Role::Resident => [[0.05, 0.28, 0.27], [0.6, 0.52, 0.38], [0.2, 0.17, 0.13]],
+        Role::Explorer => ([0.18, 0.26, 0.46], [0.87, 0.72, 0.42], Some(dark)),
+        Role::Scientist => ([0.88, 0.89, 0.91], [0.3, 0.75, 0.9], None),
+        Role::Technician => ([0.82, 0.48, 0.16], [0.24, 0.25, 0.28], Some(dark)),
+        Role::Medic => (
+            [0.86, 0.91, 0.88],
+            [0.2, 0.75, 0.48],
+            Some([0.8, 0.86, 0.9]),
+        ),
+        Role::Steward => ([0.42, 0.14, 0.4], [0.86, 0.5, 0.78], None),
+        Role::Resident => ([0.24, 0.5, 0.48], [0.78, 0.72, 0.62], None),
     }
 }
 
-/// Four looks: skin, hair.
-const LOOKS: [[[f32; 3]; 2]; 4] = [
-    [[0.6, 0.32, 0.2], [0.05, 0.03, 0.02]],
-    [[0.28, 0.13, 0.07], [0.012, 0.01, 0.01]],
-    [[0.72, 0.45, 0.32], [0.4, 0.2, 0.06]],
-    [[0.45, 0.22, 0.11], [0.35, 0.35, 0.37]],
-];
+/// How many looks people have.
+const LOOKS: usize = 6;
 
 /// Someone's body, standing on y = 0 and facing -z, all in one mesh.
-fn body(role: Role, pose: Pose, look: usize) -> Option<Mesh> {
-    let [coat, trim, legs] = clothes(role);
-    let [skin, hair] = LOOKS[look % LOOKS.len()];
-    let boots = [0.02, 0.02, 0.025];
-    let mut whole: Option<Mesh> = None;
-    let mut add = |mesh: Mesh, color: [f32; 3], at: Transform| {
-        let count = mesh.count_vertices();
-        let mesh = mesh.transformed_by(at).with_inserted_attribute(
-            Mesh::ATTRIBUTE_COLOR,
-            vec![[color[0], color[1], color[2], 1.0]; count],
-        );
-        match &mut whole {
-            None => whole = Some(mesh),
-            Some(whole) => {
-                // (Every piece has the same attributes: nothing to refuse.)
-                whole.merge(&mesh).ok();
-            }
-        }
-    };
-    let capsule = |radius: f32, length: f32| {
-        Capsule3d::new(radius, length)
-            .mesh()
-            .longitudes(10)
-            .latitudes(6)
-            .build()
-    };
-    let ball = |radius: f32| Sphere::new(radius).mesh().uv(12, 8);
-    let at = Transform::from_xyz;
-    // A limb from a joint to its end.
-    let limb = |from: Vec3, to: Vec3| {
-        Transform::from_translation((from + to) / 2.0)
-            .with_rotation(Quat::from_rotation_arc(Vec3::Y, (to - from).normalize()))
-    };
-
+pub(super) fn body(role: Role, pose: Pose, look: usize) -> Mesh {
+    use crate::avatar::{HAIRS, SKINS, colors, posed};
+    use crate::human::{CUTS, HIP};
+    let (coat, trim, gloves) = clothes(role);
+    let skin = SKINS[look * 5 % SKINS.len()];
+    let hair = HAIRS[(look * 3 + role as usize) % 6];
+    let colors = colors(coat, trim, skin, hair, gloves.unwrap_or(skin));
     let sitting = pose == Pose::Sitting;
-    let hip = if sitting { 0.62 } else { 0.81 };
-    for x in [-0.1, 0.1] {
-        let joint = Vec3::new(x, hip, 0.0);
-        let (knee, foot) = if sitting {
-            let knee = Vec3::new(x, hip, -0.45);
-            (knee, knee.with_y(0.12))
-        } else {
-            (joint.with_y(0.45), joint.with_y(0.12))
-        };
-        add(capsule(0.08, joint.distance(knee)), legs, limb(joint, knee));
-        add(capsule(0.085, knee.distance(foot)), boots, limb(knee, foot));
-        add(
-            ball(0.085),
-            boots,
-            at(x, 0.05, foot.z - 0.06).with_scale(Vec3::new(0.95, 0.55, 1.5)),
-        );
-    }
-    // The coat, its hem, its belt and its collar.
-    add(
-        capsule(0.19, 0.3),
-        coat,
-        at(0.0, hip + 0.36, 0.0).with_scale(Vec3::new(1.1, 1.0, 0.8)),
+    let long = matches!(role, Role::Scientist | Role::Medic) && !sitting;
+    let who = (
+        (look % 2) as u8,
+        CUTS[(look + role as usize) % CUTS.len()],
+        long,
     );
-    if !sitting {
-        let skirt = ConicalFrustum {
-            radius_top: 0.2,
-            radius_bottom: 0.27,
-            height: 0.34,
-        };
-        add(
-            skirt.mesh().resolution(12).build(),
-            coat,
-            at(0.0, hip - 0.1, 0.0).with_scale(Vec3::new(1.0, 1.0, 0.85)),
-        );
-    }
-    let ring = |radius: f32, tube: f32| {
-        Torus {
-            minor_radius: tube,
-            major_radius: radius,
-        }
-        .mesh()
-        .minor_resolution(6)
-        .major_resolution(14)
-        .build()
+    let legs = if sitting {
+        (1.571, -1.571)
+    } else {
+        (0.0, -0.03)
     };
-    add(
-        ring(0.2, 0.03),
-        trim,
-        at(0.0, hip + 0.1, 0.0).with_scale(Vec3::new(1.0, 1.5, 0.82)),
-    );
-    add(ring(0.085, 0.035), trim, at(0.0, hip + 0.61, 0.0));
-    // The head, its hair, its eyes.
-    let face = hip + 0.83;
-    add(capsule(0.05, 0.08), skin, at(0.0, hip + 0.66, 0.0));
-    add(ball(0.135), skin, at(0.0, face, 0.0));
-    add(ball(0.145), hair, at(0.0, face + 0.035, 0.03));
-    for x in [-0.045, 0.045] {
-        add(ball(0.018), boots, at(x, face + 0.01, -0.126));
-    }
-    // The arms, as they hold them: shoulder, elbow, hand.
-    for side in [-1.0f32, 1.0] {
-        let shoulder = Vec3::new(0.27 * side, hip + 0.53, 0.0);
-        let (elbow, hand) = match pose {
-            Pose::Talking if side > 0.0 => (
-                shoulder + Vec3::new(0.07, -0.26, -0.06),
-                shoulder + Vec3::new(0.06, -0.06, -0.3),
-            ),
-            Pose::Working => (
-                shoulder + Vec3::new(0.05 * side, -0.27, -0.06),
-                shoulder + Vec3::new(-0.06 * side, -0.26, -0.38),
-            ),
-            Pose::Sitting => (
-                shoulder + Vec3::new(0.04 * side, -0.27, -0.03),
-                shoulder + Vec3::new(-0.1 * side, -0.42, -0.3),
-            ),
-            _ => (
-                shoulder + Vec3::new(0.04 * side, -0.3, 0.02),
-                shoulder + Vec3::new(0.02 * side, -0.58, -0.03),
-            ),
-        };
-        add(
-            capsule(0.062, shoulder.distance(elbow)),
-            coat,
-            limb(shoulder, elbow),
-        );
-        add(
-            capsule(0.055, elbow.distance(hand)),
-            coat,
-            limb(elbow, hand),
-        );
-        add(ball(0.06), skin, Transform::from_translation(hand));
-        add(
-            ball(0.08),
-            trim,
-            Transform::from_translation(shoulder).with_scale(Vec3::new(1.2, 0.6, 1.05)),
-        );
-    }
-    whole
+    let arms = match pose {
+        Pose::Standing => [(0.02, 0.22), (-0.03, 0.16)],
+        Pose::Talking => [(0.02, 0.22), (0.45, 1.65)],
+        Pose::Working => [(0.4, 1.15), (0.36, 1.2)],
+        Pose::Sitting => [(0.45, 0.75), (0.4, 0.8)],
+    };
+    posed(&colors, who, if sitting { 0.62 } else { HIP }, legs, arms)
 }
 
 /// The station's people, each where the plan puts them.
@@ -212,11 +105,11 @@ pub fn spawn_people(
     let mut bodies: HashMap<(Role, Pose, usize), Handle<Mesh>> = HashMap::new();
     for (i, npc) in npcs.iter().enumerate() {
         // Any order will do, as long as neighbours differ.
-        let look = (i * 7 + i / 3) % LOOKS.len();
+        let look = (i * 7 + i / 3) % LOOKS;
         let key = (npc.role, npc.pose, look);
-        let mesh = bodies.entry(key).or_insert_with(|| {
-            meshes.add(body(npc.role, npc.pose, look).unwrap_or_else(|| Sphere::new(0.2).into()))
-        });
+        let mesh = bodies
+            .entry(key)
+            .or_insert_with(|| meshes.add(body(npc.role, npc.pose, look)));
         // Not all of a size.
         let tall = 0.95 + (i * 5 % 11) as f32 * 0.01;
         aboard.spawn((
@@ -365,7 +258,8 @@ pub fn near_lights(
     let eye = view_aboard(station, eye);
     let mut order: Vec<(Entity, f32)> = lights
         .iter()
-        .filter(|(_, light, _, _)| sight.room(light.0))
+        // (The halls of the giant station have their own.)
+        .filter(|(_, light, _, _)| sight.room(light.0) && !super::halls::within(eye))
         .map(|(entity, light, at, _)| {
             let room = &rooms()[light.0];
             // The room first, then the light itself.
@@ -476,6 +370,21 @@ pub fn door_names(
 /// The name of the room at a point of the deck, and whether it is a room rather than a way between
 /// rooms. None through a doorway.
 pub fn room_here(deck: &Deck, at: Vec3) -> Option<(&'static str, bool)> {
+    if !deck.on_grid(at.x, at.z) {
+        // In the giant station round the deck, or on it.
+        let name = match mmo_protocol::city::inside(at.to_array()) {
+            Some((building, ..)) => {
+                let building = &mmo_protocol::city::buildings()[building];
+                if crate::lang::french() {
+                    building.fr.as_str()
+                } else {
+                    building.en.as_str()
+                }
+            }
+            None => crate::lang::t("Outside the station", "À l'extérieur de la station"),
+        };
+        return Some((name, true));
+    }
     let room = deck
         .room_index(at.x, at.z)
         .filter(|r| *r != mmo_protocol::deck::PASSAGE)?;
@@ -663,7 +572,7 @@ mod tests {
     fn everyone_has_a_whole_body_on_the_deck() {
         for role in ROLES {
             for pose in POSES {
-                let mesh = body(role, pose, 1).unwrap();
+                let mesh = body(role, pose, 1);
                 let positions = mesh
                     .attribute(Mesh::ATTRIBUTE_POSITION)
                     .and_then(|a| a.as_float3())
@@ -672,7 +581,7 @@ mod tests {
                     .iter()
                     .fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p[1]), h.max(p[1])));
                 assert!(low.abs() < 0.03, "{pose:?}: feet at {low}");
-                let tall = if pose == Pose::Sitting { 1.6 } else { 1.8 };
+                let tall = if pose == Pose::Sitting { 1.48 } else { 1.79 };
                 assert!((high - tall).abs() < 0.1, "{pose:?}: {high} m");
                 assert_eq!(
                     mesh.attribute(Mesh::ATTRIBUTE_COLOR).unwrap().len(),

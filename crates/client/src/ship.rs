@@ -46,6 +46,7 @@ use crate::space::{Cosmos, Focus, Rails, Step, WorldPos, dquat, dvec};
 use crate::system::{Frames, ShipFrame, SystemThing};
 use crate::travel::{Autopilot, Passage, Phase};
 use crate::voxel::Solid;
+use crate::way;
 
 use crate::net::Connection;
 use crate::player::{Footing, Player, blocked, ground_under, in_ships};
@@ -934,6 +935,12 @@ struct Obstacles {
     rings: Vec<(Transform, f32, f32)>,
 }
 
+/// The box the station's deck and its rooms fill, in its frame.
+const INSIDES: (Vec3, Vec3) = (
+    Vec3::new(-125.0, -12.0, -225.0),
+    Vec3::new(140.0, 45.0, 95.0),
+);
+
 /// The obstacles of a frame at `now`.
 fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
     let mut spheres = Vec::new();
@@ -1046,11 +1053,12 @@ fn fly(
     mut passage: ResMut<Passage>,
     mut ships: Query<(&Ship, &mut Transform, Option<&ChildOf>), With<Helmed>>,
     others: Query<OtherShip, Without<Helmed>>,
-    (insides, solids, stations, fired): (
+    (insides, solids, stations, fired, graphics): (
         Query<&VoxelBody, With<Insides>>,
         Query<(&Solid, &GlobalTransform)>,
         Query<&GlobalTransform, With<Station>>,
         Res<crate::laser::Fired>,
+        Res<crate::graphics::Graphics>,
     ),
     mut players: Query<(&mut Visibility, &mut Footing), With<Player>>,
 ) {
@@ -1176,6 +1184,7 @@ fn fly(
                 dt,
                 &mut |message| send(message),
                 ship.id,
+                &|_, reach| reach,
             );
         }
         return;
@@ -1209,14 +1218,70 @@ fn fly(
             );
             let mut turn = Vec3::ZERO;
             if held && dt > 0.0 {
-                turn.x = -motion.delta.y * MOUSE / dt;
-                turn.y = -motion.delta.x * MOUSE / dt;
+                let moved = motion.delta * graphics.mouse() * MOUSE;
+                turn.x = -moved.y / dt;
+                turn.y = -moved.x / dt;
             }
             // A and E on AZERTY (Q and E on QWERTY).
             turn.z = axis(&[KeyCode::KeyQ], &[KeyCode::KeyE]) * ROLL;
             let full = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
             (wish, turn, full)
         }
+    };
+
+    // How far a way is clear before the ship: of the bodies, of the station and all that is
+    // outside it, of the other ships.
+    let spheres = obstacles(&cosmos, frame, universe);
+    let here = at.translation;
+    let own = parent.map(|p| p.parent());
+    let place = stations.single().ok().filter(|_| frame == Frame::Station);
+    let free = |way: Vec3, reach: f32| {
+        let mut clear = reach;
+        for (center, radius) in &spheres.spheres {
+            clear = clear.min(way::to_ball(here, way, *center, radius + ship.extent * 2.0));
+        }
+        for (other, s, t, _, theirs) in &others {
+            if other != entity && s.warp.is_none() && theirs.map(|p| p.parent()) == own {
+                let room = s.extent + ship.extent * 1.5;
+                clear = clear.min(way::to_ball(here, way, t.translation, room));
+            }
+        }
+        let Some(station) = place else {
+            return clear;
+        };
+        // The middle and four points about it: a ship is wide.
+        let (a, b) = way.any_orthonormal_pair();
+        let wide = ship.extent * 1.4;
+        let mut meet = |grid: &Grid, into: bevy::math::Affine3A, min: Vec3, max: Vec3| {
+            let dir = into.transform_vector3(way);
+            let middle = into.transform_point3(here);
+            let room = Vec3::splat(wide);
+            if way::through_box(middle, dir, min - room, max + room)
+                .is_none_or(|(enter, _)| enter > clear)
+            {
+                return;
+            }
+            for aside in [Vec3::ZERO, a, -a, b, -b] {
+                let from = into.transform_point3(here + aside * wide);
+                let Some((enter, leave)) = way::through_box(from, dir, min, max) else {
+                    continue;
+                };
+                let last = leave.min(clear);
+                if enter >= last {
+                    continue;
+                }
+                if let Some((cell, _)) = grid.raycast(from + dir * enter, dir, last - enter) {
+                    clear = clear.min((grid.center(cell) - from).dot(dir).max(0.0));
+                }
+            }
+        };
+        for (solid, global) in &solids {
+            let into = global.affine().inverse() * station.affine();
+            meet(&solid.grid, into, solid.min, solid.max);
+        }
+        let (min, max) = INSIDES;
+        meet(&insides.grid, bevy::math::Affine3A::IDENTITY, min, max);
+        clear
     };
 
     // The autopilot flies instead, until it is done or the pilot takes over.
@@ -1238,13 +1303,17 @@ fn fly(
             dt,
             &mut |message| send(message),
             ship.id,
+            &free,
         ) {
             wish = w;
             turn = Vec3::ZERO;
             rotation = r;
             full = f;
         }
-        if autopilot.phase == Phase::Jumping {
+        // (A leap's begins when the server takes the ship: see `news`. Begun on asking, a refusal
+        // would be a white flash for nothing.)
+        if autopilot.phase == Phase::Jumping && nav::in_portal(at.translation.to_array()) && pulled
+        {
             passage.begin(now);
         }
     } else if pulled && wish.z < 0.0 && nav::in_portal(at.translation.to_array()) {

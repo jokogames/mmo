@@ -743,7 +743,8 @@ fn make_materials(
 #[derive(Component)]
 pub struct VoxelBody {
     pub grid: Grid,
-    drawn: HashMap<IVec3, Vec<Entity>>,
+    /// What each region is drawn with: a mesh for each finish.
+    drawn: HashMap<IVec3, Vec<(Finish, Entity, Handle<Mesh>)>>,
     dirty: HashSet<IVec3>,
 }
 
@@ -857,22 +858,29 @@ pub fn redraw_bodies(
                 break;
             };
             body.dirty.remove(&region);
-            for old in body.drawn.remove(&region).unwrap_or_default() {
-                if let Ok(mut e) = commands.get_entity(old) {
+            // Its meshes are changed in place: taken down and set up again, the region would be
+            // missing for a frame, and blink at each signal of its circuits.
+            let mut old = body.drawn.remove(&region).unwrap_or_default();
+            let mut parts = Vec::new();
+            for (finish, mesh) in body.grid.region_meshes(region) {
+                budget = budget.saturating_sub(triangles(&mesh));
+                if let Some(k) = old.iter().position(|(f, ..)| *f == finish) {
+                    let part = old.swap_remove(k);
+                    if meshes.insert(&part.2, mesh).is_ok() {
+                        parts.push(part);
+                    }
+                    continue;
+                }
+                let mesh = meshes.add(mesh);
+                let mut part = commands.spawn((Mesh3d(mesh.clone()), ChildOf(entity)));
+                materials.put_on(&mut part, finish);
+                parts.push((finish, part.id(), mesh));
+            }
+            for (_, gone, _) in old {
+                if let Ok(mut e) = commands.get_entity(gone) {
                     e.despawn();
                 }
             }
-            let parts: Vec<Entity> = body
-                .grid
-                .region_meshes(region)
-                .into_iter()
-                .map(|(finish, mesh)| {
-                    budget = budget.saturating_sub(triangles(&mesh));
-                    let mut part = commands.spawn((Mesh3d(meshes.add(mesh)), ChildOf(entity)));
-                    materials.put_on(&mut part, finish);
-                    part.id()
-                })
-                .collect();
             if !parts.is_empty() {
                 body.drawn.insert(region, parts);
             }

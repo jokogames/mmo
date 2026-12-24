@@ -192,7 +192,7 @@ pub struct Fauna {
     root: Option<Entity>,
     dens: HashMap<Den, Vec<Entity>>,
     /// The species of the world whose beacon it is.
-    known: Option<(u16, [Vec<Species>; 3])>,
+    known: Option<(u32, [Vec<Species>; 3])>,
     matter: Option<[Handle<StandardMaterial>; 2]>,
 }
 
@@ -1367,7 +1367,7 @@ fn shape(
 mod tests {
     use super::*;
 
-    fn proxima_b() -> (u16, Terrain) {
+    fn proxima_b() -> (u32, Terrain) {
         let nav = nav::Nav::new();
         (0..)
             .zip(&nav.beacons)
@@ -1403,7 +1403,7 @@ mod tests {
     #[test]
     fn only_worlds_beyond_the_sun_have_life() {
         let nav = nav::Nav::new();
-        for id in 0..nav.beacons.len() as u16 {
+        for id in 0..nav.beacons.len() as u32 {
             if let Some((system, _, terrain)) = nav.body(id) {
                 assert!(!lives(system, &terrain) || system != nav::SOL);
             }

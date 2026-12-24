@@ -141,6 +141,11 @@ fn explain(
                 None => at.translation,
             };
             platform::experiment_at(at.x, at.z)
+                .map(|(i, e)| (Some(i + 1), e.name, e.words))
+                .or_else(|| {
+                    let module = mmo_protocol::research::module_at(at.x, at.z)?;
+                    Some((None, module.name, module.words))
+                })
         });
     for mut panel in &mut panels {
         panel.set_if_neq(if near.is_some() {
@@ -149,15 +154,15 @@ fn explain(
             Visibility::Hidden
         });
     }
-    let Some((number, experiment)) = near else {
+    let Some((number, name, about)) = near else {
         return;
     };
     let language = usize::from(crate::lang::french());
     for (mut text, title) in &mut texts {
-        let words = if title.0 {
-            format!("{}  ·  {}", number + 1, experiment.name[language])
-        } else {
-            experiment.words[language].to_string()
+        let words = match number {
+            Some(number) if title.0 => format!("{number}  ·  {}", name[language]),
+            None if title.0 => name[language].to_string(),
+            _ => about[language].to_string(),
         };
         if text.0 != words {
             text.0 = words;

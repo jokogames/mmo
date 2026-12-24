@@ -240,7 +240,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
         .beacons
         .iter()
         .position(|b| b.en == "Proxima b")
-        .and_then(|body| work::Great::find(&welcome.ships, body as u16));
+        .and_then(|body| work::Great::find(&welcome.ships, body as u32));
     let mut ship_place = ship.place;
     let mut feet = welcome.place.map_or(rules::ARRIVAL, |p| p.position);
     let trips = 1 + (rng.next_u64() % 4) as u32;

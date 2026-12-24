@@ -27,10 +27,15 @@
 //!   `trip:<beacon>` goes to another place (`trip:0` home, from a world's ground).
 //! - `platform` (`--name Special`): Special's platform: a picture (`<file>-<step>.png`) from where
 //!   one arrives, from over it, and at each experiment, its activators turned.
+//! - `views:<file>`: one picture (`<file>-<name>.png`) from each view a file lists (see `views`).
 //! - `from:x,y,z,yaw,pitch`: the station seen from a point outside.
 //! - `ground`: for a player left on a world, a run of some 60 m over it.
 //! - `board`: the player walks (runs) the guided way from the arrival point to the ship; how long
 //!   it took and whether the quest was done are printed. The picture is taken at the ship.
+//!
+//! `--watch <file.png>`, with any of them: every frame is compared with the ones before and after
+//! it; what shows, or is gone, for one frame only (a blink, a flash) is printed, and the frame
+//! saved as `<file>-blink<n>.png`, the one before it as `<file>-blink<n>-before.png`.
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
@@ -85,21 +90,113 @@ fn destination(scenario: &str) -> &'static str {
 /// What to open over the picture (`--show`): `settings:<page>`, `materials:<family>` (build mode,
 /// the catalogue open), `nav:<tab>[,<beacon>]` (0 the system, 1 the bookmarks, 2 the
 /// stars; the beacon picked, else the first bookmark), `menu:x,y` or
-/// `infos:x,y` (a right click there).
+/// `infos:x,y` (a right click there), `pause` (the menu of Escape).
 #[derive(Resource)]
 pub struct Show(pub Option<String>);
+
+/// Where to save the frames that blink (`--watch`).
+#[derive(Resource)]
+pub struct Watch(pub Option<String>);
+
+/// A frame seen by the watch: when, a pixel in sixteen of it, their brightness, and the picture.
+struct Seen {
+    at: f64,
+    light: Vec<u8>,
+    image: Image,
+}
+
+#[derive(Resource, Default)]
+struct Frames {
+    last: std::collections::VecDeque<Seen>,
+    /// The mean brightness when it was last printed.
+    told: f32,
+    blinks: usize,
+}
+
+/// A pixel changed by so much, and back within so much, blinks; so many of them (a share of the
+/// picture) make a blink worth telling.
+const BLINK: u8 = 26;
+const BACK: u8 = 9;
+const BLINKING: f32 = 0.002;
+
+fn watch_frames(
+    mut commands: Commands,
+    watched: Res<Watch>,
+    time: Res<Time>,
+    arrived: Res<crate::loading::Arrived>,
+) {
+    let at = time.elapsed_secs_f64() - arrived.0;
+    if watched.0.is_none() || at < 1.0 {
+        return;
+    }
+    commands.spawn(Screenshot::primary_window()).observe(
+        move |shot: On<ScreenshotCaptured>, watched: Res<Watch>, mut frames: ResMut<Frames>| {
+            let image = &shot.image;
+            let Some(data) = &image.data else {
+                return;
+            };
+            let light: Vec<u8> = data
+                .chunks_exact(image.width() as usize * 4)
+                .step_by(4)
+                .flat_map(|line| line.chunks_exact(16))
+                .map(|p| ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2])) / 3) as u8)
+                .collect();
+            let mean = light.iter().map(|v| f32::from(*v)).sum::<f32>() / light.len() as f32;
+            if (mean - frames.told).abs() > 12.0 {
+                println!("watch: at {at:.2} s, the picture's brightness is {mean:.0}");
+                frames.told = mean;
+            }
+            frames.last.push_back(Seen {
+                at,
+                light,
+                image: image.clone(),
+            });
+            if frames.last.len() < 3 {
+                return;
+            }
+            let [before, now, after] = [0, 1, 2].map(|k| &frames.last[k]);
+            let blinking = (before.light.iter().zip(&now.light).zip(&after.light))
+                .filter(|((a, b), c)| a.abs_diff(**b) > BLINK && a.abs_diff(**c) < BACK)
+                .count();
+            let share = blinking as f32 / now.light.len() as f32;
+            if share > BLINKING {
+                println!(
+                    "watch: a blink at {:.2} s, {:.1} % of the picture",
+                    now.at,
+                    share * 100.0
+                );
+                if frames.blinks < 12
+                    && let Some(path) = &watched.0
+                {
+                    for (seen, what) in [(before, "-before"), (now, "")] {
+                        let name = format!("-blink{}{what}.png", frames.blinks);
+                        if let Ok(picture) = seen.image.clone().try_into_dynamic() {
+                            picture.to_rgb8().save(path.replace(".png", &name)).ok();
+                        }
+                    }
+                }
+                frames.blinks += 1;
+            }
+            frames.last.pop_front();
+        },
+    );
+}
 
 pub struct CapturePlugin;
 
 impl Plugin for CapturePlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<Frames>().add_systems(
+            Update,
+            watch_frames.run_if(in_state(Screen::Playing).and_then(crate::loading::loaded)),
+        );
         app.add_systems(
             Update,
             (
                 scenario,
                 trip,
                 drone,
-                platform.before(crate::space::Step::Physics),
+                (platform, views).before(crate::space::Step::Physics),
                 build_house,
                 open_over,
                 capture,
@@ -241,6 +338,7 @@ fn open_over(
     mut show: ResMut<Show>,
     mut settings: ResMut<crate::settings::Settings>,
     mut context: ResMut<crate::context::Context>,
+    mut pause: ResMut<crate::pause::Pause>,
     (compas, mut belt, players, mut places): (
         Option<ResMut<crate::compas::Compas>>,
         ResMut<crate::inventory::Belt>,
@@ -263,6 +361,7 @@ fn open_over(
             settings.tab = crate::graphics::TABS[page].0;
             settings.open = true;
         }
+        ("pause", _) => pause.open = true,
         ("infos", _) if context.open.is_some() => {
             if let Some(open) = &mut context.open {
                 println!("menu: {} / {}", open.kind, open.title);
@@ -287,7 +386,7 @@ fn open_over(
             places.open = true;
             places.picked = view
                 .get(1)
-                .map(|b| *b as u16)
+                .map(|b| *b as u32)
                 .or(places.bookmarks.first().copied());
         }
         ("menu" | "infos", [x, y]) => {
@@ -313,6 +412,7 @@ fn after(scenario: &CaptureScenario) -> f64 {
         Some(s) if s.starts_with("trip") || s.starts_with("found") => 900.0,
         Some("ground") => 14.0,
         Some("drone" | "platform") => 240.0,
+        Some(s) if s.starts_with("views:") => 900.0,
         Some("cave" | "cave-out") => 30.0,
         Some("arrival") => 1.6,
         _ => 14.0,
@@ -643,6 +743,85 @@ fn platform(
         }
     } else if now - at.1 > *wait {
         println!("platform: {name}, at {:?}", body.translation);
+        if let Some(path) = &wanted.0 {
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(path.replace(".png", &format!("-{name}.png"))));
+        }
+        *at = (at.0 + 1, now, false);
+    }
+}
+
+/// `views:<file>`: from one view to the next, as the file says, a line each: a name, `walk` or
+/// `fly` (the Compas), x, y, z, yaw, pitch, and how long to wait before its picture, seconds.
+#[allow(clippy::type_complexity)]
+pub fn views(
+    mut commands: Commands,
+    time: Res<Time>,
+    arrived: Res<crate::loading::Arrived>,
+    wanted: Res<Capture>,
+    mut scenario: ResMut<CaptureScenario>,
+    (rig, compas): (
+        Option<ResMut<CameraRig>>,
+        Option<ResMut<crate::compas::Compas>>,
+    ),
+    mut players: Query<(&mut Player, &mut Transform)>,
+    mut frames: Local<u32>,
+    mut at: Local<(usize, f64, bool)>,
+    mut list: Local<Option<Vec<(String, bool, [f32; 6])>>>,
+) {
+    let Some(file) = scenario
+        .name
+        .as_deref()
+        .and_then(|s| s.strip_prefix("views:"))
+    else {
+        return;
+    };
+    let (Some(mut rig), Some(mut compas), Ok((mut player, mut body))) =
+        (rig, compas, players.single_mut())
+    else {
+        return;
+    };
+    let list = list.get_or_insert_with(|| {
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        text.lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let (name, how) = (words.next()?, words.next()?);
+                let numbers: Vec<f32> = words.filter_map(|w| w.parse().ok()).collect();
+                Some((name.into(), how == "fly", numbers.try_into().ok()?))
+            })
+            .collect()
+    });
+    let now = time.elapsed_secs_f64();
+    if now - arrived.0 < 2.0 || scenario.step >= 9 {
+        return;
+    }
+    let Some((name, flying, [x, y, z, yaw, pitch, wait])) = list.get(at.0) else {
+        if now - at.1 > 1.0 {
+            scenario.step = 9;
+        }
+        return;
+    };
+    *frames += 1;
+    if !at.2 {
+        *at = (at.0, now, true);
+        *frames = 0;
+        compas.active = false;
+        if *flying {
+            compas.fly_out(Vec3::new(*x, *y, *z));
+        } else {
+            body.translation = Vec3::new(*x, *y, *z);
+            player.velocity = Vec3::ZERO;
+            player.heading = *yaw;
+        }
+        (rig.yaw, rig.pitch) = (*yaw, *pitch);
+    } else if now - at.1 > f64::from(*wait) {
+        println!(
+            "views: {name}, at {:?}, {:.0} frames a second",
+            body.translation,
+            f64::from(*frames) / (now - at.1)
+        );
         if let Some(path) = &wanted.0 {
             commands
                 .spawn(Screenshot::primary_window())
@@ -1349,7 +1528,7 @@ fn scenario(
                 if name == "panel" {
                     // The navigation list open, Proxima picked in it.
                     pilot.panel.open = true;
-                    pilot.panel.picked = Some(id as u16);
+                    pilot.panel.picked = Some(id as u32);
                     *started = elapsed;
                     wanted.step = 4;
                     return;
@@ -1357,7 +1536,7 @@ fn scenario(
                 println!("travel: autopilot to {to} after {t:.1} s");
                 travel.engage(
                     &pilot.cosmos,
-                    id as u16,
+                    id as u32,
                     ship.frame,
                     at.translation,
                     elapsed,
@@ -1452,7 +1631,7 @@ fn scenario(
                 println!("travel: stopped at {:?}, on to Jupiter", ship.frame);
                 travel.engage(
                     &pilot.cosmos,
-                    id as u16,
+                    id as u32,
                     ship.frame,
                     at.translation,
                     elapsed,

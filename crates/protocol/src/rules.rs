@@ -14,6 +14,9 @@
 pub const ARRIVAL: [f32; 3] = [6.0, 0.0, -78.0];
 pub const ARRIVAL_HEADING: f32 = 0.0;
 
+/// How far from its origin the station reaches, along each axis: its sister stations are of it.
+pub const STATION_REACH: f32 = 30_000.0;
+
 /// The hangar (the spaceport): its floor's corners (x, then z) and how high its roof is.
 pub const HANGAR_X: (f32, f32) = (-110.0, 122.0);
 pub const HANGAR_Z: (f32, f32) = (-210.0, -70.0);

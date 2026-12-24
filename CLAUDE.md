@@ -11,7 +11,7 @@ The project will be renamed (probably "Big Rip").
 
 - 2026-12-01: The pivot. A "small Star Citizen" or "small EVE Online", a big game designed by the
   user and built by Claude. The probe and all its lore are dropped completely; the player is a
-  person (third-person view). The probe-era decisions (probe, payload, home systems, core mode,
+  person (first-person view since 2026-12-23). The probe-era decisions (probe, payload, home systems, core mode,
   no manual flight, no up) no longer hold; see git history before v0.4.0 for them.
 - 2026-12-01: The lore. The Big Rip has been proven, beyond appeal, to be right, inevitable and
   near: everything will be torn apart. The year is 2144. The player is one of the explorers,
@@ -203,6 +203,33 @@ The project will be renamed (probably "Big Rip").
   `platform::PLAN`, which builds it anew. Its circuits rest while nobody is there; obstacle sensors
   of a station or a base see people too. Capture `platform` (`--name Special`): every experiment,
   the door on foot, in and out of the ship.
+- 2026-12-23: First person by default (the wheel or the settings go behind the player), Escape opens
+  the pause menu (`pause.rs`) after closing what is open; view, sensitivity and volumes are in the
+  settings' "Play" page.
+- 2026-12-23: The humans are sculpted from distance fields into one smooth mesh each (`human.rs`,
+  `avatar.rs`: joints at the elbows and knees too), still the only things not made of voxels.
+- 2026-12-23: Ways keep clear of obstacles: on foot a search round what stands ahead (`way.rs`),
+  in flight the freest way near the wanted one (`way::dodge`, `travel::steer`), and ultra-boosts
+  bend round the bodies (`nav::round_the_bodies`).
+- 2026-12-23: Every star can be gone to (protocol 21): beyond the near systems, each star of the
+  catalogues has a number of its own (`reach::FAR`, `reach::far`), its system made when asked for.
+  The infos say discreetly whether a thing is real data, a real star with made planets, or made
+  (`Source`).
+- 2026-12-23: The rare objects, in realistic numbers (`mmo_protocol::exotic`, drawn by `astro.rs`
+  and `astro.wgsl`): the known black holes, pulsars, the double pulsar, remnants and planetary
+  nebulae, then made ones, a supernova under way among them. They come after the older systems.
+- 2026-12-23: Everlasting Encounter is immense and all of it can be visited
+  (`mmo_protocol::city`): each tower, the Nave, the turning rings, the sister stations have their
+  storeys, their halls (made again from their place when one comes near: `station/halls.rs`,
+  nothing is kept or sent), a lift in the middle of each storey and every fourth hall
+  (`station/lift.rs`, `ClientMessage::Lift`, checked by the server), and terraces outside. One
+  walks out of the hangar's mouth onto the hull. `station/outside.rs` draws from the same places.
+- 2026-12-23: The bots' great work on Proxima b (`mmo_bots::work`) is a city round the first spire,
+  two hundred metres high; bases reach 250 m from their first voxel. Lists of voxels travel and are
+  saved packed (`mmo_protocol::packed`; old lists are still read).
+- 2026-12-23: Special's platform is the heart of a research station with a style of its own (white
+  shells, teal glass, amber: `mmo_protocol::research`), part of the platform's plan. `PLAN` was not
+  raised, on purpose: what Special changed is kept as differences from the plan.
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status

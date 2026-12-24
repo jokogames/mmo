@@ -14,7 +14,9 @@ mod build;
 pub mod deck;
 mod furniture;
 pub(crate) mod futurist;
+pub mod halls;
 mod life;
+pub mod lift;
 mod outside;
 
 use bevy::math::DVec3;
@@ -28,6 +30,7 @@ use crate::{InGame, Screen, Session};
 use deck::{HANGAR, bounds, rooms};
 
 pub use life::{LIGHTS, Person, room_here};
+pub use outside::Outside;
 
 pub struct StationPlugin;
 
@@ -35,6 +38,22 @@ impl Plugin for StationPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Deck>()
             .init_resource::<life::Sight>()
+            .init_resource::<halls::Halls>()
+            .init_resource::<lift::Lift>()
+            .add_systems(OnExit(Screen::Playing), (halls::forget, lift::forget))
+            .add_systems(
+                Update,
+                (
+                    lift::call,
+                    lift::click,
+                    lift::arrive,
+                    halls::settle,
+                    lift::veil,
+                    lift::build,
+                )
+                    .chain()
+                    .run_if(in_state(Screen::Playing)),
+            )
             .add_systems(
                 OnEnter(Screen::Playing),
                 (spawn_station, life::spawn_door_names),

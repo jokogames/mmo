@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use crate::{STROLL, TICK, add, heading_of, look, normalize, scale, step_toward, sub, trace};
 
 /// The station's own beacon, where every expedition ends.
-const STATION: u16 = 0;
+const STATION: u32 = 0;
 /// Bases a bot starts at most, and all the bots together.
 const BASES_EACH: usize = 1;
 const BASES_ALL: usize = 14;
@@ -28,7 +28,7 @@ const VOXELS_AT_ONCE: usize = 2;
 /// What an expedition is for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aim {
-    pub to: u16,
+    pub to: u32,
     pub build: bool,
     /// To work on the great work there ([`crate::work`]).
     pub work: bool,
@@ -41,12 +41,12 @@ pub fn aim(nav: &Nav, rng: &mut Rng, bases: (usize, usize)) -> Option<Aim> {
     if rng.unit() < 0.55 {
         let work = rng.unit() < 0.7;
         return Some(Aim {
-            to: find("Proxima b")? as u16,
+            to: find("Proxima b")? as u32,
             build: !work && bases.0 < BASES_EACH && bases.1 < BASES_ALL,
             work,
         });
     }
-    let near: Vec<u16> = (0u16..)
+    let near: Vec<u32> = (0u32..)
         .zip(&nav.beacons)
         .filter(|(_, b)| b.system == nav::SOL)
         .filter(|(_, b)| !matches!(b.anchor, Anchor::Station | Anchor::Portal(_) | Anchor::Star))
@@ -61,7 +61,7 @@ pub fn aim(nav: &Nav, rng: &mut Rng, bases: (usize, usize)) -> Option<Aim> {
 
 /// To Proxima b, to begin the great work there.
 pub fn founding(nav: &Nav) -> Option<Aim> {
-    let to = nav.beacons.iter().position(|b| b.en == "Proxima b")? as u16;
+    let to = nav.beacons.iter().position(|b| b.en == "Proxima b")? as u32;
     Some(Aim {
         to,
         build: false,
@@ -172,7 +172,7 @@ where
     }
 
     /// In ultra-boost to a beacon, round a portal's ring first if it is in the way.
-    async fn warp(&mut self, to: u16) -> Result<()> {
+    async fn warp(&mut self, to: u32) -> Result<()> {
         let (frame, here) = (self.place.frame, self.place.position);
         if let Some(relay) = self.nav.round_the_ring(frame, here, to, self.now()) {
             self.fly(relay, nav::PORTAL_SPEED * 0.8).await?;

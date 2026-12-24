@@ -24,13 +24,15 @@ use crate::sky::MainCamera;
 /// The pages of the panel.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
+    Play,
     Screen,
     Image,
     Light,
     World,
 }
 
-pub const TABS: [(Tab, &str, &str); 4] = [
+pub const TABS: [(Tab, &str, &str); 5] = [
+    (Tab::Play, "Game", "Jeu"),
     (Tab::Screen, "Display", "Affichage"),
     (Tab::Image, "Image", "Image"),
     (Tab::Light, "Light", "Lumière"),
@@ -93,7 +95,51 @@ const STRENGTHS: [Words; 5] = [
     ("Full", "Maximal"),
 ];
 
+const LOUDNESS: [Words; 6] = [
+    ("Off", "Coupé"),
+    ("25 %", "25 %"),
+    ("50 %", "50 %"),
+    ("75 %", "75 %"),
+    ("100 %", "100 %"),
+    ("150 %", "150 %"),
+];
+
 settings! {
+    View Play true 0 None, ("View", "Vue"),
+        ("Also with V, or the wheel.", "Aussi avec V, ou la molette."),
+        [("First person", "Première personne"), ("Third person", "Troisième personne")];
+    Fov Play true 3 None, ("Field of view", "Champ de vision"),
+        ("How wide one sees, from top to bottom.", "L'ouverture de la vue, de haut en bas."),
+        [("45°", "45°"), ("50°", "50°"), ("55°", "55°"), ("60°", "60°"), ("65°", "65°"),
+         ("70°", "70°"), ("75°", "75°"), ("80°", "80°"), ("90°", "90°")];
+    HeadBob Play true 1 None, ("Head movements", "Mouvements de tête"),
+        ("The view sways a little as one walks, in first person.", "La vue balance un peu en marchant, à la première personne."),
+        [("Off", "Aucun"), ("Light", "Légers"), ("Full", "Marqués")];
+    Sensitivity Play true 3 None, ("Mouse sensitivity", "Sensibilité de la souris"),
+        ("On foot, in flight and in build mode.", "À pied, en vol et en construction."),
+        [("40 %", "40 %"), ("60 %", "60 %"), ("80 %", "80 %"), ("100 %", "100 %"), ("125 %", "125 %"),
+         ("150 %", "150 %"), ("200 %", "200 %"), ("300 %", "300 %")];
+    InvertY Play true 0 None, ("Invert the vertical axis", "Inverser l'axe vertical"),
+        ("Mouse forward: look down.", "Souris vers l'avant : regarder en bas."),
+        [("No", "Non"), ("Yes", "Oui")];
+    MusicVolume Play true 4 None, ("Music", "Musique"),
+        ("M turns it off and on too.", "M la coupe et la remet aussi."), LOUDNESS;
+    SoundVolume Play true 4 None, ("Sounds", "Sons"),
+        ("Engines, steps, the station, the interface.", "Moteurs, pas, station, interface."), LOUDNESS;
+    Ui Play true 4 None, ("Interface size", "Taille de l'interface"),
+        ("Texts, buttons and panels.", "Les textes, les boutons et les panneaux."),
+        [("60 %", "60 %"), ("70 %", "70 %"), ("80 %", "80 %"), ("90 %", "90 %"), ("100 %", "100 %"),
+         ("110 %", "110 %"), ("120 %", "120 %")];
+    Rate Play true 0 None, ("Frames a second, shown", "Compteur d'images par seconde"),
+        ("Also with F3.", "Aussi avec F3."),
+        [("Hidden", "Masqué"), ("Shown", "Affiché")];
+    Names Play true 2 None, ("Players' names", "Noms des joueurs"),
+        ("How far they are read over heads.", "Jusqu'où ils se lisent au-dessus des têtes."),
+        [("Hidden", "Masqués"), ("20 m", "20 m"), ("40 m", "40 m"), ("80 m", "80 m"), ("150 m", "150 m")];
+    Bodies Play true 3 None, ("Names in space", "Noms dans l'espace"),
+        ("Worlds, stars, stations and bases.", "Mondes, étoiles, stations et bases."),
+        [("Hidden", "Masqués"), ("5 at most", "5 au plus"), ("15 at most", "15 au plus"), ("All", "Tous")];
+
     Window Screen false 0 None, ("Window mode", "Mode d'affichage"),
         ("How the game takes the screen.", "La façon dont le jeu occupe l'écran."),
         [("Window", "Fenêtré"), ("Borderless", "Plein écran fenêtré"), ("Full screen", "Plein écran")];
@@ -123,17 +169,6 @@ settings! {
     Idle Screen false 1 None, ("In the background", "En arrière-plan"),
         ("Frames a second while another window has the focus.", "Images par seconde quand une autre fenêtre est devant."),
         [("No limit", "Sans limite"), ("60", "60"), ("30", "30"), ("10", "10")];
-    Fov Screen true 3 None, ("Field of view", "Champ de vision"),
-        ("How wide one sees, from top to bottom.", "L'ouverture de la vue, de haut en bas."),
-        [("45°", "45°"), ("50°", "50°"), ("55°", "55°"), ("60°", "60°"), ("65°", "65°"),
-         ("70°", "70°"), ("75°", "75°"), ("80°", "80°"), ("90°", "90°")];
-    Ui Screen true 4 None, ("Interface size", "Taille de l'interface"),
-        ("Texts, buttons and panels.", "Les textes, les boutons et les panneaux."),
-        [("60 %", "60 %"), ("70 %", "70 %"), ("80 %", "80 %"), ("90 %", "90 %"), ("100 %", "100 %"),
-         ("110 %", "110 %"), ("120 %", "120 %")];
-    Rate Screen true 0 None, ("Frames a second, shown", "Compteur d'images par seconde"),
-        ("Also with F3.", "Aussi avec F3."),
-        [("Hidden", "Masqué"), ("Shown", "Affiché")];
 
     Smoothing Image true 0 Some([0, 1, 1, 3]), ("Antialiasing", "Anticrénelage"),
         ("Smooths the steps along edges. FXAA costs little; MSAA is cleaner and costs more.",
@@ -233,12 +268,6 @@ settings! {
         ("How many creatures live on the worlds beyond the solar system.",
          "Combien de créatures peuplent les mondes hors du système solaire."),
         [("None", "Aucune"), ("Sparse", "Rare"), ("Normal", "Normale"), ("Teeming", "Foisonnante")];
-    Names World true 2 None, ("Players' names", "Noms des joueurs"),
-        ("How far they are read over heads.", "Jusqu'où ils se lisent au-dessus des têtes."),
-        [("Hidden", "Masqués"), ("20 m", "20 m"), ("40 m", "40 m"), ("80 m", "80 m"), ("150 m", "150 m")];
-    Bodies World true 3 None, ("Names in space", "Noms dans l'espace"),
-        ("Worlds, stars, stations and bases.", "Mondes, étoiles, stations et bases."),
-        [("Hidden", "Masqués"), ("5 at most", "5 au plus"), ("15 at most", "15 au plus"), ("All", "Tous")];
     Meshes World true 1 Some([0, 1, 1, 2]), ("Display of constructions", "Affichage des constructions"),
         ("How much is sent to the graphics card at once: faster may stutter.",
          "Combien est envoyé à la carte graphique à la fois : plus vite peut saccader."),
@@ -377,6 +406,29 @@ impl Graphics {
     pub fn triangles(&self) -> usize {
         let usual = crate::voxel::TRIANGLES_PER_FRAME;
         self.pick(Param::Meshes, &[usual * 2 / 5, usual, usual * 3])
+    }
+
+    pub fn first_person(&self) -> bool {
+        self.get(Param::View) == 0
+    }
+
+    /// What the mouse's motion is multiplied by, across and up.
+    pub fn mouse(&self) -> Vec2 {
+        let k = self.pick(
+            Param::Sensitivity,
+            &[0.4, 0.6, 0.8, 1.0, 1.25, 1.5, 2.0, 3.0],
+        );
+        Vec2::new(k, if self.get(Param::InvertY) == 1 { -k } else { k })
+    }
+
+    /// How loud the music (or the rest) is.
+    pub fn loudness(&self, music: bool) -> f32 {
+        let param = if music {
+            Param::MusicVolume
+        } else {
+            Param::SoundVolume
+        };
+        self.pick(param, &[0.0, 0.25, 0.5, 0.75, 1.0, 1.5])
     }
 
     pub fn sky(&self) -> f32 {

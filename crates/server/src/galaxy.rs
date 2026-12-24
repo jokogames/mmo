@@ -17,7 +17,7 @@ use mmo_protocol::{
     GalaxyInfo, MAX_BASE_REACH, MAX_SHIP_REACH, Place, SPECIAL, ServerMessage, Ship, ShipPlace,
     TESTING, VoxelEdit, Welcome,
 };
-use mmo_protocol::{deck, laser};
+use mmo_protocol::{city, deck, laser};
 use serde::{Deserialize, Serialize};
 
 mod platform;
@@ -43,7 +43,7 @@ const MAX_EDITS: usize = 1_000_000;
 /// Ships in the galaxy at most, ships a player may have started, and voxels a ship may have.
 const MAX_SHIPS: usize = 1_000;
 const MAX_SHIPS_EACH: usize = 16;
-const MAX_SHIP_VOXELS: usize = 200_000;
+const MAX_SHIP_VOXELS: usize = 1_000_000;
 /// Bases one may have, and how far from where they stand they may start one, metres.
 const MAX_BASES_EACH: usize = 10;
 const FOUND_REACH: f32 = 700.0;
@@ -154,7 +154,7 @@ pub struct PlayerRecord {
     pub helm: Option<u64>,
     /// The places they keep, by their beacons; none until they first come.
     #[serde(default)]
-    pub bookmarks: Option<Vec<u16>>,
+    pub bookmarks: Option<Vec<u32>>,
 }
 
 /// What is written to disk. The solar system is not: it is the same for everyone.
@@ -196,6 +196,7 @@ struct SavedShip {
     name: String,
     owner: String,
     place: ShipPlace,
+    #[serde(with = "mmo_protocol::packed")]
     voxels: Vec<([i32; 3], u8)>,
     #[serde(default)]
     starter: bool,
@@ -465,12 +466,17 @@ impl Galaxy {
         if let Some(record) = self.players.get_mut(name) {
             record.place = record.place.filter(|p| match p.frame {
                 // Never inside a wall.
-                Frame::Station => deck::deck().on_deck(p.position[0], p.position[2], 0.2),
+                Frame::Station => {
+                    let [x, _, z] = p.position;
+                    let deck = deck::deck();
+                    // (Or in the giant station round the deck.)
+                    deck.on_deck(x, z, 0.2) || !deck.on_grid(x, z)
+                }
                 frame => frame.has_deck() || ship == Some(frame),
             });
             let first = || self.nav.beacons.iter().position(|b| b.en == FIRST_BOOKMARK);
             if record.bookmarks.is_none() {
-                record.bookmarks = Some(first().map(|id| id as u16).into_iter().collect());
+                record.bookmarks = Some(first().map(|id| id as u32).into_iter().collect());
                 self.dirty = true;
             }
         }
@@ -1153,7 +1159,7 @@ impl Galaxy {
     /// spaceport (far enough off the station), flying at speed, not already warping. The warp,
     /// for everyone; the ship is put at its arrival at once, but its moves are taken only once it
     /// is there.
-    pub fn warp(&mut self, name: &str, id: u64, to: u16) -> Option<Warp> {
+    pub fn warp(&mut self, name: &str, id: u64, to: u32) -> Option<Warp> {
         if self.pilots.get(&id).is_none_or(|p| p != name) {
             return None;
         }
@@ -1211,7 +1217,7 @@ impl Galaxy {
         &mut self,
         name: &str,
         id: u64,
-        body: u16,
+        body: u32,
         base: Option<u64>,
         spot: Option<[f32; 3]>,
     ) -> Option<Warp> {
@@ -1295,7 +1301,7 @@ impl Galaxy {
     }
 
     /// A place kept in a player's bookmarks, or no longer.
-    pub fn bookmark(&mut self, name: &str, beacon: u16, kept: bool) {
+    pub fn bookmark(&mut self, name: &str, beacon: u32, kept: bool) {
         if self.nav.beacon(beacon).is_none() {
             return;
         }
@@ -1365,7 +1371,7 @@ impl Galaxy {
     /// Between the stars, asked by a ship's pilot: from open space (clear of the station, not in
     /// the air of a world), at ultra-boost speed, not already on its way, to another system's
     /// star. Where it comes out, for everyone.
-    pub fn leap(&mut self, name: &str, id: u64, to: u16) -> Option<ShipPlace> {
+    pub fn leap(&mut self, name: &str, id: u64, to: u32) -> Option<ShipPlace> {
         if self.pilots.get(&id).is_none_or(|p| p != name) {
             return None;
         }
@@ -1453,7 +1459,7 @@ impl Galaxy {
             .position
             .iter()
             .chain(std::iter::once(&place.heading))
-            .all(|v| v.is_finite() && v.abs() < 10_000.0);
+            .all(|v| v.is_finite() && v.abs() < rules::STATION_REACH);
         let now = self.time();
         let Some(here) = self.present.get_mut(&presence) else {
             return false;
@@ -1479,6 +1485,33 @@ impl Galaxy {
         here.since = now;
         here.leeway = 0.0;
         true
+    }
+
+    /// A lift takes a player to another of its stops: where they step out. From beside a lift,
+    /// on foot.
+    pub fn lift(&mut self, presence: u64, name: &str, to: city::Stop) -> Option<Place> {
+        let now = self.time();
+        if self.pilots.values().any(|p| p == name) {
+            return None;
+        }
+        let here = self.present.get_mut(&presence)?;
+        if here.frame != Frame::Station || here.name != name {
+            return None;
+        }
+        city::lift_near(here.from)?;
+        let place = Place {
+            position: to.exit()?,
+            heading: std::f32::consts::PI,
+            frame: Frame::Station,
+        };
+        here.place = Some(place);
+        here.from = place.position;
+        here.since = now;
+        // (Down to the ground of a terrace.)
+        here.leeway = 14.0;
+        self.players.get_mut(name)?.place = Some(place);
+        self.dirty = true;
+        Some(place)
     }
 
     pub fn quest_done(&mut self, name: &str, quest: &str) {
@@ -1961,7 +1994,7 @@ mod tests {
             .beacons
             .iter()
             .position(|b| b.en == "Proxima b")
-            .unwrap() as u16;
+            .unwrap() as u32;
         let (_, _, terrain) = galaxy.nav.body(body).unwrap();
         // A cave, and a cell of ore in its rock.
         let cave = (0..4096)
@@ -2058,7 +2091,7 @@ mod tests {
         flight.from = out;
         flight.speed = rules::CRUISE_SPEED;
         // Not to another system, nor by someone else.
-        let proxima = (galaxy.nav.beacons.len() - 1) as u16;
+        let proxima = (galaxy.nav.beacons.len() - 1) as u32;
         assert!(galaxy.warp("Alpha", ship.id, proxima).is_none());
         assert!(galaxy.warp("Beta", ship.id, gate).is_none());
         let warp = galaxy.warp("Alpha", ship.id, gate).unwrap();
@@ -2122,7 +2155,7 @@ mod tests {
             .beacons
             .iter()
             .position(|b| b.en == "Earth")
-            .unwrap() as u16;
+            .unwrap() as u32;
         galaxy.arrive("Alpha", false);
         let (alpha, _) = galaxy.come_aboard("Alpha", false);
         let now = galaxy.time();
@@ -2142,7 +2175,7 @@ mod tests {
         };
         assert_eq!(galaxy.edit_ship(edit([0, 1, 0], 5)), ShipEdit::Taken);
         assert_eq!(galaxy.edit_ship(edit([300, 1, 0], 5)), ShipEdit::Taken);
-        assert_ne!(galaxy.edit_ship(edit([600, 1, 0], 5)), ShipEdit::Taken);
+        assert_ne!(galaxy.edit_ship(edit([1100, 1, 0], 5)), ShipEdit::Taken);
         // Its first voxel is like any other.
         assert_eq!(galaxy.edit_ship(edit([0, 0, 0], 0)), ShipEdit::Taken);
         // Nobody flies it.
@@ -2305,7 +2338,7 @@ mod tests {
             .beacons
             .iter()
             .position(|b| b.en == FIRST_BOOKMARK)
-            .unwrap() as u16;
+            .unwrap() as u32;
         assert_eq!(welcome.bookmarks, vec![b]);
         // Deep in the station: far from the hangar.
         let deep = welcome.place.unwrap().position;

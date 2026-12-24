@@ -4,7 +4,7 @@
 //!
 //! Its voxels and links are the same for everyone, so they are not sent: both sides draw them from
 //! here ([`plan`]), and only what was changed since travels. A few small ships go with it
-//! ([`toys`]).
+//! ([`toys`]). Round it stands the research station ([`crate::research`]), of the same plan.
 //!
 //! Voxels are a quarter of a metre; things stand on y = 0, and the planet is toward -z.
 
@@ -698,6 +698,13 @@ pub fn plan() -> &'static (BTreeMap<Cell, u8>, Links) {
         plan.organ(organ);
         plan.top_stand(top);
         plan.beacons(beacons);
+        // (Round it, never over it.)
+        let own: BTreeSet<Cell> = plan.voxels.keys().copied().collect();
+        crate::research::build(&mut |at, paint| {
+            if !own.contains(&at) {
+                plan.put(at, paint);
+            }
+        });
         (plan.voxels, plan.links)
     })
 }
@@ -845,7 +852,8 @@ mod tests {
     #[test]
     fn it_is_made_of_voxels_and_links_that_hold() {
         let (voxels, links) = plan();
-        assert!(voxels.len() < 150_000, "{}", voxels.len());
+        println!("{} voxels", voxels.len());
+        assert!(voxels.len() < 400_000, "{}", voxels.len());
         assert!(voxels.values().all(|v| (1..=LAST).contains(v)));
         assert_eq!(
             platform().links().len(),

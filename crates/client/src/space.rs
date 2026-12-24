@@ -77,6 +77,8 @@ pub enum Rails {
     /// Everlasting Encounter, near the Sun–Earth L2 point.
     Station,
     Moon(usize),
+    /// Another star of the system.
+    Companion(usize),
     Frame(mmo_protocol::nav::Frame),
 }
 
@@ -98,7 +100,19 @@ impl Default for Cosmos {
 
 impl Cosmos {
     pub fn system(&self) -> &mmo_protocol::StarSystem {
-        &self.nav.systems[self.shown]
+        self.nav.system(self.shown)
+    }
+
+    /// The star that gives the system its light: the first, or the one going round it if the first
+    /// is a black hole (by its index); none if nothing shines there.
+    pub fn lit_by(&self) -> Option<(&mmo_protocol::Star, Option<usize>)> {
+        use mmo_protocol::StarKind::{BlackHole, Shining};
+        let system = self.system();
+        if !matches!(system.star.kind, BlackHole { .. }) {
+            return Some((&system.star, None));
+        }
+        let other = (system.companions.iter()).position(|c| c.star.kind == Shining)?;
+        Some((&system.companions[other].star, Some(other)))
     }
 }
 
@@ -173,10 +187,14 @@ fn ride_rails(
                 (state.position, state.velocity)
             }
             Rails::Station => {
-                let state = mmo_protocol::sol::station_state(&cosmos.nav.systems[0], now);
+                let state = mmo_protocol::sol::station_state(cosmos.nav.system(0), now);
                 (state.position, state.velocity)
             }
             Rails::Moon(index) => (cosmos.nav.moon_position(index, now), [0.0; 3]),
+            Rails::Companion(index) => {
+                let state = cosmos.system().companion_state(index, now);
+                (state.position, state.velocity)
+            }
             Rails::Frame(frame) => {
                 let (at, turn) = cosmos.nav.frame_at(frame, now);
                 if let Some(mut transform) = transform {

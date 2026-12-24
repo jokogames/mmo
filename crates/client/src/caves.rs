@@ -498,7 +498,7 @@ mod tests {
             .beacons
             .iter()
             .enumerate()
-            .find_map(|(id, _)| mmo_protocol::nav::Nav::new().body(id as u16))
+            .find_map(|(id, _)| mmo_protocol::nav::Nav::new().body(id as u32))
             .unwrap()
             .2;
         paints(&terrain, &mut grid);

@@ -7,7 +7,7 @@
 //! from their J2000 elements, then follow their Kepler orbits.
 
 use crate::orbit::{self, AU, SOLAR_MASS, SOLAR_RADIUS, State};
-use crate::{Orbit, Planet, PlanetKind, Star, StarSystem};
+use crate::{Orbit, Planet, PlanetKind, Source, Star, StarKind, StarSystem};
 
 /// Years from J2000 (2000-01-01 12:00) to universe time zero.
 pub const YEARS_FROM_J2000: f64 = 144.0;
@@ -194,6 +194,7 @@ pub fn sol() -> StarSystem {
         radius: SOLAR_RADIUS,
         mass: SOLAR_MASS,
         color: [1.0, 0.95, 0.88],
+        kind: StarKind::Shining,
     };
     let mu = star.mu();
     let planets = BODIES
@@ -233,6 +234,9 @@ pub fn sol() -> StarSystem {
         galactic_position: [8_178.0 * 3.2616, 20.0, 0.0],
         star,
         planets,
+        companions: Vec::new(),
+        cloud: None,
+        source: Source::Real,
     }
 }
 

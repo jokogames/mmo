@@ -65,6 +65,10 @@ pub fn station(deck: &Deck) -> Grid {
     ] {
         futurist::chandelier(&mut grid, &p, ROSE + Vec2::new(x, z), ceiling);
     }
+    // The lifts to the giant station round the deck.
+    for at in mmo_protocol::city::deck_lifts() {
+        super::halls::booth(&mut grid, &p, Vec3::from(*at), 3.0);
+    }
     // The logic's paints, last, at the indices the protocol gives them.
     crate::logic::paints(&mut grid);
     grid

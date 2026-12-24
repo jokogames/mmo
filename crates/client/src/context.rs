@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use mmo_protocol::deck::{self, Prop, Role};
 use mmo_protocol::nav::{self, Anchor, Frame};
-use mmo_protocol::{PlanetKind, orbit, rules, stars};
+use mmo_protocol::{PlanetKind, Source, StarKind, orbit, rules, stars};
 
 use crate::asteroid::Asteroid;
 use crate::compas::Compas;
@@ -82,10 +82,10 @@ impl Open {
 #[derive(Clone, Debug)]
 pub enum Go {
     /// By the autopilot: to a beacon, and down beside a base if one is given.
-    Beacon(u16, Option<u64>),
+    Beacon(u32, Option<u64>),
     /// By the autopilot to a world, and down on it about a place (the way from its centre, in its
     /// own turning frame).
-    Land(u16, [f32; 3]),
+    Land(u32, [f32; 3]),
     /// By ship, to a point of the frame one is in.
     Fly(Goal),
     /// On foot, to so near a point of the ground or of the deck.
@@ -162,13 +162,13 @@ struct Beast {
 
 /// What is under the mouse.
 enum Thing {
-    Beacon(u16),
+    Beacon(u32),
     Neighbour(&'static str),
     /// A star of the sky, by its catalogue id.
     Sky(u32),
     /// A place on the ground of a world seen from above (its beacon, and the way from its centre
     /// in its own frame).
-    Surface(u16, [f32; 3]),
+    Surface(u32, [f32; 3]),
     Station(Vec3),
     Asteroid(Vec3),
     Ship(Entity, Vec3),
@@ -408,7 +408,7 @@ fn point(
         }
     }
     // The portals' rings.
-    for (id, beacon) in (0u16..).zip(&cosmos.nav.beacons) {
+    for (id, beacon) in (0u32..).zip(&cosmos.nav.beacons) {
         if !matches!(beacon.anchor, Anchor::Portal(_)) || beacon.system != cosmos.shown {
             continue;
         }
@@ -535,7 +535,7 @@ impl Here<'_, '_, '_> {
 
 /// Where a look meets the ground of a world one can land on, seen from afar: the way from its
 /// centre, in its own turning frame.
-fn surface(cosmos: &Cosmos, id: u16, center: DVec3, way: DVec3, universe: f64) -> Option<[f32; 3]> {
+fn surface(cosmos: &Cosmos, id: u32, center: DVec3, way: DVec3, universe: f64) -> Option<[f32; 3]> {
     let (_, body, terrain) = cosmos.nav.body(id)?;
     if !terrain.landable() {
         return None;
@@ -622,21 +622,98 @@ fn sky_star(open: &mut Open, id: u32, here: &Here) {
         "A real star, where the catalogues put it (AT-HYG: Tycho-2, Gaia, Hipparcos).",
         "Une vraie étoile, là où les catalogues la placent (AT-HYG : Tycho-2, Gaia, Hipparcos).",
     );
-    // The systems one can already go to.
-    let system = mmo_protocol::reach::system_of_star(id);
-    let star_beacon = system.and_then(|system| {
-        here.cosmos
-            .nav
-            .beacons
-            .iter()
-            .position(|b| b.system == system && b.anchor == Anchor::Star)
-    });
+    // Every one of them can be gone to.
+    let star_beacon = mmo_protocol::reach::system_of_star(id)
+        .and_then(|system| here.cosmos.nav.star_beacon(system));
     open.go = match star_beacon {
-        Some(beacon) => Ok(Go::Beacon(beacon as u16, None)),
-        None => Err(t(
-            "Interstellar travel: coming soon",
-            "Voyage interstellaire : bientôt",
-        )),
+        Some(beacon) => Ok(Go::Beacon(beacon, None)),
+        None => Err(t("Out of reach", "Hors d'atteinte")),
+    };
+}
+
+/// What a star is.
+pub fn star_kind(kind: StarKind) -> &'static str {
+    match kind {
+        StarKind::Shining => t("Star", "Étoile"),
+        StarKind::WhiteDwarf => t("White dwarf", "Naine blanche"),
+        // (Magnetars and the quiet ones turn in seconds.)
+        StarKind::Pulsar { period } if period > 5.0 => t("Neutron star", "Étoile à neutrons"),
+        StarKind::Pulsar { .. } => t("Pulsar", "Pulsar"),
+        StarKind::BlackHole { .. } => t("Black hole", "Trou noir"),
+        StarKind::Supernova { .. } => t("Supernova under way", "Supernova en cours"),
+    }
+}
+
+/// Where what the game shows of a place comes from; none for what people built.
+pub fn source(nav: &nav::Nav, beacon: &nav::Beacon) -> Option<&'static str> {
+    let system = nav.system(beacon.system);
+    let real = match beacon.anchor {
+        Anchor::Star => system.source != Source::Made,
+        Anchor::Companion(i) => !system.companions[i].made && system.source != Source::Made,
+        Anchor::Planet(_) => system.source == Source::Real,
+        Anchor::Moon(_) | Anchor::Belt(_) => true,
+        Anchor::Station | Anchor::Portal(_) | Anchor::Platform(_) => return None,
+    };
+    Some(if real {
+        t("real data", "données réelles")
+    } else {
+        t("procedural", "procédural")
+    })
+}
+
+/// What is known of a star that is no ordinary one, and how the game shows it.
+fn about_star(open: &mut Open, star: &mmo_protocol::Star, universe: f64) {
+    let suns = star.mass / orbit::SOLAR_MASS;
+    let radius = match star.kind {
+        StarKind::BlackHole { .. } => t("Horizon", "Horizon"),
+        _ => t("Radius", "Rayon"),
+    };
+    open.lines = vec![
+        (radius, distance_text(star.radius)),
+        (
+            t("Mass", "Masse"),
+            format!(
+                "{} × {}",
+                number(suns, if suns < 1_000.0 { 2 } else { 0 }),
+                t("the Sun", "le Soleil")
+            ),
+        ),
+    ];
+    open.words = match star.kind {
+        StarKind::Shining | StarKind::WhiteDwarf => t(
+            "Never look at it bare: your visor, the canopy and the windows darken before it.",
+            "Ne le regardez jamais à nu : la visière, la verrière et les vitres s'assombrissent devant lui.",
+        ),
+        StarKind::Pulsar { period } => {
+            let pace = if period < 1.0 {
+                format!("{} ms", number(period * 1_000.0, 1))
+            } else {
+                format!("{} s", number(period, 2))
+            };
+            open.lines.push((t("Turns in", "Tourne en"), pace));
+            t(
+                "What a dead star left, as heavy as the Sun, as wide as a city. Its beams are shown slowed down.",
+                "Le reste d'une étoile morte, lourd comme le Soleil, large comme une ville. Ses faisceaux sont montrés au ralenti.",
+            )
+        }
+        StarKind::BlackHole { feeding: true } => t(
+            "Its disc is seen above and below at once: its gravity bends the light round it.",
+            "On voit son disque dessus et dessous à la fois : sa gravité courbe la lumière autour de lui.",
+        ),
+        StarKind::BlackHole { feeding: false } => t(
+            "Nothing falls into it: only a thin ring of light betrays it.",
+            "Rien n'y tombe : seul un mince anneau de lumière le trahit.",
+        ),
+        StarKind::Supernova { since } => {
+            open.lines
+                .push((t("Exploded", "A explosé il y a"), days(universe - since)));
+            open.lines
+                .push((t("Shell", "Coquille"), distance_text(star.extent(universe))));
+            t(
+                "Its shell flies out at ten thousand kilometres a second.",
+                "Sa coquille s'étend de dix mille kilomètres par seconde.",
+            )
+        }
     };
 }
 
@@ -835,14 +912,15 @@ fn describe(thing: Thing, here: &Here, at: Vec2) -> Open {
                 } else {
                     nav::PROXIMA
                 };
-                let star = here
-                    .cosmos
-                    .nav
-                    .beacons
-                    .iter()
-                    .position(|b| b.system == system && b.anchor == Anchor::Star);
-                if let (Some(star), true) = (star, other == "Sun" || other.contains("Proxima")) {
-                    open.go = Ok(Go::Beacon(star as u16, None));
+                // (The others by a leap.)
+                let alpha = match other {
+                    "Alpha Centauri A" => Some(stars::ALPHA_CENTAURI_A),
+                    "Alpha Centauri B" => Some(stars::ALPHA_CENTAURI_B),
+                    _ => None,
+                };
+                let system = alpha.map_or(Some(system), mmo_protocol::reach::system_of_star);
+                if let Some(star) = system.and_then(|s| here.cosmos.nav.star_beacon(s)) {
+                    open.go = Ok(Go::Beacon(star, None));
                 }
             }
         }
@@ -1039,28 +1117,32 @@ fn station(open: &mut Open, here: &Here) {
 }
 
 /// What is known of a world, a moon or a star.
-fn about_body(open: &mut Open, id: u16, anchor: Anchor, here: &Here) {
+fn about_body(open: &mut Open, id: u32, anchor: Anchor, here: &Here) {
     let nav = &here.cosmos.nav;
     let Some(beacon) = nav.beacon(id) else {
         return;
     };
-    let system = &nav.systems[beacon.system];
+    let system = nav.system(beacon.system);
     let radius = t("Radius", "Rayon");
     match anchor {
         Anchor::Star => {
-            let suns = system.star.mass / orbit::SOLAR_MASS;
-            open.lines = vec![
-                (radius, distance_text(system.star.radius)),
-                (
-                    t("Mass", "Masse"),
-                    format!("{} × {}", number(suns, 2), t("the Sun", "le Soleil")),
-                ),
-                (t("Planets", "Planètes"), system.planets.len().to_string()),
-            ];
-            open.words = t(
-                "Never look at it bare: your visor, the canopy and the windows darken before it.",
-                "Ne le regardez jamais à nu : la visière, la verrière et les vitres s'assombrissent devant lui.",
-            );
+            about_star(open, &system.star, here.universe);
+            if !system.planets.is_empty() {
+                open.lines
+                    .push((t("Planets", "Planètes"), system.planets.len().to_string()));
+            }
+            if !system.companions.is_empty() {
+                open.lines
+                    .push((t("Goes with", "Va avec"), system.companions[0].name.clone()));
+            }
+        }
+        Anchor::Companion(i) => {
+            let companion = &system.companions[i];
+            about_star(open, &companion.star, here.universe);
+            let mu = system.star.mu() + companion.star.mu();
+            let round = std::f64::consts::TAU * (companion.orbit.a.powi(3) / mu).sqrt();
+            open.lines
+                .push((t("Goes round in", "Fait le tour en"), days(round)));
         }
         Anchor::Planet(i) => {
             let planet = &system.planets[i];
@@ -1095,6 +1177,22 @@ fn about_body(open: &mut Open, id: u16, anchor: Anchor, here: &Here) {
         }
         _ => return,
     }
+    if let Some(source) = source(nav, beacon) {
+        // (The ground of a real world is made up too: nobody has seen it.)
+        let made = anchor.body().is_some() && beacon.system != nav::SOL && nav.landable(id);
+        open.lines.push((
+            t("Source", "Source"),
+            if made && system.source == Source::Real {
+                t(
+                    "real data, ground procedural",
+                    "données réelles, sol procédural",
+                )
+                .to_string()
+            } else {
+                source.to_string()
+            },
+        ));
+    }
     if anchor.body().is_some() {
         let land = if nav.landable(id) {
             t("yes, and build there", "oui, et y construire")
@@ -1115,7 +1213,7 @@ fn about_body(open: &mut Open, id: u16, anchor: Anchor, here: &Here) {
     }
 }
 
-fn beacon(open: &mut Open, id: u16, here: &Here) {
+fn beacon(open: &mut Open, id: u32, here: &Here) {
     let nav = &here.cosmos.nav;
     let Some(beacon) = nav.beacon(id) else {
         return;
@@ -1123,23 +1221,29 @@ fn beacon(open: &mut Open, id: u16, here: &Here) {
     open.title = beacon.name(french()).to_string();
     let middle = match beacon.anchor {
         Anchor::Star => [0.0; 3],
+        Anchor::Companion(i) => {
+            nav.system(beacon.system)
+                .companion_state(i, here.universe)
+                .position
+        }
         Anchor::Planet(i) => {
-            nav.systems[beacon.system]
+            nav.system(beacon.system)
                 .planet_state(i, here.universe)
                 .position
         }
         Anchor::Moon(i) => nav.moon_position(i, here.universe),
         Anchor::Portal(i) => nav.portal_position(i, here.universe),
         Anchor::Station => {
-            mmo_protocol::sol::station_state(&nav.systems[beacon.system], here.universe).position
+            mmo_protocol::sol::station_state(nav.system(beacon.system), here.universe).position
         }
         Anchor::Belt(_) | Anchor::Platform(_) => nav.beacon_world(id, here.universe),
     };
     open.distance = (DVec3::from_array(middle) - here.view).length();
     open.go = Ok(Go::Beacon(id, None));
     open.kind = match beacon.anchor {
-        Anchor::Star => t("Star", "Étoile"),
-        Anchor::Planet(i) => kind_of(nav.systems[beacon.system].planets[i].kind),
+        Anchor::Star => star_kind(nav.system(beacon.system).star.kind),
+        Anchor::Companion(i) => star_kind(nav.system(beacon.system).companions[i].star.kind),
+        Anchor::Planet(i) => kind_of(nav.system(beacon.system).planets[i].kind),
         Anchor::Moon(_) => t("Moon", "Lune"),
         Anchor::Portal(_) => t("Portal", "Portail"),
         Anchor::Station => t("Station", "Station"),

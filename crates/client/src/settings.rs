@@ -34,7 +34,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             open: false,
-            tab: Tab::Screen,
+            tab: Tab::Play,
         }
     }
 }
@@ -188,12 +188,7 @@ fn build(
                 panel.spawn(line()).with_children(|head| {
                     head.spawn(ui::icon(&icons, Icon::Sliders, 26.0, ACCENT));
                     head.spawn((
-                        ui::label(
-                            t("Graphics settings", "Paramètres graphiques"),
-                            21.0,
-                            700,
-                            BRIGHT,
-                        ),
+                        ui::label(t("Settings", "Paramètres"), 21.0, 700, BRIGHT),
                         Node {
                             flex_grow: 1.0,
                             ..default()
@@ -203,7 +198,7 @@ fn build(
                 });
                 panel.spawn(line()).with_children(|presets| {
                     presets.spawn((
-                        ui::kicker(t("PRESETS", "PRÉRÉGLAGES"), SOFT),
+                        ui::kicker(t("GRAPHICS", "GRAPHISMES"), SOFT),
                         Node {
                             margin: UiRect::right(Val::Px(6.0)),
                             ..default()

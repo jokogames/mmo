@@ -50,9 +50,9 @@ pub enum View {
 #[derive(Resource, Default)]
 pub struct NavPanel {
     pub open: bool,
-    pub picked: Option<u16>,
+    pub picked: Option<u32>,
     /// The places the player keeps, in the order they were added.
-    pub bookmarks: Vec<u16>,
+    pub bookmarks: Vec<u32>,
     pub view: View,
     /// The system looked into from the list of the stars.
     browsed: Option<usize>,
@@ -67,7 +67,7 @@ struct Made {
     browsed: Option<usize>,
     search: String,
     here: usize,
-    kept: Vec<u16>,
+    kept: Vec<u32>,
 }
 
 /// How many places are kept at most.
@@ -81,15 +81,15 @@ struct PanelRoot;
 #[derive(Component)]
 struct List;
 #[derive(Component)]
-struct Row(u16);
+struct Row(u32);
 #[derive(Component)]
-struct RowText(u16);
+struct RowText(u32);
 /// The star beside a place's name: kept or not.
 #[derive(Component)]
-struct Star(u16);
+struct Star(u32);
 /// How far a place is, beside its name.
 #[derive(Component)]
-struct RowFar(u16);
+struct RowFar(u32);
 /// A system of the list of the stars.
 #[derive(Component)]
 struct SystemRow(usize);
@@ -338,21 +338,17 @@ fn system_name(nav: &nav::Nav, system: usize) -> String {
     if system == SOL {
         return t("Solar system", "Système solaire").to_string();
     }
-    nav.beacons
-        .iter()
-        .find(|b| b.system == system && b.anchor == Anchor::Star)
+    star_of(nav, system)
+        .and_then(|id| nav.beacon(id))
         .map_or_else(
-            || nav.systems[system].name.clone(),
+            || nav.system(system).name.clone(),
             |b| b.name(french()).to_string(),
         )
 }
 
 /// The beacon of a system's star.
-fn star_of(nav: &nav::Nav, system: usize) -> Option<u16> {
-    nav.beacons
-        .iter()
-        .position(|b| b.system == system && b.anchor == Anchor::Star)
-        .map(|i| i as u16)
+fn star_of(nav: &nav::Nav, system: usize) -> Option<u32> {
+    nav.star_beacon(system)
 }
 
 /// Where a system's star is, light years from the Sun, in the game's frame.
@@ -360,9 +356,7 @@ fn place_of(system: usize) -> DVec3 {
     match system {
         SOL => DVec3::ZERO,
         nav::PROXIMA => DVec3::from_array(nav::sky_direction(217.4290, -62.6795)) * 4.2465,
-        _ => mmo_protocol::reach::reachable()
-            .get(system.wrapping_sub(mmo_protocol::reach::FIRST))
-            .map_or(DVec3::ZERO, |r| DVec3::from_array(r.position)),
+        _ => DVec3::from_array(nav::catalog_position(system)),
     }
 }
 
@@ -376,15 +370,19 @@ fn far_between(nav: &nav::Nav, a: usize, b: usize) -> String {
 }
 
 /// What a place is.
-fn what(nav: &nav::Nav, id: u16) -> String {
+fn what(nav: &nav::Nav, id: u32) -> String {
     let Some(beacon) = nav.beacon(id) else {
         return String::new();
     };
     let kind = match beacon.anchor {
         Anchor::Station => t("Station", "Station").to_string(),
-        Anchor::Star => t("Star", "Étoile").to_string(),
+        Anchor::Star => crate::context::star_kind(nav.system(beacon.system).star.kind).to_string(),
+        Anchor::Companion(i) => {
+            let star = &nav.system(beacon.system).companions[i].star;
+            crate::context::star_kind(star.kind).to_string()
+        }
         Anchor::Planet(i) => {
-            crate::context::kind_of(nav.systems[beacon.system].planets[i].kind).to_string()
+            crate::context::kind_of(nav.system(beacon.system).planets[i].kind).to_string()
         }
         Anchor::Moon(m) => {
             let planet = nav
@@ -398,23 +396,28 @@ fn what(nav: &nav::Nav, id: u16) -> String {
         Anchor::Portal(_) => t("Portal", "Portail").to_string(),
         Anchor::Platform(_) => t("Logic experiments", "Expériences logiques").to_string(),
     };
-    if nav.landable(id) {
+    let kind = if nav.landable(id) {
         format!("{kind} · {}", t("can be landed on", "on peut s'y poser"))
     } else {
         kind
+    };
+    match crate::context::source(nav, beacon) {
+        Some(source) => format!("{kind} · {source}"),
+        None => kind,
     }
 }
 
 /// A system's places in the order of the list: the station, the star, each planet followed by its
 /// moons, the belts, the portals; with how far in each one stands.
-fn in_order(nav: &nav::Nav, system: usize) -> Vec<(u16, u8)> {
-    let mut all: Vec<((u8, usize, usize), u16, u8)> = (0u16..)
-        .zip(nav.beacons.iter())
-        .filter(|(_, b)| b.system == system)
+fn in_order(nav: &nav::Nav, system: usize) -> Vec<(u32, u8)> {
+    let mut all: Vec<((u8, usize, usize), u32, u8)> = nav
+        .beacons_of(system)
+        .into_iter()
         .map(|(id, b)| {
             let (key, depth) = match b.anchor {
                 Anchor::Station => ((0, 0, 0), 0),
                 Anchor::Star => ((1, 0, 0), 0),
+                Anchor::Companion(i) => ((1, 1 + i, 0), 0),
                 Anchor::Planet(i) => ((2, i, 0), 0),
                 Anchor::Platform(i) => ((2, i, 1), 1),
                 Anchor::Moon(m) => ((2, MOONS[m].planet, 1 + m), 1),
@@ -431,7 +434,7 @@ fn in_order(nav: &nav::Nav, system: usize) -> Vec<(u16, u8)> {
 fn icon_of(anchor: Anchor) -> Icon {
     match anchor {
         Anchor::Station | Anchor::Platform(_) => Icon::Ship,
-        Anchor::Star => Icon::Sun,
+        Anchor::Star | Anchor::Companion(_) => Icon::Sun,
         Anchor::Planet(_) | Anchor::Moon(_) => Icon::Target,
         Anchor::Belt(_) => Icon::Rock,
         Anchor::Portal(_) => Icon::Compass,
@@ -441,7 +444,7 @@ fn icon_of(anchor: Anchor) -> Icon {
 /// A place of the list: its star, its name, what it is, and how far.
 fn place_row(
     nav: &nav::Nav,
-    id: u16,
+    id: u32,
     depth: u8,
     also: Option<String>,
     icons: &Icons,
@@ -512,13 +515,15 @@ fn place_row(
 /// A system of the list of the stars: its star's colour, its name, its planets, how far, and the
 /// way there.
 fn system_row(nav: &nav::Nav, system: usize, here: usize) -> impl Bundle {
-    let [r, g, b] = nav.systems[system].star.color;
+    let [r, g, b] = nav.system(system).star.color;
     let most = r.max(g).max(b).max(1e-3);
-    let planets = nav.systems[system].planets.len();
+    let planets = nav.system(system).planets.len();
     let gate = PORTALS
         .iter()
         .any(|p| p.system == here && PORTALS[p.twin].system == system);
+    let kind = nav.system(system).star.kind;
     let sub = match planets {
+        _ if kind != mmo_protocol::StarKind::Shining => crate::context::star_kind(kind).to_string(),
         0 => t("no planet", "aucune planète").to_string(),
         1 => t("1 planet", "1 planète").to_string(),
         n => format!("{n} {}", t("planets", "planètes")),
@@ -666,9 +671,17 @@ fn fill(
             let mut systems: Vec<usize> = (0..nav.systems.len())
                 .filter(|s| matches(&system_name(nav, *s), &searched))
                 .collect();
+            // Any other star of the sky that has a name.
+            systems.extend(
+                mmo_protocol::reach::names()
+                    .iter()
+                    .filter(|(_, name)| matches(name, &searched))
+                    .filter_map(|(id, _)| mmo_protocol::reach::system_of_star(*id))
+                    .filter(|s| *s >= mmo_protocol::reach::FAR),
+            );
             systems
                 .sort_by(|a, b| light_years(nav, here, *a).total_cmp(&light_years(nav, here, *b)));
-            let places: Vec<u16> = (0u16..)
+            let places: Vec<u32> = (0u32..)
                 .zip(nav.beacons.iter())
                 .filter(|(_, b)| matches(b.name(french()), &searched))
                 .map(|(id, _)| id)
@@ -686,7 +699,7 @@ fn fill(
             if !places.is_empty() {
                 rows.spawn(heading(t("PLACES", "LIEUX")));
                 for id in places {
-                    let system = nav.beacons[id as usize].system;
+                    let system = nav.beacon(id).map_or(here, |b| b.system);
                     let also = (system != here).then(|| system_name(nav, system));
                     rows.spawn(place_row(nav, id, 0, also, &icons));
                 }
@@ -754,12 +767,26 @@ fn fill(
                 systems.sort_by(|a, b| {
                     light_years(nav, here, *a).total_cmp(&light_years(nav, here, *b))
                 });
+                // The rare things first: they are far, and few.
+                let (rare, systems): (Vec<usize>, Vec<usize>) =
+                    systems.into_iter().partition(|s| *s >= nav::first_exotic());
+                rows.spawn(heading(t(
+                    "PULSARS, BLACK HOLES AND OTHER RARE THINGS",
+                    "PULSARS, TROUS NOIRS ET AUTRES ASTRES RARES",
+                )));
+                for system in rare {
+                    rows.spawn(system_row(nav, system, here));
+                }
+                rows.spawn(note(t(
+                    "Any other star: right click on it in the sky, or search for its name",
+                    "Toute autre étoile : clic droit dessus dans le ciel, ou cherchez son nom",
+                )));
                 rows.spawn(heading(format!(
                     "{} {}",
                     systems.len(),
                     t(
-                        "STARS ONE CAN GO TO, NEAREST FIRST",
-                        "ÉTOILES OÙ ALLER, LES PLUS PROCHES D'ABORD"
+                        "NEAR STARS, NEAREST FIRST",
+                        "ÉTOILES VOISINES, LES PLUS PROCHES D'ABORD"
                     )
                 )));
                 for system in systems {
@@ -780,7 +807,7 @@ fn bookmark(
     stars: Query<(&Interaction, &Star), Changed<Interaction>>,
     keep: Query<&Interaction, (Changed<Interaction>, With<Keep>)>,
 ) {
-    let mut asked: Vec<u16> = stars
+    let mut asked: Vec<u32> = stars
         .iter()
         .filter(|(i, _)| **i == Interaction::Pressed)
         .map(|(_, s)| s.0)
@@ -901,7 +928,7 @@ fn pick(
 
 /// The way to a place, in words.
 fn way(nav: &nav::Nav, legs: &[Leg], aboard: bool, from: usize) -> String {
-    let name = |id: u16| nav.beacon(id).map_or("", |b| b.name(french()));
+    let name = |id: u32| nav.beacon(id).map_or("", |b| b.name(french()));
     let mut words: Vec<String> = Vec::new();
     if !aboard {
         words.push(t("to your ship", "jusqu'à votre vaisseau").to_string());
@@ -1039,13 +1066,13 @@ fn refresh(
         frame => frame,
     };
     let warping = ship.is_some_and(|s| s.warp.is_some());
-    let at_it = |id: u16| !warping && nav.beacon(id).is_some_and(|b| b.frame(id) == frame);
+    let at_it = |id: u32| !warping && nav.beacon(id).is_some_and(|b| b.frame(id) == frame);
     for (row, mut color) in &mut names {
         color.set_if_neq(TextColor(if at_it(row.0) { GO } else { BRIGHT }));
     }
     // Where the view is (in ultra-boost too).
     let here = origin.0;
-    let far = |id: u16| {
+    let far = |id: u32| {
         let Some(beacon) = nav.beacon(id) else {
             return String::new();
         };
@@ -1079,9 +1106,11 @@ fn refresh(
                 "Choisissez-en un dans la liste, ou clic droit dessus pour y aller tout de suite",
             )
             .to_string(),
-            (Says::Name, Some(id)) => nav.beacons[id as usize].name(french()).to_string(),
+            (Says::Name, Some(id)) => nav
+                .beacon(id)
+                .map_or(String::new(), |b| b.name(french()).to_string()),
             (Says::What, Some(id)) => {
-                let system = nav.beacons[id as usize].system;
+                let system = nav.beacon(id).map_or(here_system, |b| b.system);
                 if system == here_system {
                     what(nav, id)
                 } else {
@@ -1134,7 +1163,7 @@ mod tests {
     fn a_system_lists_each_planet_with_its_moons_beneath_it() {
         let nav = nav::Nav::new();
         let order = in_order(&nav, SOL);
-        let name = |id: u16| nav.beacons[id as usize].en;
+        let name = |id: u32| nav.beacons[id as usize].en;
         assert_eq!(name(order[0].0), "Everlasting Encounter");
         let earth = order
             .iter()
@@ -1150,7 +1179,7 @@ mod tests {
     #[test]
     fn the_way_to_a_far_star_is_told_leg_by_leg() {
         let nav = nav::Nav::new();
-        let far = (0u16..)
+        let far = (0u32..)
             .zip(nav.beacons.iter())
             .find(|(_, b)| b.system > nav::PROXIMA && matches!(b.anchor, Anchor::Planet(_)))
             .map(|(id, _)| id)

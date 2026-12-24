@@ -458,7 +458,10 @@ fn prompt(
     players: Query<(&Transform, &Footing), With<Player>>,
     ships: Query<(&Ship, &Transform), Without<Player>>,
     flown: Query<&Ship, With<Helmed>>,
-    context: Res<crate::context::Context>,
+    (context, lift): (
+        Res<crate::context::Context>,
+        Res<crate::station::lift::Lift>,
+    ),
     mut panels: Query<&mut Visibility, (With<PromptPanel>, Without<PromptKey>)>,
     mut caps: Query<(&mut Visibility, &mut Node), With<PromptKey>>,
     mut texts: Query<(&Says, &mut Text)>,
@@ -489,6 +492,11 @@ fn prompt(
             "Descendre  ·  Espace : décoller",
         )
         .into();
+    } else if lift.near.is_some() && !activator.0 {
+        if !lift.open {
+            usable = true;
+            line = t("Lift: the whole station", "Ascenseur : toute la station").into();
+        }
     } else if helm.ship.is_none()
         && !building
         && !activator.0

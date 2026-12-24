@@ -217,6 +217,7 @@ struct Speaker<'w, 's> {
     commands: Commands<'w, 's>,
     sounds: Res<'w, Sounds>,
     heard: Res<'w, Heard>,
+    graphics: Res<'w, crate::graphics::Graphics>,
     time: Res<'w, Time>,
 }
 
@@ -226,7 +227,8 @@ impl Speaker<'_, '_> {
             println!("sound: {name:?} at {loud:.2}");
             return;
         }
-        if self.heard.choice == Choice::Nothing {
+        let loud = loud * self.graphics.loudness(false);
+        if self.heard.choice == Choice::Nothing || loud == 0.0 {
             return;
         }
         if let Some(clip) = self.sounds.ready.get(&name) {
@@ -281,6 +283,7 @@ fn level(
     time: Res<Time>,
     sounds: Res<Sounds>,
     heard: Res<Heard>,
+    graphics: Res<crate::graphics::Graphics>,
     mut playing: Query<(&mut Loop, &mut AudioSink)>,
 ) {
     for (mut playing, mut sink) in &mut playing {
@@ -290,7 +293,11 @@ fn level(
             Choice::NoMusic => playing.0.music(),
             Choice::Nothing => true,
         };
-        let loud = if muted { 0.0 } else { loud };
+        let loud = if muted {
+            0.0
+        } else {
+            loud * graphics.loudness(playing.0.music())
+        };
         let pace = if playing.0.music() { 0.6 } else { 3.0 };
         let k = 1.0 - (-pace * time.delta_secs()).exp();
         playing.1 += (loud - playing.1) * k;

@@ -5,17 +5,21 @@
 //! change while the game takes shape. It will move to a binary encoding once the messages settle.
 
 pub mod caves;
+pub mod city;
 pub mod deck;
 pub mod drive;
 pub mod drone;
+pub mod exotic;
 pub mod laser;
 pub mod logic;
 pub mod milkyway;
 pub mod nav;
 pub mod orbit;
+pub mod packed;
 pub mod platform;
 pub mod procgen;
 pub mod reach;
+pub mod research;
 pub mod rules;
 pub mod sol;
 pub mod stars;
@@ -26,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 21;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -58,6 +62,11 @@ pub enum ClientMessage {
         name: String,
         #[serde(default)]
         bot: bool,
+    },
+    /// From a lift of the giant station, to where another stops (answered by
+    /// [`ServerMessage::Lifted`]).
+    Lift {
+        to: city::Stop,
     },
     /// Where the player stands aboard the station, ten times a second while they move (it is how
     /// the others see them walk).
@@ -102,7 +111,7 @@ pub enum ClientMessage {
     /// spaceport, at speed; everyone is told with [`ServerMessage::ShipWarped`].
     Warp {
         ship: u64,
-        to: u16,
+        to: u32,
     },
     /// Through the portal the ship the player pilots is in: out of its twin
     /// ([`ServerMessage::ShipPlaced`]).
@@ -113,7 +122,7 @@ pub enum ClientMessage {
     /// beacon `to` of another system ([`ServerMessage::ShipPlaced`]).
     Leap {
         ship: u64,
-        to: u16,
+        to: u32,
     },
     /// Out of ultra-boost at once, wherever the ship the player pilots is on its way
     /// ([`ServerMessage::ShipPlaced`]); not in the air of a world.
@@ -125,7 +134,7 @@ pub enum ClientMessage {
     /// `base`: beside which of that world's bases; none for the last one started there, if any.
     Land {
         ship: u64,
-        body: u16,
+        body: u32,
         #[serde(default)]
         base: Option<u64>,
         /// Where on that world, when the pilot picked a place: the way from its centre, in its
@@ -144,7 +153,7 @@ pub enum ClientMessage {
     },
     /// A place (a beacon) kept in the player's bookmarks, or no longer.
     Bookmark {
-        beacon: u16,
+        beacon: u32,
         kept: bool,
     },
     /// A link from a logic voxel to another voxel of the same grid (the station's, or a ship's
@@ -213,8 +222,8 @@ pub const MAX_SHIP_DISTANCE: f32 = 100_000.0;
 /// How far from its core a ship's voxels may be, in voxels (a quarter of a metre: 64 m).
 pub const MAX_SHIP_REACH: i32 = 256;
 
-/// The same for a base's, from its first voxel (120 m).
-pub const MAX_BASE_REACH: i32 = 480;
+/// The same for a base's, from its first voxel (250 m).
+pub const MAX_BASE_REACH: i32 = 1_000;
 
 /// How far from its frame's origin the middle of a base's first voxel is, straight up: half a
 /// voxel, so that it stands on the ground.
@@ -230,6 +239,7 @@ pub struct Ship {
     pub owner: String,
     pub place: ShipPlace,
     /// Its voxels, the core aside: where, and what (an index into the station's paints).
+    #[serde(with = "packed")]
     pub voxels: Vec<([i32; 3], u8)>,
     /// Who is at its controls now.
     #[serde(default)]
@@ -290,6 +300,8 @@ pub enum ServerMessage {
     },
     /// Someone else moved.
     Walked { presence: u64, place: Place },
+    /// A lift took the player there (sent to them alone; the others see them walk).
+    Lifted { place: Place },
     /// Someone else left.
     Left { presence: u64 },
     /// A ship was started (sent to everyone, its builder too).
@@ -371,7 +383,7 @@ pub struct Welcome {
     pub ore: u64,
     /// The places they keep in their bookmarks, by their beacons.
     #[serde(default)]
-    pub bookmarks: Vec<u16>,
+    pub bookmarks: Vec<u32>,
     /// The station's logic: its links, parent to child, and what of it is on.
     #[serde(default)]
     pub station_links: Vec<([i32; 3], [i32; 3])>,
@@ -406,6 +418,78 @@ pub struct StarSystem {
     pub galactic_position: [f64; 3],
     pub star: Star,
     pub planets: Vec<Planet>,
+    /// The other stars there, going round the first.
+    #[serde(default)]
+    pub companions: Vec<Companion>,
+    /// What surrounds it, light years wide.
+    #[serde(default)]
+    pub cloud: Option<Cloud>,
+    #[serde(default)]
+    pub source: Source,
+}
+
+/// Where what is known of a system comes from.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Source {
+    /// Real data: its star, and its planets if it has any.
+    #[default]
+    Real,
+    /// A real star; its planets are generated, nobody having found any.
+    RealStar,
+    /// Generated.
+    Made,
+}
+
+/// What a star is, or is no longer.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub enum StarKind {
+    /// It shines by itself: on the main sequence, or a giant.
+    #[default]
+    Shining,
+    WhiteDwarf,
+    /// A neutron star whose beams sweep round, in so many seconds.
+    Pulsar {
+        period: f64,
+    },
+    /// `feeding`: a disc of matter falling into it, white hot. Its radius is its horizon's.
+    BlackHole {
+        feeding: bool,
+    },
+    /// Under way: its shell flying out since that time of the universe's clock.
+    Supernova {
+        since: f64,
+    },
+}
+
+/// Another star of a system, going round the first.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Companion {
+    pub name: String,
+    pub star: Star,
+    pub orbit: Orbit,
+    /// Generated, though its star may be real.
+    #[serde(default)]
+    pub made: bool,
+}
+
+/// What a dead star left round it.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+pub struct Cloud {
+    pub kind: CloudKind,
+    /// Metres.
+    pub radius: f64,
+    /// Linear RGB.
+    pub color: [f32; 3],
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudKind {
+    /// A supernova's shell, torn in filaments.
+    Remnant,
+    /// Lit from within by its pulsar.
+    Pulsar,
+    /// The layers a dying star breathed out, round its white dwarf.
+    Planetary,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -416,9 +500,30 @@ pub struct Star {
     pub mass: f64,
     /// Linear RGB.
     pub color: [f32; 3],
+    #[serde(default)]
+    pub kind: StarKind,
 }
 
 impl Star {
+    /// How far out its glowing matter reaches at a time: a supernova's shell, else itself.
+    pub fn extent(&self, time: f64) -> f64 {
+        match self.kind {
+            StarKind::Supernova { since } => {
+                self.radius + (time - since).max(0.0) * exotic::EJECTA_SPEED
+            }
+            _ => self.radius,
+        }
+    }
+
+    /// How far from it ships come out to look at it.
+    pub fn stand_off(&self, time: f64) -> f64 {
+        match self.kind {
+            StarKind::Shining | StarKind::WhiteDwarf => self.radius * 12.0,
+            StarKind::Pulsar { .. } => 6.0e5,
+            StarKind::BlackHole { .. } => self.radius * 24.0,
+            StarKind::Supernova { .. } => self.extent(time) * 3.2,
+        }
+    }
     /// The gravitational parameter, G times the mass.
     pub fn mu(&self) -> f64 {
         G * self.mass
@@ -476,6 +581,13 @@ impl Planet {
 }
 
 impl StarSystem {
+    /// Where companion `index` is around the star at universe time `time`.
+    pub fn companion_state(&self, index: usize, time: f64) -> State {
+        let c = &self.companions[index];
+        let mu = self.star.mu() + c.star.mu();
+        orbit::propagate(&c.orbit.elements().state(mu), mu, time)
+    }
+
     /// Where planet `index` is around the star at universe time `time`.
     pub fn planet_state(&self, index: usize, time: f64) -> State {
         let mu = self.star.mu();

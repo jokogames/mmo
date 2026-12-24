@@ -70,7 +70,7 @@ fn spawn_names(mut commands: Commands) {
 pub struct Named {
     pub name: &'static str,
     /// Its beacon, if one can go there.
-    pub beacon: Option<u16>,
+    pub beacon: Option<u32>,
     pub from_view: DVec3,
     pub radius: f64,
     rank: u8,
@@ -98,18 +98,24 @@ pub fn neighbour_name(name: &'static str) -> &'static str {
 
 /// The names written over the view now: where (for a click on one), and whose they are.
 #[derive(Resource, Default)]
-pub struct Labels(pub Vec<(Rect, &'static str, Option<u16>)>);
+pub struct Labels(pub Vec<(Rect, &'static str, Option<u32>)>);
 
 /// Every body that has a name in the system shown, from a point of it.
-pub fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u16>) -> Vec<Named> {
+pub fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u32>) -> Vec<Named> {
     let system = cosmos.system();
     let french = french();
-    let mut all: Vec<Named> = (0u16..)
-        .zip(&cosmos.nav.beacons)
-        .filter(|(_, b)| b.system == cosmos.shown)
+    let mut all: Vec<Named> = cosmos
+        .nav
+        .beacons_of(cosmos.shown)
+        .into_iter()
         .map(|(id, beacon)| {
             let (at, radius, rank) = match beacon.anchor {
                 Anchor::Star => ([0.0; 3], system.star.radius, 1),
+                Anchor::Companion(i) => (
+                    system.companion_state(i, universe).position,
+                    system.companions[i].star.radius,
+                    1,
+                ),
                 Anchor::Planet(i) => (
                     system.planet_state(i, universe).position,
                     system.planets[i].radius,

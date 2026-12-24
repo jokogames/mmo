@@ -104,11 +104,14 @@ pub struct Goal {
 /// The autopilot: where it goes, the legs left, what it is doing.
 #[derive(Resource, Default)]
 pub struct Autopilot {
-    pub target: Option<u16>,
+    pub target: Option<u32>,
     pub legs: Vec<Leg>,
     pub phase: Phase,
     waypoints: Vec<Vec3>,
     asked_at: f64,
+    /// The way it takes round something, and when it last looked.
+    dodging: Option<Vec3>,
+    looked_at: f64,
     tries: u32,
     /// The point flown to, when it is no beacon.
     pub goal: Option<Goal>,
@@ -148,6 +151,13 @@ const TUNNEL_IN: f64 = 0.6;
 const TUNNEL_OUT: f64 = 0.4;
 /// The other side coming out of the white.
 const UNCOVER: f64 = 1.4;
+
+/// How often a warp or a leap is asked again while the server does not take it, seconds, and how
+/// many times.
+const ASK_EVERY: f64 = 0.4;
+/// How often the autopilot looks for what is in the way, seconds.
+const LOOK_EVERY: f64 = 0.2;
+const MOST_ASKED: u32 = 20;
 
 impl Passage {
     /// The ring entered (nothing if already going through).
@@ -272,7 +282,7 @@ impl Autopilot {
     }
 
     /// Off to a beacon, from where the player stands: to their ship first.
-    pub fn engage_on_foot(&mut self, cosmos: &Cosmos, to: u16, from: Frame, now: f64) {
+    pub fn engage_on_foot(&mut self, cosmos: &Cosmos, to: u32, from: Frame, now: f64) {
         self.cancel();
         self.target = Some(to);
         if from != Frame::Station && cosmos.nav.route_down(from, to).is_empty() {
@@ -328,7 +338,7 @@ impl Autopilot {
     }
 
     /// Up from the ground to the world's beacon, and no farther.
-    pub fn climb(&mut self, body: u16) {
+    pub fn climb(&mut self, body: u32) {
         self.cancel();
         self.target = Some(body);
         self.legs = vec![Leg::Climb(body)];
@@ -355,7 +365,7 @@ impl Autopilot {
     }
 
     /// Off to a beacon, from where the ship is.
-    pub fn engage(&mut self, cosmos: &Cosmos, to: u16, frame: Frame, at: Vec3, now: f64) {
+    pub fn engage(&mut self, cosmos: &Cosmos, to: u32, frame: Frame, at: Vec3, now: f64) {
         self.cancel();
         self.target = Some(to);
         self.legs = cosmos.nav.route_down(frame, to);
@@ -417,7 +427,7 @@ impl Autopilot {
     }
 
     /// The place of the leg under way, while it flies the ship.
-    pub fn heading_to(&self) -> Option<u16> {
+    pub fn heading_to(&self) -> Option<u32> {
         match self.legs.first().filter(|_| self.engaged())? {
             Leg::Warp(id) | Leg::Jump(id) | Leg::Leap(id) | Leg::Land(id) | Leg::Climb(id) => {
                 Some(*id)
@@ -473,14 +483,41 @@ impl Autopilot {
         dt: f32,
         send: &mut dyn FnMut(ClientMessage),
         ship: u64,
+        free: &dyn Fn(Vec3, f32) -> f32,
     ) -> Option<(Vec3, Quat, bool)> {
         // (Straight on, its turning dies down.)
         let turning = Cell::new(self.turning * (1.0 - (3.0 * dt).min(1.0)));
         let was = self.turning;
+        // Round what is in the way; looked at now and then, the way found kept meanwhile.
+        let dodging = Cell::new(self.dodging);
+        let reach = Cell::new((velocity.length() * 9.0).clamp(400.0, 3_500.0));
+        let look = now - self.looked_at > LOOK_EVERY;
+        if look {
+            self.looked_at = now;
+        }
+        // (By its own way out, and into a portal's ring, it goes as it is told.)
+        let minds = !matches!(self.phase, Phase::Leaving | Phase::Approach)
+            && !matches!(self.legs.first(), Some(Leg::Jump(_)));
+        let round = |wished: Vec3| {
+            if !minds {
+                return wished;
+            }
+            if look {
+                dodging.set(crate::way::dodge(
+                    wished,
+                    at.rotation * Vec3::NEG_Z,
+                    reach.get(),
+                    free,
+                ));
+            }
+            dodging.get().unwrap_or(wished)
+        };
         let way = self.steered(
-            cosmos, frame, at, velocity, universe, now, dt, send, ship, was, &turning,
+            cosmos, frame, at, velocity, universe, now, dt, send, ship, was, &turning, &round,
+            &reach, &dodging,
         );
         self.turning = turning.get();
+        self.dodging = dodging.get().filter(|_| minds);
         way
     }
 
@@ -498,11 +535,14 @@ impl Autopilot {
         ship: u64,
         was: f32,
         turning: &Cell<f32>,
+        round: &dyn Fn(Vec3) -> Vec3,
+        reach: &Cell<f32>,
+        dodging: &Cell<Option<Vec3>>,
     ) -> Option<(Vec3, Quat, bool)> {
         let ahead = Vec3::NEG_Z;
         let face = |dir: Vec3| {
             let wanted = Transform::default()
-                .looking_to(dir.normalize_or(Vec3::NEG_Z), Vec3::Y)
+                .looking_to(round(dir.normalize_or(Vec3::NEG_Z)), Vec3::Y)
                 .rotation;
             let angle = at.rotation.angle_between(wanted);
             // Into the turn little by little, and out of it as the way comes ahead.
@@ -516,7 +556,7 @@ impl Autopilot {
             (at.rotation.slerp(wanted, k), angle)
         };
         // Which way the beacon of the next warp is, in the ship's frame.
-        let toward = |id: u16| {
+        let toward = |id: u32| {
             let from = at.translation.to_array();
             let target = cosmos
                 .nav
@@ -528,7 +568,7 @@ impl Autopilot {
             dquat(turn).inverse() * (target - here).normalize_or(DVec3::NEG_Z).as_vec3()
         };
         // To another system's star, as it is seen in the sky.
-        let toward_star = |id: u16| {
+        let toward_star = |id: u32| {
             let there = cosmos.nav.beacon(id).map_or(0, |b| b.system);
             let (a, b) = (
                 nav::catalog_position(cosmos.nav.system_of(frame)),
@@ -541,7 +581,7 @@ impl Autopilot {
         match (self.phase.clone(), self.legs.first().copied()) {
             (Phase::Align, Some(Leg::Leap(id))) => {
                 let (turned, angle) = face(toward_star(id));
-                if angle < 0.15 {
+                if angle < 0.15 && dodging.get().is_none() {
                     self.phase = Phase::Accelerate;
                 }
                 Some((ahead * angle.cos().max(0.0).powi(2), turned, false))
@@ -556,14 +596,17 @@ impl Autopilot {
                 Some((ahead, turned, false))
             }
             (Phase::Jumping, Some(Leg::Leap(id))) => {
-                if now - self.asked_at > 5.0 {
+                // (The server goes by the speed it last measured, which may be a little under
+                // the ship's: asked again until it takes it.)
+                if now - self.asked_at > ASK_EVERY {
                     self.tries += 1;
-                    if self.tries > 2 {
+                    if self.tries > MOST_ASKED {
                         self.cancel();
                         self.notice = Some((t("Leap refused", "Saut refusé").into(), now + 4.0));
                         return None;
                     }
-                    self.phase = Phase::Accelerate;
+                    self.asked_at = now;
+                    send(ClientMessage::Leap { ship, to: id });
                 }
                 let (turned, _) = face(toward_star(id));
                 Some((ahead, turned, false))
@@ -609,6 +652,8 @@ impl Autopilot {
                     ));
                     return Some((Vec3::ZERO, at.rotation, false));
                 }
+                // (What is just beyond where it stops is not in the way.)
+                reach.set(reach.get().min((left - 5.0).max(1.0)));
                 let (turned, angle) = face(to);
                 if velocity.length() > 2.0 || angle > 0.3 {
                     self.stuck_since = now;
@@ -621,9 +666,13 @@ impl Autopilot {
                 // Fast from afar, and slower as it comes near: it stops there, not beyond.
                 let share = ((left * 90.0).sqrt() / rules::CRUISE_SPEED).clamp(0.04, 1.0);
                 let share = if last { share } else { share.min(0.3) };
+                // Gently round something.
+                let dodges = dodging.get().is_some();
+                let share = if dodges { share.min(0.5) } else { share };
                 // Thrust eases in as the nose comes round: it curves there, never stops to turn.
                 let thrust = ahead * share * angle.cos().max(0.0).powi(2);
-                Some((thrust, turned, last && left > 3_000.0 && angle < 0.1))
+                let full = last && left > 3_000.0 && angle < 0.1 && !dodges;
+                Some((thrust, turned, full))
             }
             (Phase::Round, _) => {
                 let Some(&next) = self.waypoints.first() else {
@@ -649,7 +698,7 @@ impl Autopilot {
                 }
                 // Speed gathered while the nose comes round: a curve, not a turn on the spot.
                 let (turned, angle) = face(toward(id));
-                if angle < 0.15 {
+                if angle < 0.15 && dodging.get().is_none() {
                     self.phase = Phase::Accelerate;
                 }
                 Some((ahead * angle.cos().max(0.0).powi(2), turned, false))
@@ -664,9 +713,9 @@ impl Autopilot {
                 Some((ahead, turned, false))
             }
             (Phase::Asked, Some(Leg::Warp(id))) => {
-                if now - self.asked_at > 4.0 {
+                if now - self.asked_at > ASK_EVERY {
                     self.tries += 1;
-                    if self.tries > 2 {
+                    if self.tries > MOST_ASKED {
                         self.cancel();
                         self.notice = Some((
                             t("Ultra-boost refused", "Ultra-boost refusé").into(),
@@ -674,7 +723,13 @@ impl Autopilot {
                         ));
                         return None;
                     }
-                    self.phase = Phase::Align;
+                    if self.tries.is_multiple_of(6) {
+                        // Something may be in the way: looked at again.
+                        self.phase = Phase::Align;
+                    } else {
+                        self.asked_at = now;
+                        send(ClientMessage::Warp { ship, to: id });
+                    }
                 }
                 let (turned, _) = face(toward(id));
                 Some((ahead, turned, false))
@@ -754,7 +809,7 @@ pub fn set_off(
     autopilot: &mut Autopilot,
     cosmos: &Cosmos,
     passage: &Passage,
-    to: u16,
+    to: u32,
     flown: Option<(&Ship, &Transform)>,
     feet: Frame,
     now: f64,
@@ -824,6 +879,30 @@ pub fn walk_to_ship(
     if stop {
         let off = t("Autopilot off", "Pilote automatique coupé");
         return give_up(&mut autopilot, off);
+    }
+    let feet = body.translation;
+    if footing.frame == Frame::Station && !mmo_protocol::deck::deck().on_grid(feet.x, feet.z) {
+        // From the giant station round the deck: by the lift.
+        let place = feet.to_array();
+        if mmo_protocol::city::lift_near(place).is_some() {
+            runner.0 = None;
+            if now - autopilot.asked_at > 1.5
+                && let Some(connection) = &connection
+            {
+                autopilot.asked_at = now;
+                let to = mmo_protocol::city::Stop::Deck(0);
+                connection.send(ClientMessage::Lift { to });
+            }
+        } else if let Some(to) = mmo_protocol::city::way_to_lift(place) {
+            runner.0 = Some(Vec3::from(to));
+        } else {
+            let first = t(
+                "Take the nearest lift back first",
+                "Reprenez d'abord l'ascenseur le plus proche",
+            );
+            give_up(&mut autopilot, first);
+        }
+        return;
     }
     let own = ships
         .iter()
@@ -1142,7 +1221,7 @@ mod tests {
             .beacons
             .iter()
             .position(|b| b.en == "Proxima Centauri")
-            .unwrap() as u16;
+            .unwrap() as u32;
         let mut autopilot = Autopilot::default();
         autopilot.engage(
             &cosmos,
@@ -1169,7 +1248,7 @@ mod tests {
     fn from_deep_in_the_station_to_the_ground_of_proxima_b() {
         let cosmos = Cosmos::default();
         let find = |name: &str| cosmos.nav.beacons.iter().position(|b| b.en == name);
-        let b = find("Proxima b").unwrap() as u16;
+        let b = find("Proxima b").unwrap() as u32;
         let mut autopilot = Autopilot::default();
         autopilot.engage_on_foot(&cosmos, b, Frame::Station, 0.0);
         assert!(autopilot.on_foot() && autopilot.engaged());

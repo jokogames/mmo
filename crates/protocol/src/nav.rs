@@ -15,7 +15,7 @@
 use crate::orbit::{self, AU, G, SOLAR_MASS, SOLAR_RADIUS, V3};
 use crate::rules;
 use crate::terrain::{Terrain, face_direction};
-use crate::{Orbit, Planet, PlanetKind, Quat, ShipPlace, Star, StarSystem};
+use crate::{Orbit, Planet, PlanetKind, Quat, ShipPlace, Source, Star, StarKind, StarSystem};
 use serde::{Deserialize, Serialize};
 
 /// Where a ship's place is measured from.
@@ -25,18 +25,18 @@ pub enum Frame {
     #[default]
     Station,
     /// A beacon's frame (by its index in [`beacons`]).
-    Beacon(u16),
+    Beacon(u32),
     /// Open space, where an ultra-boost was stopped: a point `at` metres from the star of a
     /// system, or from the planet (by index) it goes along with; not turned.
     Open {
-        system: u8,
+        system: u32,
         planet: Option<u8>,
         at: [i64; 3],
     },
     /// The ground of a planet or a moon (by its beacon), around a column of its finest blocks:
     /// its origin on the column's top, its +y straight up, its -z toward the north; it turns
     /// with the ground.
-    Ground { body: u16, face: u8, cell: [u32; 2] },
+    Ground { body: u32, face: u8, cell: [u32; 2] },
 }
 
 /// A planet or a moon of a system, by its index.
@@ -85,6 +85,8 @@ pub enum Anchor {
     Station,
     /// The system's star, far enough off not to burn.
     Star,
+    /// Another star of the system, going round the first.
+    Companion(usize),
     /// A planet of the system, on its day side.
     Planet(usize),
     /// A moon (by its index in [`MOONS`]).
@@ -120,7 +122,7 @@ impl Beacon {
     }
 
     /// The frame a ship arriving there is in.
-    pub fn frame(&self, id: u16) -> Frame {
+    pub fn frame(&self, id: u32) -> Frame {
         match self.anchor {
             Anchor::Station => Frame::Station,
             _ => Frame::Beacon(id),
@@ -582,12 +584,13 @@ pub fn beacons() -> Vec<Beacon> {
         })
     {
         all.push(beacon(
-            "Special's platform",
-            "Plateforme de Special",
+            "TRAPPIST research station",
+            "Station de recherche TRAPPIST",
             system,
             Anchor::Platform(planet),
         ));
     }
+    all.extend(later_beacons().iter().cloned());
     all
 }
 
@@ -599,13 +602,13 @@ const PLATFORM_VIEW: f64 = 0.38;
 const PLATFORM_LEAN: f64 = std::f64::consts::FRAC_PI_4;
 
 /// The beacon of Special's platform.
-pub fn platform_beacon() -> u16 {
-    static ID: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
+pub fn platform_beacon() -> u32 {
+    static ID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *ID.get_or_init(|| {
         beacons()
             .iter()
             .position(|b| matches!(b.anchor, Anchor::Platform(_)))
-            .map_or(u16::MAX, |id| id as u16)
+            .map_or(u32::MAX, |id| id as u32)
     })
 }
 
@@ -622,11 +625,11 @@ impl Frame {
 }
 
 /// The beacon of a portal, by the portal's index.
-pub fn portal_beacon(beacons: &[Beacon], portal: usize) -> u16 {
+pub fn portal_beacon(beacons: &[Beacon], portal: usize) -> u32 {
     beacons
         .iter()
         .position(|b| b.anchor == Anchor::Portal(portal))
-        .expect("every portal has its beacon") as u16
+        .expect("every portal has its beacon") as u32
 }
 
 /// Proxima Centauri and its planets: the red dwarf (0.154 solar radii, 0.122 solar masses) and
@@ -637,6 +640,7 @@ pub fn proxima() -> StarSystem {
         radius: 0.1542 * SOLAR_RADIUS,
         mass: 0.1221 * SOLAR_MASS,
         color: [1.0, 0.42, 0.18],
+        kind: StarKind::Shining,
     };
     let earth = 5.972e24;
     // A year, for those that keep one face to their star: to the second, for their day side to
@@ -701,14 +705,62 @@ pub fn proxima() -> StarSystem {
                 0x9_0002,
             ),
         ],
+        companions: Vec::new(),
+        cloud: None,
+        source: Source::Real,
     }
 }
 
-/// Every star system there is, by index.
+/// The star systems listed, by index: ours, Proxima's, the near stars', then the rare things of
+/// the sky ([`crate::exotic`]). Every other star of the catalogue has its own too, made when one
+/// looks at it ([`crate::reach::far`]).
 pub fn systems() -> Vec<StarSystem> {
     let mut all = vec![crate::sol::sol(), proxima()];
     all.extend(crate::reach::reachable().iter().map(|r| r.system.clone()));
+    all.extend(crate::exotic::exotics().iter().map(|e| e.system.clone()));
+    for (i, s) in all.iter_mut().enumerate() {
+        s.index = i as u64;
+    }
     all
+}
+
+/// The first system number of the rare things'.
+pub fn first_exotic() -> usize {
+    crate::reach::FIRST + crate::reach::reachable().len()
+}
+
+/// The beacons that came after the platform's: the rare things of the sky, then the other stars of
+/// the systems listed.
+fn later_beacons() -> &'static [Beacon] {
+    static ALL: std::sync::OnceLock<Vec<Beacon>> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut all = Vec::new();
+        let others = |all: &mut Vec<Beacon>, system: usize, of: &StarSystem| {
+            for (i, c) in of.companions.iter().enumerate() {
+                let name: &'static str = Box::leak(c.name.clone().into_boxed_str());
+                all.push(Beacon {
+                    en: name,
+                    fr: name,
+                    system,
+                    anchor: Anchor::Companion(i),
+                });
+            }
+        };
+        for (k, e) in crate::exotic::exotics().iter().enumerate() {
+            let system = first_exotic() + k;
+            all.push(Beacon {
+                en: e.en,
+                fr: e.fr,
+                system,
+                anchor: Anchor::Star,
+            });
+            others(&mut all, system, &e.system);
+        }
+        for (k, r) in crate::reach::reachable().iter().enumerate() {
+            others(&mut all, crate::reach::FIRST + k, &r.system);
+        }
+        all
+    })
 }
 
 /// The beacons of the catalogue's systems ([`crate::reach`]): each star, then its planets.
@@ -835,8 +887,38 @@ impl Nav {
         }
     }
 
-    pub fn beacon(&self, id: u16) -> Option<&Beacon> {
-        self.beacons.get(id as usize)
+    /// A beacon by its number: listed, or of a far star's system.
+    pub fn beacon(&self, id: u32) -> Option<&Beacon> {
+        self.beacons
+            .get(id as usize)
+            .or_else(|| crate::reach::far_beacon(id))
+    }
+
+    /// A system by its number: listed, or a far star's (ours, if there is none by that number).
+    pub fn system(&self, index: usize) -> &StarSystem {
+        self.systems
+            .get(index)
+            .or_else(|| crate::reach::far(index).map(|f| &f.reached.system))
+            .unwrap_or(&self.systems[SOL])
+    }
+
+    /// The beacons of a system, with their numbers.
+    pub fn beacons_of(&self, system: usize) -> Vec<(u32, &Beacon)> {
+        if let Some(far) = crate::reach::far(system) {
+            return (far.first..).zip(&far.beacons).collect();
+        }
+        (0u32..)
+            .zip(&self.beacons)
+            .filter(|(_, b)| b.system == system)
+            .collect()
+    }
+
+    /// The beacon of a system's star.
+    pub fn star_beacon(&self, system: usize) -> Option<u32> {
+        self.beacons_of(system)
+            .into_iter()
+            .find(|(_, b)| b.anchor == Anchor::Star)
+            .map(|(id, _)| id)
     }
 
     /// The system a frame is in.
@@ -846,21 +928,24 @@ impl Nav {
             Frame::Beacon(id) | Frame::Ground { body: id, .. } => {
                 self.beacon(id).map_or(SOL, |b| b.system)
             }
-            Frame::Open { system, .. } => (system as usize).min(self.systems.len() - 1),
+            Frame::Open { system, .. } => match system as usize {
+                i if i < self.systems.len() || crate::reach::far(i).is_some() => i,
+                _ => SOL,
+            },
         }
     }
 
     /// Where a moon is at universe time `t`, around its system's star (Sol's).
     pub fn moon_position(&self, index: usize, t: f64) -> V3 {
         let m = &MOONS[index];
-        let planet = self.systems[SOL].planet_state(m.planet, t).position;
+        let planet = self.system(SOL).planet_state(m.planet, t).position;
         orbit::add(planet, moon_offset(m, t))
     }
 
     /// Where a body is at `t`, around its system's star.
     pub fn body_position(&self, system: usize, body: Body, t: f64) -> V3 {
         match body {
-            Body::Planet(i) => self.systems[system].planet_state(i, t).position,
+            Body::Planet(i) => self.system(system).planet_state(i, t).position,
             Body::Moon(i) => self.moon_position(i, t),
         }
     }
@@ -868,7 +953,7 @@ impl Nav {
     /// How far a body has turned on itself at `t`: a planet in its day, a moon once a round.
     pub fn body_spin(&self, system: usize, body: Body, t: f64) -> DQuat {
         let day = match body {
-            Body::Planet(i) => self.systems[system].planets[i].day,
+            Body::Planet(i) => self.system(system).planets[i].day,
             Body::Moon(i) => MOONS[i].period * 86_400.0,
         };
         let half = (t / day).fract() * std::f64::consts::PI;
@@ -877,27 +962,27 @@ impl Nav {
 
     pub fn body_terrain(&self, system: usize, body: Body) -> Terrain {
         match body {
-            Body::Planet(i) => Terrain::of(&self.systems[system].planets[i]),
+            Body::Planet(i) => Terrain::of(&self.system(system).planets[i]),
             Body::Moon(i) => Terrain::of_moon(i, &MOONS[i]),
         }
     }
 
     /// The body of a beacon, its system and its ground; none for a beacon that is not a body's.
-    pub fn body(&self, beacon: u16) -> Option<(usize, Body, Terrain)> {
+    pub fn body(&self, beacon: u32) -> Option<(usize, Body, Terrain)> {
         let beacon = self.beacon(beacon)?;
         let body = beacon.anchor.body()?;
         Some((beacon.system, body, self.body_terrain(beacon.system, body)))
     }
 
     /// Whether a ship can land at a beacon.
-    pub fn landable(&self, beacon: u16) -> bool {
+    pub fn landable(&self, beacon: u32) -> bool {
         self.body(beacon).is_some_and(|(_, _, t)| t.landable())
     }
 
     /// Where a portal is at `t`, around its system's star.
     pub fn portal_position(&self, index: usize, t: f64) -> V3 {
         let p = &PORTALS[index];
-        let system = &self.systems[p.system];
+        let system = self.system(p.system);
         let host = system.planet_state(p.planet, t).position;
         let mu = system.planets[p.planet].mu();
         let angle = (mu / p.orbit.powi(3)).sqrt() * t + index as f64 * 1.7;
@@ -907,7 +992,7 @@ impl Nav {
     /// Where Special's platform is at `t`, around its star, and how it is turned: the planet
     /// always at the same height ahead (-z), the star always over the deck.
     fn platform_place(&self, system: usize, planet: usize, t: f64) -> (V3, DQuat) {
-        let system = &self.systems[system];
+        let system = self.system(system);
         let center = system.planet_state(planet, t).position;
         let body = &system.planets[planet];
         let to_star = normalize(orbit::scale(center, -1.0), [1.0, 0.0, 0.0]);
@@ -935,11 +1020,11 @@ impl Nav {
     }
 
     /// What a beacon looks toward (its frame's -z) and where it stands, at `t`.
-    fn beacon_place(&self, id: u16, t: f64) -> (V3, V3) {
+    fn beacon_place(&self, id: u32, t: f64) -> (V3, V3) {
         let Some(beacon) = self.beacon(id) else {
             return ([0.0; 3], [0.0, 0.0, -1.0]);
         };
-        let system = &self.systems[beacon.system];
+        let system = self.system(beacon.system);
         // On the lit side of a body, a little off the line to the star.
         let lit_side = |center: V3, distance: f64| {
             let to_star = normalize(orbit::scale(center, -1.0), [1.0, 0.0, 0.0]);
@@ -961,8 +1046,16 @@ impl Nav {
             }
             Anchor::Star => {
                 let dir = normalize([1.0, 0.3, 0.2], [1.0, 0.0, 0.0]);
-                let at = orbit::scale(dir, system.star.radius * 12.0);
+                let at = orbit::scale(dir, system.star.stand_off(t));
                 (at, orbit::scale(at, -1.0))
+            }
+            Anchor::Companion(i) => {
+                // Beyond it, the first star seen past it.
+                let center = system.companion_state(i, t).position;
+                let out = normalize(center, [1.0, 0.0, 0.0]);
+                let dir = normalize(orbit::add(out, orbit::scale(NORTH, 0.35)), out);
+                let away = orbit::scale(dir, system.companions[i].star.stand_off(t));
+                (orbit::add(center, away), orbit::scale(away, -1.0))
             }
             Anchor::Planet(i) => {
                 let planet = &system.planets[i];
@@ -999,7 +1092,7 @@ impl Nav {
     pub fn frame_at(&self, frame: Frame, t: f64) -> (V3, DQuat) {
         match frame {
             Frame::Station => {
-                let at = crate::sol::station_state(&self.systems[SOL], t).position;
+                let at = crate::sol::station_state(self.system(SOL), t).position;
                 (at, station_rotation(at))
             }
             Frame::Beacon(id) => {
@@ -1012,7 +1105,7 @@ impl Nav {
                 (at, look_rotation(look, NORTH))
             }
             Frame::Open { planet, at, .. } => {
-                let system = &self.systems[self.system_of(frame)];
+                let system = self.system(self.system_of(frame));
                 let host = planet
                     .map(usize::from)
                     .filter(|i| *i < system.planets.len())
@@ -1048,7 +1141,7 @@ impl Nav {
     /// and of what is `taken` (the sites things stand on there, and how far round them).
     pub fn landing_site(
         &self,
-        beacon: u16,
+        beacon: u32,
         from: V3,
         t: f64,
         taken: &[(Frame, f32)],
@@ -1073,7 +1166,7 @@ impl Nav {
 
     /// Where to land on a body about a place its pilot picked (`over`: the way from its centre, in
     /// its own turning frame): the nearest good ground there.
-    pub fn landing_at(&self, beacon: u16, over: V3, taken: &[(Frame, f32)]) -> Option<Frame> {
+    pub fn landing_at(&self, beacon: u32, over: V3, taken: &[(Frame, f32)]) -> Option<Frame> {
         let (_, _, terrain) = self.body(beacon)?;
         if !terrain.landable() {
             return None;
@@ -1103,7 +1196,7 @@ impl Nav {
         &self,
         from: Frame,
         position: [f32; 3],
-        to: u16,
+        to: u32,
         t: f64,
         margin: f64,
     ) -> bool {
@@ -1112,7 +1205,7 @@ impl Nav {
     }
 
     /// The way of a warp leaving a portal's neighbourhood, in the portal's frame.
-    fn way_by_ring(&self, from: Frame, position: [f32; 3], to: u16, t: f64) -> Option<V3> {
+    fn way_by_ring(&self, from: Frame, position: [f32; 3], to: u32, t: f64) -> Option<V3> {
         let Frame::Beacon(gate) = from else {
             return None;
         };
@@ -1132,7 +1225,7 @@ impl Nav {
         &self,
         from: Frame,
         position: [f32; 3],
-        to: u16,
+        to: u32,
         t: f64,
     ) -> Option<[f32; 3]> {
         let way = self.way_by_ring(from, position, to, t)?;
@@ -1150,7 +1243,7 @@ impl Nav {
 
     /// The point of a beacon's frame where a warp to it, leaving a place at `start`, ends: the
     /// same for every ship, but by a portal, where it is the relay on the side it comes from.
-    fn arrival_point(&self, from: Frame, position: [f32; 3], to: u16, start: f64) -> [f32; 3] {
+    fn arrival_point(&self, from: Frame, position: [f32; 3], to: u32, start: f64) -> [f32; 3] {
         let Some(beacon) = self.beacon(to) else {
             return [0.0; 3];
         };
@@ -1167,7 +1260,7 @@ impl Nav {
         &self,
         from: Frame,
         position: [f32; 3],
-        to: u16,
+        to: u32,
         start: f64,
         t: f64,
     ) -> V3 {
@@ -1309,7 +1402,7 @@ impl Nav {
     pub fn stop_place(&self, warp: &Warp, t: f64) -> ShipPlace {
         let (mut at, look) = self.warp_pose(warp, t);
         let index = self.system_of(warp.from);
-        let system = &self.systems[index];
+        let system = self.system(index);
         let planets: Vec<V3> = (0..system.planets.len())
             .map(|i| system.planet_state(i, t).position)
             .collect();
@@ -1318,7 +1411,11 @@ impl Nav {
             Way::Boost => radius * 1.5,
             _ => radius + AIR_TOP * 0.8,
         };
-        let mut bodies = vec![([0.0; 3], system.star.radius * 2.0)];
+        let mut bodies = vec![([0.0; 3], system.star.extent(t) * 2.0)];
+        bodies.extend((0..system.companions.len()).map(|i| {
+            let star = &system.companions[i].star;
+            (system.companion_state(i, t).position, star.radius * 2.0)
+        }));
         bodies.extend(
             planets
                 .iter()
@@ -1361,7 +1458,7 @@ impl Nav {
             .map(|(i, _)| i);
         let host = planet.map_or([0.0; 3], |i| planets[i]);
         in_frame(Frame::Open {
-            system: index as u8,
+            system: index as u32,
             planet: planet.map(|i| i as u8),
             at: orbit::sub(at, host).map(|v| v.round() as i64),
         })
@@ -1375,7 +1472,7 @@ impl Nav {
     }
 
     /// Where a beacon's arrivals gather, around its system's star.
-    pub fn beacon_world(&self, id: u16, t: f64) -> V3 {
+    pub fn beacon_world(&self, id: u32, t: f64) -> V3 {
         let Some(beacon) = self.beacon(id) else {
             return [0.0; 3];
         };
@@ -1384,7 +1481,7 @@ impl Nav {
 
     /// The legs from a frame to a beacon: warps within a system, through the portals between
     /// systems. Empty when there already, or no way there.
-    pub fn route(&self, from: Frame, to: u16) -> Vec<Leg> {
+    pub fn route(&self, from: Frame, to: u32) -> Vec<Leg> {
         let Some(target) = self.beacon(to) else {
             return Vec::new();
         };
@@ -1403,15 +1500,11 @@ impl Nav {
             .position(|p| p.system == here && PORTALS[p.twin].system == target.system);
         if here != target.system && gate.is_none() {
             // Between the stars, at once, to the star of the other system.
-            let Some(star) = self
-                .beacons
-                .iter()
-                .position(|b| b.system == target.system && b.anchor == Anchor::Star)
-            else {
+            let Some(star) = self.star_beacon(target.system) else {
                 return Vec::new();
             };
-            legs.push(Leg::Leap(star as u16));
-            at = Frame::Beacon(star as u16);
+            legs.push(Leg::Leap(star));
+            at = Frame::Beacon(star);
         } else if let Some(gate) = gate.filter(|_| here != target.system) {
             let gate_beacon = portal_beacon(&self.beacons, gate);
             if at != Frame::Beacon(gate_beacon) {
@@ -1427,7 +1520,7 @@ impl Nav {
     }
 
     /// The same, on down to the ground when there is one to land on.
-    pub fn route_down(&self, from: Frame, to: u16) -> Vec<Leg> {
+    pub fn route_down(&self, from: Frame, to: u32) -> Vec<Leg> {
         if matches!(from, Frame::Ground { body, .. } if body == to) {
             return Vec::new();
         }
@@ -1443,15 +1536,15 @@ impl Nav {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Leg {
     /// Ultra-boost to a beacon.
-    Warp(u16),
+    Warp(u32),
     /// Through the portal whose beacon this is (the ship is at it).
-    Jump(u16),
+    Jump(u32),
     /// Between the stars, from anywhere in open space, to this star's beacon.
-    Leap(u16),
+    Leap(u32),
     /// From a body's beacon down to its ground.
-    Land(u16),
+    Land(u32),
     /// From a body's ground up to its beacon.
-    Climb(u16),
+    Climb(u32),
 }
 
 /// A point of a body's ground its frame is built on, in the body's own turning frame: where its
@@ -1473,7 +1566,7 @@ fn ground_site(terrain: &Terrain, frame: Frame) -> (V3, DQuat) {
 /// dry, flat, clear of boulders and of what is taken; tried round and round, `reach` metres off at
 /// each try.
 fn site_about(
-    beacon: u16,
+    beacon: u32,
     terrain: &Terrain,
     over: V3,
     taken: &[(Frame, f32)],
@@ -1795,7 +1888,7 @@ pub enum Way {
 pub struct Warp {
     pub from: Frame,
     pub from_position: [f32; 3],
-    pub to: u16,
+    pub to: u32,
     pub start: f64,
     pub duration: f64,
     #[serde(default)]
@@ -1821,19 +1914,91 @@ impl Nav {
         let d = orbit::length(gap);
         let u = (t - warp.start) / warp.duration.max(1e-6);
         let s = warp_fraction(u, d);
-        (
-            orbit::add(a, orbit::scale(gap, s)),
-            normalize(gap, [0.0, 0.0, -1.0]),
-        )
+        let way = normalize(gap, [0.0, 0.0, -1.0]);
+        let round = self.round_the_bodies(self.system_of(warp.from), a, way, d, t);
+        if round.is_empty() {
+            return (orbit::add(a, orbit::scale(way, d * s)), way);
+        }
+        let at = |x: f64| {
+            let mut p = orbit::add(a, orbit::scale(way, x));
+            for bend in &round {
+                p = orbit::add(p, orbit::scale(bend.aside, bend.off(x, d)));
+            }
+            p
+        };
+        let (here, step) = (d * s, (d * 1e-4).max(1.0));
+        let nose = orbit::sub(at((here + step).min(d + step)), at(here));
+        (at(here), normalize(nose, way))
+    }
+
+    /// The bodies an ultra-boost along a line would go through or graze, and how it bends round
+    /// each.
+    fn round_the_bodies(&self, system: usize, from: V3, way: V3, d: f64, t: f64) -> Vec<Bend> {
+        let s = self.system(system);
+        let planets = (s.planets.iter().enumerate())
+            .map(|(i, p)| (s.planet_state(i, t).position, p.radius * 1.4));
+        let moons = (MOONS.iter().enumerate())
+            .filter(|_| system == SOL)
+            .map(|(i, m)| (self.moon_position(i, t), m.radius * 1.4));
+        let others = (s.companions.iter().enumerate())
+            .map(|(i, c)| (s.companion_state(i, t).position, c.star.radius * 2.0));
+        std::iter::once(([0.0; 3], s.star.extent(t) * 2.0))
+            .chain(others)
+            .chain(planets)
+            .chain(moons)
+            .filter_map(|(center, room)| {
+                let to = orbit::sub(center, from);
+                let along = to[0] * way[0] + to[1] * way[1] + to[2] * way[2];
+                if along <= 0.0 || along >= d {
+                    return None;
+                }
+                let off = orbit::sub(orbit::scale(way, along), to);
+                let miss = orbit::length(off);
+                (miss < room).then(|| Bend {
+                    along,
+                    room,
+                    deep: room - miss,
+                    // (Straight at its middle: by its north.)
+                    aside: normalize(
+                        orbit::add(off, orbit::scale(across(way), room * 0.02)),
+                        across(way),
+                    ),
+                })
+            })
+            .collect()
     }
 
     /// The distance a warp from there to a beacon covers, at `t`.
-    pub fn warp_distance(&self, from: Frame, position: [f32; 3], to: u16, t: f64) -> f64 {
+    pub fn warp_distance(&self, from: Frame, position: [f32; 3], to: u32, t: f64) -> f64 {
         orbit::length(orbit::sub(
             self.arrival_world(from, position, to, t, t),
             self.world(from, position, t),
         ))
     }
+}
+
+/// A body an ultra-boost goes round: how far along its line it is nearest, how near one goes, how
+/// deep the line went within that, and to which side one goes.
+struct Bend {
+    along: f64,
+    room: f64,
+    deep: f64,
+    aside: V3,
+}
+
+impl Bend {
+    /// How far aside one is, `x` along a line `d` long: nothing at its ends.
+    fn off(&self, x: f64, d: f64) -> f64 {
+        let near = (x - self.along) / (self.room * 1.8);
+        let ends = (x.min(d - x) / (self.room * 0.6)).clamp(0.0, 1.0);
+        self.deep * (-near * near).exp() * ends * ends * (3.0 - 2.0 * ends)
+    }
+}
+
+/// A direction across a way, as near the north as can be.
+fn across(way: V3) -> V3 {
+    let up = way[0] * NORTH[0] + way[1] * NORTH[1] + way[2] * NORTH[2];
+    normalize(orbit::sub(NORTH, orbit::scale(way, up)), [1.0, 0.0, 0.0])
 }
 
 /// The real sky's directions, in the game's frame (x toward the vernal equinox, y toward the
@@ -1884,20 +2049,22 @@ pub fn catalog_star(system: usize) -> u32 {
     match system {
         PROXIMA => crate::stars::PROXIMA_CENTAURI,
         SOL => crate::stars::SUN,
-        _ => crate::reach::reachable()
-            .get(system - crate::reach::FIRST)
-            .map_or(crate::stars::SUN, |r| r.id),
+        // (None of the catalogue's: 0.)
+        _ => crate::reach::reached(system).map_or(0, |r| r.id),
     }
 }
 
 /// Where a system lies, light years from the Sun in the game's frame: its star's, from the
 /// catalogue.
 pub fn catalog_position(system: usize) -> [f64; 3] {
-    if let Some(r) = system
-        .checked_sub(crate::reach::FIRST)
-        .and_then(|k| crate::reach::reachable().get(k))
-    {
+    if let Some(r) = crate::reach::reached(system) {
         return r.position;
+    }
+    if let Some(e) = system
+        .checked_sub(first_exotic())
+        .and_then(|k| crate::exotic::exotics().get(k))
+    {
+        return e.position;
     }
     let id = catalog_star(system);
     crate::stars::Catalog::parse(crate::stars::BRIGHT)
@@ -1965,9 +2132,9 @@ mod tests {
         let nav = Nav::new();
         for t in [0.0, 3.0e6, 2.0e8] {
             for (id, beacon) in nav.beacons.iter().enumerate() {
-                let id = id as u16;
+                let id = id as u32;
                 let at = nav.beacon_world(id, t);
-                let system = &nav.systems[beacon.system];
+                let system = nav.system(beacon.system);
                 assert!(
                     orbit::length(at) > system.star.radius * 5.0,
                     "{}",
@@ -2029,7 +2196,7 @@ mod tests {
     fn a_warp_stops_anywhere() {
         let nav = Nav::new();
         let t = 4.0e6;
-        let jupiter = nav.beacons.iter().position(|b| b.en == "Jupiter").unwrap() as u16;
+        let jupiter = nav.beacons.iter().position(|b| b.en == "Jupiter").unwrap() as u32;
         let out = [0.0, 100.0, -2_000.0];
         let d = nav.warp_distance(Frame::Station, out, jupiter, t);
         let warp = Warp {
@@ -2075,7 +2242,7 @@ mod tests {
             .beacons
             .iter()
             .position(|b| b.en == "Proxima b")
-            .unwrap() as u16;
+            .unwrap() as u32;
         let sol_gate = portal_beacon(&nav.beacons, 0);
         let route = nav.route(Frame::Station, proxima_b);
         assert_eq!(
@@ -2111,7 +2278,7 @@ mod tests {
             .beacons
             .iter()
             .position(|b| b.en == "Proxima b")
-            .unwrap() as u16;
+            .unwrap() as u32;
         assert!(nav.landable(b) && !nav.landable(0));
         let route = nav.route_down(Frame::Station, b);
         assert_eq!(route.last(), Some(&Leg::Land(b)));
@@ -2196,7 +2363,7 @@ mod tests {
     #[test]
     fn a_warp_ends_at_its_beacon() {
         let nav = Nav::new();
-        let jupiter = nav.beacons.iter().position(|b| b.en == "Jupiter").unwrap() as u16;
+        let jupiter = nav.beacons.iter().position(|b| b.en == "Jupiter").unwrap() as u32;
         let t = 1.0e6;
         let d = nav.warp_distance(Frame::Station, [0.0, 100.0, -2_000.0], jupiter, t);
         let warp = Warp {
@@ -2241,7 +2408,7 @@ mod tests {
     #[test]
     fn warps_keep_clear_of_the_portals_rings() {
         let nav = Nav::new();
-        let ring_clear = |warp: &Warp, gate: u16| {
+        let ring_clear = |warp: &Warp, gate: u32| {
             for k in 0..=4_000 {
                 // Finely at both ends, where the ring is.
                 let u = k as f64 / 4_000.0;
@@ -2255,7 +2422,7 @@ mod tests {
                 }
             }
         };
-        let boost = |from: Frame, at: [f32; 3], to: u16, t: f64| Warp {
+        let boost = |from: Frame, at: [f32; 3], to: u32, t: f64| Warp {
             from,
             from_position: at,
             to,
@@ -2267,7 +2434,7 @@ mod tests {
         for (portal, shape) in PORTALS.iter().enumerate() {
             let gate = portal_beacon(&nav.beacons, portal);
             let mut used = std::collections::HashSet::new();
-            for (id, beacon) in (0u16..).zip(&nav.beacons) {
+            for (id, beacon) in (0u32..).zip(&nav.beacons) {
                 if beacon.system != shape.system || id == gate {
                     continue;
                 }
@@ -2299,7 +2466,7 @@ mod tests {
     }
 
     /// Leaving from near the ring, a ship does not come back through it.
-    fn ring_clear_after(nav: &Nav, warp: &Warp, gate: u16) {
+    fn ring_clear_after(nav: &Nav, warp: &Warp, gate: u32) {
         let local = |t: f64| {
             let (at, _) = nav.warp_position(warp, t);
             let (origin, turn) = nav.frame_at(Frame::Beacon(gate), t);
@@ -2317,7 +2484,7 @@ mod tests {
     #[test]
     fn one_lands_where_one_pointed() {
         let nav = Nav::new();
-        let earth = nav.beacons.iter().position(|b| b.en == "Earth").unwrap() as u16;
+        let earth = nav.beacons.iter().position(|b| b.en == "Earth").unwrap() as u32;
         let (_, _, terrain) = nav.body(earth).unwrap();
         for wanted in [[0.3, 0.8, -0.5], [-0.9, 0.1, 0.4]] {
             let wanted = normalize(wanted, [0.0, 1.0, 0.0]);
@@ -2327,14 +2494,14 @@ mod tests {
             let off = orbit::length(orbit::sub(up, wanted)) * terrain.radius;
             assert!(off < 20_000.0, "{off}");
         }
-        let jupiter = nav.beacons.iter().position(|b| b.en == "Jupiter").unwrap() as u16;
+        let jupiter = nav.beacons.iter().position(|b| b.en == "Jupiter").unwrap() as u32;
         assert!(nav.landing_at(jupiter, [0.0, 1.0, 0.0], &[]).is_none());
     }
 
     #[test]
     fn one_lands_beside_what_is_built_and_sees_it_where_it_is() {
         let nav = Nav::new();
-        let earth = nav.beacons.iter().position(|b| b.en == "Earth").unwrap() as u16;
+        let earth = nav.beacons.iter().position(|b| b.en == "Earth").unwrap() as u32;
         let t = 5.0e6;
         let over = nav.beacon_world(earth, t);
         let base = nav.landing_site(earth, over, t, &[]).unwrap();

@@ -1,7 +1,7 @@
 //! Procedural generation: the same seed gives the same galaxy, on any machine.
 
 use crate::orbit::{self, AU, SOLAR_MASS, SOLAR_RADIUS, State};
-use crate::{GalaxyInfo, Orbit, Planet, PlanetKind, Star, StarSystem};
+use crate::{GalaxyInfo, Orbit, Planet, PlanetKind, Source, Star, StarKind, StarSystem};
 
 /// SplitMix64: small, fast, and stable forever, which is what a seed needs.
 #[derive(Clone, Debug)]
@@ -100,6 +100,7 @@ pub fn home_system(galaxy_seed: u64, index: u64) -> StarSystem {
         radius: SOLAR_RADIUS * solar_masses.powf(0.8),
         mass: SOLAR_MASS * solar_masses,
         color,
+        kind: StarKind::Shining,
     };
     // Where water stays liquid: the star's light grows as about the fourth power of its mass.
     let habitable = AU * solar_masses * solar_masses;
@@ -200,6 +201,9 @@ pub fn home_system(galaxy_seed: u64, index: u64) -> StarSystem {
         galactic_position,
         star,
         planets,
+        companions: Vec::new(),
+        cloud: None,
+        source: Source::Made,
     }
 }
 

@@ -5,6 +5,7 @@
 //!   lighthouses at its prow.
 //! - Two crowns of baroque towers all round, tier on tier of marble and gold up to their domes,
 //!   lanterns and needles, lit window by window; skyways between the nearest.
+//!   A third crown, of giants up to nine kilometres high, beyond.
 //! - Straight ahead of the spaceport's mouth, kilometres away, the Nave: a palace six kilometres
 //!   wide in three tiers, under a great dome, between two campaniles.
 //! - Two habitat rings turning at the speed that gives them a full gravity, facing the mouth: one
@@ -15,30 +16,29 @@
 //!
 //! The Sun is below the deck, so all of it stands against the Milky Way, lit from beneath, its
 //! windows glowing.
+//!
+//! All of it can be visited: where everything stands comes from [`mmo_protocol::city`], and the
+//! halls inside are made by [`crate::city`].
 
 use std::f32::consts::{FRAC_PI_2, SQRT_2, TAU};
 
 use bevy::prelude::*;
-use mmo_protocol::procgen::Rng;
+use mmo_protocol::city::{
+    self, APRON, NAVE_FRONT, far_crown, hull_links, links, near_crown, spokes,
+};
 
 use super::futurist::Paints;
 use crate::voxel::{Grid, MeshQueue, hash, spawn_grid};
 
-/// A habitat ring: it turns about its axis, this many radians a second.
+/// A habitat ring: its number in [`city::RINGS`], and how far it has turned (radians).
 #[derive(Component)]
-pub struct Spin(pub f32);
+pub struct Spin {
+    ring: usize,
+    turned: f32,
+}
 
-/// The middle of the deck, in the deck's plane (x, z): everything is laid out round it.
-const HUB: Vec2 = Vec2::new(6.0, -100.0);
-/// The way the spaceport's mouth looks (-z), as an angle in the deck's plane from +x toward +z.
-const AHEAD: f32 = -FRAC_PI_2;
-/// The ring arching across the view ahead of the spaceport's mouth, facing it: its centre far
-/// below, its radius.
-const ARCH_CENTER: Vec3 = Vec3::new(HUB.x, -2000.0, -900.0);
-const ARCH_RADIUS: f32 = 2600.0;
-/// The Nave's middle (x, z), and how far its front stands toward the deck from it.
-const NAVE: Vec2 = Vec2::new(HUB.x, -4000.0);
-const NAVE_FRONT: f32 = 560.0;
+const HUB: Vec2 = Vec2::from_array(city::HUB);
+const NAVE: Vec2 = Vec2::from_array(city::NAVE);
 
 /// All of the giant station outside: out of sight from the rooms with no window on it.
 #[derive(Component)]
@@ -53,48 +53,59 @@ pub fn spawn_outside(aboard: &mut ChildSpawnerCommands, queue: &mut MeshQueue) {
 fn spawn_parts(aboard: &mut ChildSpawnerCommands, queue: &mut MeshQueue) {
     // The hull hides the Sun from the deck: it alone casts shadows.
     spawn_grid(aboard, hull(), queue, true);
-    for grid in [near(), middle(), grand(), far()] {
+    let parts = [near(), middle(), grand(), giants(), far()];
+    let lifts = lifts(&parts);
+    for grid in parts.into_iter().chain([lifts]) {
         spawn_grid(aboard, grid, queue, false);
     }
 
     // The rings, turning as fast as gives their rim the pull of the Earth: ω² r = g.
     // Both face the spaceport's mouth (their axis along z).
     // The arch has no spokes: they would sweep through the deck.
-    for (center, radius, stand, spokes, voxel) in [
-        (
-            ARCH_CENTER,
-            ARCH_RADIUS,
-            Quat::from_rotation_x(FRAC_PI_2),
-            false,
-            16.0,
-        ),
-        (
-            Vec3::new(HUB.x, -1200.0, -9500.0),
-            5400.0,
-            Quat::from_rotation_x(FRAC_PI_2),
-            true,
-            32.0,
-        ),
-    ] {
+    for (i, (spokes, voxel)) in [(false, 16.0), (true, 32.0)].into_iter().enumerate() {
+        let (_, radius) = city::RINGS[i];
         let ring = ring(radius, spokes, voxel);
         aboard
             .spawn((
-                Spin((9.81 / radius).sqrt()),
-                Transform::from_translation(center).with_rotation(stand),
+                Spin {
+                    ring: i,
+                    turned: 0.0,
+                },
+                Transform::default(),
                 Visibility::default(),
             ))
             .with_children(|turning| spawn_grid(turning, ring, queue, false));
     }
 }
 
-/// Whether a tower standing here would run into the arching ring.
-fn under_the_arch(at: Vec2, half: f32) -> bool {
-    let clear = half + ARCH_RADIUS * 0.04 + 60.0;
-    (at.y - ARCH_CENTER.z).abs() < clear && (at.x - ARCH_CENTER.x).abs() < ARCH_RADIUS + clear
+/// The ground of each terrace of the station, and of the lift there.
+fn grounds(parts: &[Grid]) -> Vec<Option<Vec3>> {
+    let hull = hull();
+    city::terraces()
+        .iter()
+        .map(|t| {
+            let at = Vec3::from(t.at);
+            let under =
+                |g: &Grid| g.floor_under(at.xz() - 0.3, at.xz() + 0.3, at.y + 0.5, at.y - 14.0);
+            parts
+                .iter()
+                .chain([&hull])
+                .filter_map(under)
+                .reduce(f32::max)
+                .map(|y| at.with_y(y))
+        })
+        .collect()
 }
 
-/// The apron's corners, x then z.
-const APRON: (f32, f32, f32, f32) = (-170.0, 190.0, -430.0, 100.0);
+/// The lifts of the terraces, each standing on its ground.
+fn lifts(parts: &[Grid]) -> Grid {
+    let mut grid = Grid::new(0.25);
+    let p = Paints::new(&mut grid);
+    for at in grounds(parts).into_iter().flatten() {
+        super::halls::booth(&mut grid, &p, at, 3.0);
+    }
+    grid
+}
 
 /// The hull the deck is set in, reaching out past the spaceport's mouth as an apron, gilded at its
 /// edge, lanes of old gold running out to its prow: voxels of 2 m.
@@ -155,25 +166,33 @@ fn near() -> Grid {
         tower(
             &mut grid,
             &p,
-            Vec3::new(t.at.x, NEAR_FOOT, t.at.y),
+            Vec3::new(t.at[0], t.foot, t.at[1]),
             t.half,
-            t.height - NEAR_FOOT,
+            t.height - t.foot,
             i as u32,
         );
     }
     // Skyways between neighbours close enough.
     for link in links(&towers, 700.0, 0.55) {
-        skyway(&mut grid, &p, link.from, link.to, link.height, 5.0, 8.0);
+        skyway(
+            &mut grid,
+            &p,
+            link.from.into(),
+            link.to.into(),
+            link.height,
+            5.0,
+            8.0,
+        );
     }
     // Bridges from the hull to the towers nearest it: from a gatehouse standing on it, at the
     // level of the deck, into the tower's wall.
     for link in hull_links(&towers) {
-        let (at, y) = (link.from, link.height);
+        let (at, y) = (Vec2::from(link.from), link.height);
         let (lo, hi) = (
             v(at.x - 14.0, -0.5, at.y - 14.0),
             v(at.x + 14.0, 21.5, at.y + 14.0),
         );
-        skyway(&mut grid, &p, at, link.to, y, 6.0, 10.0);
+        skyway(&mut grid, &p, at, link.to.into(), y, 6.0, 10.0);
         grid.shape(lo, hi, |c| {
             let edge = (c.x - lo.x).min(hi.x - c.x).min(c.z - lo.z).min(hi.z - c.z);
             let up = c.y - lo.y;
@@ -189,163 +208,6 @@ fn near() -> Grid {
     grid
 }
 
-/// A way between two parts of the station: where it leaves and arrives, inside their walls, and
-/// how high its floor is.
-struct Link {
-    from: Vec2,
-    to: Vec2,
-    height: f32,
-}
-
-/// The skyways between towers that stand next to each other, no farther apart than `reach`, at a
-/// share of the lower one's height. None through another tower, nor through the turning arch.
-fn links(towers: &[Tower], reach: f32, share: f32) -> Vec<Link> {
-    towers
-        .windows(2)
-        .filter(|pair| pair[0].at.distance(pair[1].at) < reach)
-        .filter_map(|pair| {
-            let height = pair[0].height.min(pair[1].height) * share;
-            link(&pair[0], &pair[1], height)
-        })
-        .filter(|link| clear(link, towers.iter()))
-        .collect()
-}
-
-fn link(a: &Tower, b: &Tower, height: f32) -> Option<Link> {
-    let way = (b.at - a.at).normalize_or_zero();
-    Some(Link {
-        from: a.at + way * a.radius(height)? * 0.7,
-        to: b.at - way * b.radius(height)? * 0.7,
-        height,
-    })
-}
-
-/// Whether a way passes by every tower but those it joins, beside the arch and off the hull.
-fn clear<'a>(link: &Link, mut towers: impl Iterator<Item = &'a Tower>) -> bool {
-    let near = |p: Vec2| {
-        let along = link.to - link.from;
-        let t = ((p - link.from).dot(along) / along.length_squared()).clamp(0.0, 1.0);
-        (link.from + along * t).distance(p)
-    };
-    let (x0, x1, z0, z1) = APRON;
-    let passes = (0..=40).all(|k| {
-        let p = link.from.lerp(link.to, k as f32 / 40.0);
-        let off_hull = p.x < x0 || p.x > x1 || p.y < z0 || p.y > z1;
-        off_hull && !under_the_arch(p, 20.0)
-    });
-    passes
-        && towers.all(|t| {
-            let joined = t.at.distance(link.from) < t.half || t.at.distance(link.to) < t.half;
-            joined || near(t.at) > t.half * SQRT_2 + 12.0
-        })
-}
-
-/// The bridges from the hull's edge to the towers nearest it.
-fn hull_links(towers: &[Tower]) -> Vec<Link> {
-    let (x0, x1, z0, z1) = APRON;
-    let margin = 18.0;
-    let height = -0.5;
-    towers
-        .iter()
-        .filter_map(|t| {
-            let from = Vec2::new(
-                t.at.x.clamp(x0 + margin, x1 - margin),
-                t.at.y.clamp(z0 + margin, z1 - margin),
-            );
-            let way = (t.at - from).normalize_or_zero();
-            let link = Link {
-                from,
-                to: t.at - way * t.radius(height)? * 0.7,
-                height,
-            };
-            let others = towers.iter().filter(|o| o.at != t.at);
-            let free = others.clone().all(|o| {
-                let along = link.to - from;
-                let k = ((o.at - from).dot(along) / along.length_squared()).clamp(0.0, 1.0);
-                (from + along * k).distance(o.at) > o.half * SQRT_2 + 12.0
-            });
-            (from.distance(t.at) < 520.0 && free && !under_the_arch(t.at, t.half)).then_some(link)
-        })
-        .collect()
-}
-
-/// How deep the towers go under the deck, those of the near crown and of the far one; the widest
-/// of the near ones (half).
-const NEAR_FOOT: f32 = -240.0;
-const FAR_FOOT: f32 = -900.0;
-const NEAR_HALF: f32 = 50.0;
-
-/// A tower of a crown: where it stands, how wide (half), how high above the deck.
-#[derive(Clone, Copy)]
-struct Tower {
-    at: Vec2,
-    half: f32,
-    height: f32,
-}
-
-impl Tower {
-    /// How far its walls are from its middle at a height over the deck; none where it has none.
-    fn radius(&self, height: f32) -> Option<f32> {
-        let foot = if self.half > NEAR_HALF {
-            FAR_FOOT
-        } else {
-            NEAR_FOOT
-        };
-        let share = (height - foot) / (self.height - foot);
-        (0.0..1.0)
-            .contains(&share)
-            .then(|| self.half * (1.0 - 0.17 * (share * 4.0).floor()))
-    }
-}
-
-/// A crown of towers round the deck, all round but for the view ahead of the mouth (`gap`
-/// radians either side), clear of the arch.
-fn crown(
-    seed: u64,
-    count: usize,
-    gap: f32,
-    distance: (f32, f32),
-    half: (f32, f32),
-    height: (f32, f32),
-) -> Vec<Tower> {
-    let mut rng = Rng::new(seed);
-    let jitter = gap * 0.15;
-    (0..count)
-        .filter_map(|i| {
-            let angle = AHEAD
-                + gap
-                + i as f32 / (count - 1) as f32 * (TAU - 2.0 * gap)
-                + rng.range(-jitter, jitter);
-            let at = HUB + Vec2::from_angle(angle) * rng.range(distance.0, distance.1);
-            let half = rng.range(half.0, half.1);
-            let height = rng.range(height.0, height.1);
-            (!under_the_arch(at, half)).then_some(Tower { at, half, height })
-        })
-        .collect()
-}
-
-fn near_crown() -> Vec<Tower> {
-    crown(
-        0xE7E2,
-        13,
-        0.55,
-        (400.0, 900.0),
-        (24.0, NEAR_HALF),
-        (280.0, 950.0),
-    )
-}
-
-fn far_crown() -> Vec<Tower> {
-    crown(
-        0x51DE,
-        20,
-        0.35,
-        (1400.0, 3300.0),
-        (60.0, 140.0),
-        (700.0, 2400.0),
-    )
-}
-
 /// The second crown of towers, farther and higher: voxels of 8 m.
 fn middle() -> Grid {
     // Its top level with the deck's, for the causeway.
@@ -356,45 +218,20 @@ fn middle() -> Grid {
         tower(
             &mut grid,
             &p,
-            Vec3::new(t.at.x, FAR_FOOT, t.at.y),
+            Vec3::new(t.at[0], t.foot, t.at[1]),
             t.half,
-            t.height - FAR_FOOT,
+            t.height - t.foot,
             100 + i as u32,
         );
     }
     // Skyways round the crown, and from each of the nearer towers out to the closest of these.
     for link in links(&towers, 1700.0, 0.45).iter().chain(&spokes()) {
-        let wide = if link.from.distance(HUB) > 1200.0 {
-            16.0
-        } else {
-            8.0
-        };
-        skyway(
-            &mut grid,
-            &p,
-            link.from,
-            link.to,
-            link.height,
-            wide,
-            1.5 * wide.max(12.0),
-        );
+        let from = Vec2::from(link.from);
+        // (At this size of voxels, no narrower to be walked in.)
+        skyway(&mut grid, &p, from, link.to.into(), link.height, 16.0, 24.0);
     }
     causeway(&mut grid, &p);
     grid
-}
-
-/// The ways from the near crown out to the far one, each tower to the closest there.
-fn spokes() -> Vec<Link> {
-    let (near, far) = (near_crown(), far_crown());
-    near.iter()
-        .filter_map(|from| {
-            let to = far
-                .iter()
-                .min_by(|a, b| a.at.distance(from.at).total_cmp(&b.at.distance(from.at)))?;
-            link(from, to, from.height * 0.4)
-        })
-        .filter(|link| clear(link, near.iter().chain(&far)))
-        .collect()
 }
 
 /// The causeway from the apron's prow to the Nave, straight ahead of the spaceport's mouth: a
@@ -444,12 +281,7 @@ fn grand() -> Grid {
 
     // The Nave: three tiers, each narrower, the dome on its drum over the last.
     let c = NAVE;
-    let tiers = [
-        (-1400.0, -200.0, 3100.0, 560.0),
-        (-200.0, 420.0, 2500.0, 460.0),
-        (420.0, 900.0, 1700.0, 360.0),
-    ];
-    for (n, (y0, y1, hx, hz)) in tiers.into_iter().enumerate() {
+    for (n, (y0, y1, hx, hz)) in city::NAVE_TIERS.into_iter().enumerate() {
         palace(
             &mut grid,
             &p,
@@ -516,22 +348,23 @@ fn grand() -> Grid {
     grid
 }
 
+/// The third crown, of giants up to nine kilometres high: voxels of 32 m.
+fn giants() -> Grid {
+    let mut grid = Grid::new(32.0).with_region(16);
+    let p = Paints::new(&mut grid);
+    for (i, t) in (0u32..).zip(city::outer_crown()) {
+        let foot = Vec3::new(t.at[0], t.foot, t.at[1]);
+        tower(&mut grid, &p, foot, t.half, t.height - t.foot, 200 + i);
+    }
+    grid
+}
+
 /// Sister stations, tens of kilometres off: voxels of 48 m.
 fn far() -> Grid {
     let mut grid = Grid::new(48.0).with_region(16);
     let p = Paints::new(&mut grid);
-    let mut rng = Rng::new(0xFA2);
-    for i in 0..9u32 {
-        let azimuth = rng.range(0.0, TAU);
-        let elevation = rng.range(0.08, 1.2);
-        let distance = rng.range(11_000.0, 24_000.0);
-        let dir = Vec3::new(
-            azimuth.cos() * elevation.cos(),
-            elevation.sin(),
-            azimuth.sin() * elevation.cos(),
-        );
-        let center = Vec3::new(HUB.x, 0.0, HUB.y) + dir * distance;
-        let r = rng.range(500.0, 1500.0);
+    for (i, g) in (0u32..).zip(city::globes()) {
+        let (center, r) = (Vec3::from(g.center), g.radius);
         globe(&mut grid, &p, center, r, i);
         if i % 3 == 1 {
             // A ring round it.
@@ -548,14 +381,12 @@ fn far() -> Grid {
                     })
                 },
             );
-        } else if i % 3 == 2 {
-            // Spires standing on it.
-            for k in 0..3 {
-                let a = k as f32 / 3.0 * TAU + i as f32;
-                let foot = center + Vec3::new(a.cos() * r * 0.35, r * 0.8, a.sin() * r * 0.35);
-                tower(&mut grid, &p, foot, r * 0.18, r * 1.2, 300 + i * 3 + k);
-            }
         }
+    }
+    // Spires standing on some.
+    for (i, t) in (0u32..).zip(city::spires()) {
+        let foot = Vec3::new(t.at[0], t.foot, t.at[1]);
+        tower(&mut grid, &p, foot, t.half, t.height - t.foot, 300 + i);
     }
     grid
 }
@@ -881,10 +712,36 @@ fn ring(radius: f32, spokes: bool, s: f32) -> Grid {
     grid
 }
 
-/// The rings turn.
-pub fn spin(time: Res<Time>, mut rings: Query<(&Spin, &mut Transform)>) {
-    for (spin, mut transform) in &mut rings {
-        transform.rotate_local_y(spin.0 * time.delta_secs());
+/// The rings turn, as fast as gives their rim the pull of the Earth: ω² r = g. But for the one
+/// the player is in: it is they who turn with it, so its street stays under their feet.
+pub fn spin(
+    time: Res<Time>,
+    players: Query<(&Transform, &crate::player::Footing), Without<Spin>>,
+    mut rings: Query<(&mut Spin, &mut Transform)>,
+) {
+    let inside = players
+        .single()
+        .ok()
+        .filter(|(_, footing)| footing.frame == mmo_protocol::nav::Frame::Station)
+        .and_then(|(at, _)| city::inside(at.translation.to_array()))
+        .and_then(|(building, storey, _)| {
+            Some((city::buildings()[building].ring()?, storey as f32))
+        });
+    for (mut spin, mut transform) in &mut rings {
+        let (center, radius) = city::RINGS[spin.ring];
+        let down = match inside {
+            Some((ring, sector)) if ring == spin.ring => {
+                spin.turned = sector * city::SECTOR / radius;
+                sector * city::SECTOR_DROP
+            }
+            _ => {
+                spin.turned = (spin.turned + (9.81 / radius).sqrt() * time.delta_secs()) % TAU;
+                0.0
+            }
+        };
+        // (Facing the spaceport: their axis along z.)
+        transform.rotation = Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_y(spin.turned);
+        transform.translation = Vec3::from(center) - Vec3::Y * down;
     }
 }
 
@@ -895,22 +752,51 @@ mod tests {
     #[test]
     fn towers_stand_clear_of_the_hull_the_arch_and_the_causeway() {
         let (x0, x1, z0, z1) = APRON;
-        for t in near_crown().iter().chain(far_crown().iter()) {
-            let on_hull = t.at.x + t.half > x0
-                && t.at.x - t.half < x1
-                && t.at.y + t.half > z0
-                && t.at.y - t.half < z1;
-            assert!(!on_hull, "a tower on the hull at {}", t.at);
+        for t in near_crown()
+            .iter()
+            .chain(&far_crown())
+            .chain(&city::outer_crown())
+        {
+            let on_hull = t.at[0] + t.half > x0
+                && t.at[0] - t.half < x1
+                && t.at[1] + t.half > z0
+                && t.at[1] - t.half < z1;
+            assert!(!on_hull, "a tower on the hull at {:?}", t.at);
             assert!(
-                !under_the_arch(t.at, t.half),
-                "a tower under the arch at {}",
+                !city::under_the_arch(t.at, t.half),
+                "a tower under the arch at {:?}",
                 t.at
             );
-            let on_causeway = (t.at.x - HUB.x).abs() < t.half + 40.0
-                && t.at.y < APRON.2
-                && t.at.y > NAVE.y + NAVE_FRONT;
-            assert!(!on_causeway, "a tower on the causeway at {}", t.at);
+            let on_causeway = (t.at[0] - HUB.x).abs() < t.half + 40.0
+                && t.at[1] < APRON.2
+                && t.at[1] > NAVE.y + NAVE_FRONT;
+            let nave = (t.at[0] - NAVE.x).abs() < t.half + 3100.0
+                && (t.at[1] - NAVE.y).abs() < t.half + NAVE_FRONT;
+            assert!(!nave, "a tower in the Nave at {:?}", t.at);
+            assert!(!on_causeway, "a tower on the causeway at {:?}", t.at);
         }
+    }
+
+    /// Every terrace has its ground, and room to stand before its lift.
+    #[test]
+    fn one_can_stand_on_every_terrace() {
+        let parts = [near(), middle(), grand(), giants(), far()];
+        let mut bad = Vec::new();
+        for (t, ground) in city::terraces().iter().zip(grounds(&parts)) {
+            let Some(ground) = ground else {
+                bad.push(format!("{}: no ground", t.en));
+                continue;
+            };
+            let at = ground + Vec3::new(0.0, 0.05, 2.3);
+            let (lo, hi) = (
+                at - Vec3::new(0.35, 0.0, 0.35),
+                at + Vec3::new(0.35, 1.8, 0.35),
+            );
+            if parts.iter().any(|g| g.solid_in(lo, hi)) {
+                bad.push(format!("{}: no room", t.en));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     /// No way that leads nowhere: each end is in something built.
@@ -919,11 +805,11 @@ mod tests {
         let near_grid = near();
         let middle_grid = middle();
         let (near_towers, far_towers) = (near_crown(), far_crown());
-        let built = |p: Vec2, y: f32| {
-            let p = Vec3::new(p.x, y + 1.0, p.y);
+        let built = |p: [f32; 2], y: f32| {
+            let p = Vec3::new(p[0], y + 1.0, p[1]);
             near_towers.iter().chain(&far_towers).any(|t| {
                 t.radius(y)
-                    .is_some_and(|r| (p.x - t.at.x).abs().max((p.z - t.at.y).abs()) < r)
+                    .is_some_and(|r| (p.x - t.at[0]).abs().max((p.z - t.at[1]).abs()) < r)
             }) && (near_grid.at_point(p) != crate::voxel::AIR
                 || middle_grid.at_point(p) != crate::voxel::AIR)
         };
@@ -931,15 +817,15 @@ mod tests {
         let wide = links(&far_towers, 1700.0, 0.45);
         let out = spokes();
         for link in round.iter().chain(&wide).chain(&out) {
-            assert!(built(link.from, link.height), "{} in the void", link.from);
-            assert!(built(link.to, link.height), "{} in the void", link.to);
+            assert!(built(link.from, link.height), "{:?} in the void", link.from);
+            assert!(built(link.to, link.height), "{:?} in the void", link.to);
         }
         let (x0, x1, z0, z1) = APRON;
         let bridges = hull_links(&near_towers);
         for link in &bridges {
             let p = link.from;
-            assert!(p.x > x0 && p.x < x1 && p.y > z0 && p.y < z1);
-            assert!(built(link.to, link.height), "{} in the void", link.to);
+            assert!(p[0] > x0 && p[0] < x1 && p[1] > z0 && p[1] < z1);
+            assert!(built(link.to, link.height), "{:?} in the void", link.to);
         }
         println!(
             "{} round, {} wide, {} out, {} from the hull",

@@ -1,4 +1,4 @@
-//! The player: a person aboard Everlasting Encounter, seen from behind (third person). They walk and run on the
+//! The player: a person aboard Everlasting Encounter, seen through their own eyes, or from behind (V, the wheel). They walk and run on the
 //! deck with ZQSD (WASD on QWERTY, the keys are read by where they sit), jump with Space, and the
 //! mouse turns the view. The station's artificial gravity holds them down. Where their ship landed on
 //! a world they walk too, on its blocks ([`Footing`]).
@@ -13,12 +13,14 @@ use mmo_protocol::nav::{Frame, Site};
 use mmo_protocol::{ClientMessage, Place, platform};
 
 use crate::avatar::{Gait, Stride, spawn_avatar};
+use crate::graphics::{Graphics, Param};
 use crate::net::Connection;
 use crate::ship::{Helm, Ship, pilot_view};
 use crate::sky::MainCamera;
 use crate::space::Cosmos;
-use crate::station::{ARRIVAL, ARRIVAL_HEADING, Deck, Insides, Station};
-use crate::voxel::{Grid, VoxelBody};
+use crate::station::halls::{Hall, Halls};
+use crate::station::{ARRIVAL, ARRIVAL_HEADING, Deck, Insides, Outside, Station};
+use crate::voxel::{Grid, Solid, VoxelBody};
 use crate::{InGame, Screen, Session};
 
 const RADIUS: f32 = 0.35;
@@ -73,7 +75,40 @@ impl Plugin for PlayerPlugin {
                     .after(crate::space::place_around_origin)
                     .before(bevy::transform::TransformSystems::Propagate)
                     .run_if(in_state(Screen::Playing)),
+            )
+            .add_systems(
+                Update,
+                own_body.after(walk).run_if(in_state(Screen::Playing)),
             );
+    }
+}
+
+/// How far behind the player the view goes when it leaves their eyes, and at most, metres.
+const BEHIND: f32 = 4.5;
+const FARTHEST: f32 = 12.0;
+const NEAREST: f32 = 1.5;
+
+/// The dot in the middle of the view, in first person.
+#[derive(Component)]
+struct Dot;
+
+/// In first person, one's own body is not drawn, and a dot shows what is looked at.
+#[allow(clippy::type_complexity)]
+fn own_body(
+    rig: Option<Res<CameraRig>>,
+    compas: Option<Res<crate::compas::Compas>>,
+    helm: Option<Res<Helm>>,
+    pause: Res<crate::pause::Pause>,
+    mut models: Query<&mut Visibility, (With<Model>, Without<Dot>)>,
+    mut dots: Query<&mut Visibility, (With<Dot>, Without<Model>)>,
+) {
+    let away = compas.is_some_and(|c| c.active) || helm.is_some_and(|h| h.ship.is_some());
+    let inside = rig.is_some_and(|r| r.first_person()) && !away;
+    for mut seen in &mut models {
+        seen.set_if_neq(crate::ui::shown(!inside));
+    }
+    for mut seen in &mut dots {
+        seen.set_if_neq(crate::ui::shown(inside && !pause.open));
     }
 }
 
@@ -85,12 +120,19 @@ pub struct Player {
     pub heading: f32,
 }
 
-/// The view: turned about the station's up (yaw), tilted (pitch), at a distance behind.
+/// The view: turned about the station's up (yaw), tilted (pitch), at a distance behind the
+/// player's eyes (0: from them).
 #[derive(Resource)]
 pub struct CameraRig {
     pub yaw: f32,
     pub pitch: f32,
     pub distance: f32,
+}
+
+impl CameraRig {
+    pub fn first_person(&self) -> bool {
+        self.distance <= 0.0
+    }
 }
 
 #[derive(Component)]
@@ -166,6 +208,7 @@ fn spawn_player(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     stations: Query<Entity, With<Station>>,
+    graphics: Res<Graphics>,
 ) {
     let Ok(station) = stations.single() else {
         return;
@@ -177,9 +220,26 @@ fn spawn_player(
     });
     commands.insert_resource(CameraRig {
         yaw: place.heading,
-        pitch: -0.25,
-        distance: 4.5,
+        pitch: if graphics.first_person() { 0.0 } else { -0.25 },
+        distance: if graphics.first_person() { 0.0 } else { BEHIND },
     });
+    commands.spawn((
+        InGame,
+        Dot,
+        Visibility::Hidden,
+        Pickable::IGNORE,
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Percent(50.0),
+            top: Val::Percent(50.0),
+            width: Val::Px(4.0),
+            height: Val::Px(4.0),
+            margin: UiRect::all(Val::Px(-2.0)),
+            border_radius: BorderRadius::all(Val::Px(2.0)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.93, 0.97, 1.0, 0.55)),
+    ));
     commands.insert_resource(ReportTimer(
         Timer::from_seconds(REPORT_EVERY, TimerMode::Repeating),
         place,
@@ -220,7 +280,7 @@ fn spawn_player(
 }
 
 /// Whether the game has the mouse to turn the view, as far as the player asked: a click in the
-/// game gives it, Escape takes it back. Meanwhile it is let go of while Alt is held or a panel is
+/// game gives it. Meanwhile it is let go of while Alt is held or a panel is
 /// open, and taken again after.
 #[derive(Resource, Default)]
 pub struct Mouse {
@@ -237,6 +297,8 @@ fn grab_cursor(
     mut settings: ResMut<crate::settings::Settings>,
     context: Res<crate::context::Context>,
     mut belt: ResMut<crate::inventory::Belt>,
+    lift: Res<crate::station::lift::Lift>,
+    pause: Res<crate::pause::Pause>,
     mut mouse: ResMut<Mouse>,
     mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
 ) {
@@ -249,7 +311,7 @@ fn grab_cursor(
     if click {
         mouse.taken = true;
     }
-    if keys.just_pressed(KeyCode::Escape) || !window.focused {
+    if !window.focused {
         mouse.taken = false;
     }
     // A click in the game, or Escape, also closes what is open over it.
@@ -267,7 +329,13 @@ fn grab_cursor(
             belt.open = false;
         }
     }
-    let open = journal.open || places.open || settings.open || context.open.is_some() || belt.open;
+    let open = journal.open
+        || places.open
+        || settings.open
+        || context.open.is_some()
+        || belt.open
+        || lift.open
+        || pause.open;
     let held = mouse.taken && !alt && !open;
     let wanted = if held {
         CursorGrabMode::Locked
@@ -302,6 +370,8 @@ fn look(
     compas: Option<Res<crate::compas::Compas>>,
     settings: Res<crate::settings::Settings>,
     places: Res<crate::travel::NavPanel>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut graphics: ResMut<Graphics>,
     mut rig: ResMut<CameraRig>,
 ) {
     let building = compas.is_some_and(|c| c.active);
@@ -310,10 +380,24 @@ fn look(
         .is_ok_and(|c| c.grab_mode == CursorGrabMode::Locked)
         || (buttons.pressed(MouseButton::Right) && !building);
     if held {
-        rig.yaw -= motion.delta.x * LOOK_SENSITIVITY;
-        // The Compas may look straight up and down.
-        let (low, high) = if building { (-1.55, 1.55) } else { (-1.3, 0.9) };
-        rig.pitch = (rig.pitch - motion.delta.y * LOOK_SENSITIVITY).clamp(low, high);
+        let moved = motion.delta * graphics.mouse() * LOOK_SENSITIVITY;
+        rig.yaw -= moved.x;
+        // The Compas, and one's own eyes, may look straight up and down.
+        let (low, high) = if building || rig.first_person() {
+            (-1.55, 1.55)
+        } else {
+            (-1.3, 0.9)
+        };
+        rig.pitch = (rig.pitch - moved.y).clamp(low, high);
+    }
+    if !building && keys.just_pressed(KeyCode::KeyV) {
+        let view = graphics.get(Param::View);
+        graphics.set(Param::View, 1 - view);
+    }
+    // As the settings say, once they do.
+    if graphics.is_changed() && graphics.first_person() != rig.first_person() {
+        rig.distance = if graphics.first_person() { 0.0 } else { BEHIND };
+        rig.pitch = rig.pitch.clamp(-1.3, 0.9);
     }
     // In build mode the wheel goes along the belt; over a panel it goes through its rows.
     if building || settings.open || places.open {
@@ -323,7 +407,23 @@ fn look(
         MouseScrollUnit::Line => scroll.delta.y,
         MouseScrollUnit::Pixel => scroll.delta.y / 40.0,
     };
-    rig.distance = (rig.distance * (1.0 - lines * 0.1)).clamp(1.5, 12.0);
+    if lines == 0.0 {
+        return;
+    }
+    // Drawn in as far as it goes, the view is from the eyes; and back out of them.
+    let next = rig.distance * (1.0 - lines * 0.1);
+    if rig.first_person() {
+        if lines < 0.0 {
+            rig.distance = NEAREST;
+            rig.pitch = rig.pitch.clamp(-1.3, 0.9);
+            graphics.set(Param::View, 1);
+        }
+    } else if next < NEAREST {
+        rig.distance = 0.0;
+        graphics.set(Param::View, 0);
+    } else {
+        rig.distance = next.min(FARTHEST);
+    }
 }
 
 pub fn keys_direction(keys: &ButtonInput<KeyCode>) -> Vec2 {
@@ -352,14 +452,62 @@ type ShipBodies<'w, 's> = Query<
     (Without<Player>, Without<Model>),
 >;
 
+/// The way led by the autopilot round what stands before the player: the points left of it.
+#[derive(Default)]
+struct Round {
+    points: Vec<Vec3>,
+    looked_at: f64,
+}
+
+impl Round {
+    /// Where to go now, to get to `target`.
+    fn toward(
+        &mut self,
+        at: Vec3,
+        target: Vec3,
+        now: f64,
+        stand: &impl Fn(Vec2, f32) -> Option<f32>,
+    ) -> Vec3 {
+        while self
+            .points
+            .first()
+            .is_some_and(|p| p.xz().distance(at.xz()) < 0.35)
+        {
+            self.points.remove(0);
+        }
+        if now - self.looked_at > 0.35 {
+            self.looked_at = now;
+            // As far as is seen of the way to it.
+            let gap = target.xz() - at.xz();
+            let near = at.xz() + gap.clamp_length_max(14.0);
+            let near = Vec3::new(near.x, at.y, near.y);
+            self.points = if crate::way::straight(at, near, stand) {
+                Vec::new()
+            } else {
+                crate::way::find(at, target, stand)
+            };
+        }
+        self.points.first().copied().unwrap_or(target)
+    }
+}
+
+/// Where the player last stood, and whether they ever did since they came there.
+#[derive(Default)]
+struct Stood {
+    last: Option<Vec3>,
+    at: Vec3,
+    sure: bool,
+}
+
 /// Walking, running and jumping on the deck, held down by the station's gravity: stopped by its
 /// voxels (walls, things, what players set), climbing steps, standing on what is under the feet,
 /// kept off the deck's open edges.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn walk(
     time: Res<Time>,
+    mut round: Local<Round>,
     keys: Res<ButtonInput<KeyCode>>,
-    rig: Res<CameraRig>,
+    mut rig: ResMut<CameraRig>,
     deck: Res<Deck>,
     mut autopilot: ResMut<Autopilot>,
     underfoot: Res<Underfoot>,
@@ -370,11 +518,17 @@ fn walk(
     caves: Query<
         (&VoxelBody, &Transform),
         (
-            With<crate::caves::CaveBody>,
+            Or<(With<crate::caves::CaveBody>, With<Hall>)>,
             Without<Player>,
             Without<Model>,
         ),
     >,
+    (halls, outside, whole): (
+        Res<Halls>,
+        Query<(&Solid, &ChildOf)>,
+        Query<(), With<Outside>>,
+    ),
+    mut stood: Local<Stood>,
 ) {
     let dt = time.delta_secs().min(0.05);
     let (Ok((mut player, mut transform, footing)), Ok(insides)) =
@@ -390,15 +544,32 @@ fn walk(
         .iter()
         .filter(|(_, _, s)| s.frame == footing.frame && s.warp.is_none())
         .map(|(b, t, _)| (&b.grid, t))
-        // The rock of the caves, on a world.
+        // The rock of the caves, on a world; the halls of the giant station, aboard.
         .chain(
             caves
                 .iter()
-                .filter(|_| site.is_some())
+                .filter(|_| site.is_some() || footing.frame == Frame::Station)
                 .map(|(b, t)| (&b.grid, t)),
         )
         .collect();
     let mut at = transform.translation;
+    // In one of those halls, nothing else is there; outside, one walks on the giant station.
+    let in_hall = footing.frame == Frame::Station && crate::station::halls::within(at);
+    if in_hall && halls.awaited(at) {
+        return;
+    }
+    let around: Vec<&Solid> = if footing.frame == Frame::Station && !in_hall {
+        outside
+            .iter()
+            .filter(|(_, of)| whole.contains(of.parent()))
+            .map(|(solid, _)| solid)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if autopilot.0.is_none() {
+        round.points.clear();
+    }
     if let Some(site) = site {
         // Never inside the ground.
         let top = site.height(at.x, at.z);
@@ -408,11 +579,62 @@ fn walk(
     } else if !footing.frame.has_deck() {
         return;
     }
+    let hits = |p: Vec3| match site {
+        Some(site) => {
+            let (lo, hi) = (p.xz() - RADIUS, p.xz() + RADIUS);
+            ground_under(site, lo, hi) > p.y + 0.02 || in_ships(p, &ships)
+        }
+        None if open || in_hall => in_ships(p, &ships),
+        None => {
+            let (min, max) = (
+                p + Vec3::new(-RADIUS, 0.02, -RADIUS),
+                p + Vec3::new(RADIUS, HEIGHT, RADIUS),
+            );
+            blocked(p, grid, &ships) || around.iter().any(|s| s.grid.solid_in(min, max))
+        }
+    };
+    let floor = |(min, max): (Vec2, Vec2), from: f32, down_to: f32| match site {
+        Some(site) => {
+            let ground = ground_under(site, min, max);
+            on_ships(&ships, (min, max), from, down_to)
+                .chain((down_to..=from + 0.02).contains(&ground).then_some(ground))
+                .reduce(f32::max)
+        }
+        None if open || in_hall => on_ships(&ships, (min, max), from, down_to).reduce(f32::max),
+        None => floor_under(grid, &ships, (min, max), from, down_to)
+            .into_iter()
+            .chain(
+                around
+                    .iter()
+                    .filter_map(|s| s.grid.floor_under(min, max, from, down_to)),
+            )
+            .reduce(f32::max),
+    };
+    let footprint = |p: Vec3| {
+        (
+            Vec2::new(p.x - RADIUS, p.z - RADIUS),
+            Vec2::new(p.x + RADIUS, p.z + RADIUS),
+        )
+    };
     // Wanted motion along the deck, relative to where the view looks.
     let forward = Vec3::new(-rig.yaw.sin(), 0.0, -rig.yaw.cos());
     let right = Vec3::new(rig.yaw.cos(), 0.0, -rig.yaw.sin());
     let (wish, running) = match autopilot.0 {
         Some(target) => {
+            // Where one can stand, for finding a way round what is there.
+            let stand = |p: Vec2, y: f32| {
+                let p = Vec3::new(p.x, y, p.y);
+                let room = match site {
+                    Some(_) => true,
+                    None if open => true,
+                    None => p.y > HEIGHT || !deck.met([p.x, p.z], RADIUS),
+                };
+                let top = room
+                    .then(|| floor(footprint(p), y + STEP, y - 2.5))
+                    .flatten()?;
+                (!hits(p.with_y(top))).then_some(top)
+            };
+            let target = round.toward(at, target, time.elapsed_secs_f64(), &stand);
             let to = Vec3::new(target.x - at.x, 0.0, target.z - at.z);
             (
                 to.normalize_or_zero() * (to.length() > 0.3) as u8 as f32,
@@ -443,30 +665,6 @@ fn walk(
     }
     player.velocity.y -= GRAVITY * dt;
 
-    let hits = |p: Vec3| match site {
-        Some(site) => {
-            let (lo, hi) = (p.xz() - RADIUS, p.xz() + RADIUS);
-            ground_under(site, lo, hi) > p.y + 0.02 || in_ships(p, &ships)
-        }
-        None if open => in_ships(p, &ships),
-        None => blocked(p, grid, &ships),
-    };
-    let floor = |(min, max): (Vec2, Vec2), from: f32, down_to: f32| match site {
-        Some(site) => {
-            let ground = ground_under(site, min, max);
-            on_ships(&ships, (min, max), from, down_to)
-                .chain((down_to..=from + 0.02).contains(&ground).then_some(ground))
-                .reduce(f32::max)
-        }
-        None if open => on_ships(&ships, (min, max), from, down_to).reduce(f32::max),
-        None => floor_under(grid, &ships, (min, max), from, down_to),
-    };
-    let footprint = |p: Vec3| {
-        (
-            Vec2::new(p.x - RADIUS, p.z - RADIUS),
-            Vec2::new(p.x + RADIUS, p.z + RADIUS),
-        )
-    };
     // Moved axis by axis, so a wall stops one and lets the body slide along it.
     let mut next = at;
     let step = player.velocity * dt;
@@ -475,15 +673,19 @@ fn walk(
         moved[axis] += step[axis];
         let room = match site {
             Some(_) => moved.xz().length() < GROUND_REACH,
-            None if open => true,
-            None => deck.on_deck(moved.x, moved.z, RADIUS),
+            None => true,
         };
         if !room {
             player.velocity[axis] = 0.0;
             continue;
         }
         // Nor into the station's people (but out of one, if ever in).
-        let met = |p: Vec3| site.is_none() && !open && p.y < HEIGHT && deck.met([p.x, p.z], RADIUS);
+        let met = |p: Vec3| {
+            site.is_none()
+                && !open
+                && (-HEIGHT..HEIGHT).contains(&p.y)
+                && deck.met([p.x, p.z], RADIUS)
+        };
         if met(moved) && !met(next) {
             player.velocity[axis] = 0.0;
             continue;
@@ -528,14 +730,23 @@ fn walk(
             }
         }
     }
-    if site.is_none() && next.y < LOST {
-        next = if open {
-            Vec3::from_array(platform::ARRIVAL)
-        } else {
-            ARRIVAL
-        };
+    // Off the edge of the station: back to where one last stood (nowhere yet: to the arrival).
+    if stood.last.is_none_or(|last| last.distance(at) > 30.0) {
+        (stood.at, stood.sure) = (at, false);
+    }
+    if player.grounded {
+        (stood.at, stood.sure) = (next, true);
+    }
+    let arrival = if open {
+        Vec3::from_array(platform::ARRIVAL)
+    } else {
+        ARRIVAL
+    };
+    if site.is_none() && next.y < stood.at.y + LOST {
+        next = if stood.sure { stood.at } else { arrival };
         player.velocity = Vec3::ZERO;
     }
+    stood.last = Some(next);
     transform.translation = next;
 
     // The body turns toward where it goes.
@@ -546,6 +757,15 @@ fn walk(
             turn -= std::f32::consts::TAU;
         }
         player.heading += turn * (10.0 * dt).min(1.0);
+        // Led by the autopilot, one looks where one goes.
+        if rig.first_person() && autopilot.0.is_some() {
+            let turn = (wanted - rig.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            rig.yaw += turn * (3.0 * dt).min(1.0);
+        }
+    }
+    if rig.first_person() && autopilot.0.is_none() {
+        player.heading = rig.yaw;
     }
     if let Ok(mut model) = models.single_mut() {
         model.rotation = Quat::from_rotation_y(player.heading);
@@ -653,15 +873,17 @@ fn animate(players: Query<&Player>, mut models: Query<&mut Gait, With<Model>>) {
 /// in the scene as the station is.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn follow_camera(
-    time: Res<Time>,
-    mut flown: Local<Option<Quat>>,
-    rig: Option<Res<CameraRig>>,
-    compas: Option<Res<crate::compas::Compas>>,
-    helm: Option<Res<Helm>>,
+    (time, graphics): (Res<Time>, Res<Graphics>),
+    (mut flown, mut gait): (Local<Option<Quat>>, Local<(f32, f32)>),
+    (rig, compas, helm): (
+        Option<Res<CameraRig>>,
+        Option<Res<crate::compas::Compas>>,
+        Option<Res<Helm>>,
+    ),
     deck: Res<Deck>,
     stations: Query<&Transform, (With<Station>, Without<MainCamera>, Without<Player>)>,
     underfoot: Res<Underfoot>,
-    players: Query<(&Transform, &Footing, Option<&ChildOf>), (With<Player>, Without<MainCamera>)>,
+    players: Query<(&Transform, &Footing, Option<&ChildOf>, &Player), Without<MainCamera>>,
     ships: Query<
         (&Transform, &Ship, Option<&ChildOf>, &VoxelBody),
         (Without<MainCamera>, Without<Player>, Without<Station>),
@@ -677,9 +899,16 @@ pub fn follow_camera(
     >,
     insides: Query<&VoxelBody, With<Insides>>,
     mut cameras: Query<&mut Transform, With<MainCamera>>,
-    caves: Query<(&VoxelBody, &Transform), (With<crate::caves::CaveBody>, Without<MainCamera>)>,
+    caves: Query<
+        (&VoxelBody, &Transform),
+        (
+            Or<(With<crate::caves::CaveBody>, With<Hall>)>,
+            Without<MainCamera>,
+        ),
+    >,
+    (outside, whole): (Query<(&Solid, &ChildOf)>, Query<(), With<Outside>>),
 ) {
-    let (Some(rig), Ok(station), Ok((player, footing, parent)), Ok(mut camera)) = (
+    let (Some(rig), Ok(station), Ok((player, footing, parent, body)), Ok(mut camera)) = (
         rig,
         stations.single(),
         players.single(),
@@ -723,6 +952,27 @@ pub fn follow_camera(
         return;
     }
     let target = player.translation + Vec3::Y * EYE;
+    if rig.first_person() {
+        // From the eyes, swaying a little with the steps.
+        let speed = body.velocity.xz().length();
+        let dt = time.delta_secs();
+        let (phase, sway) = &mut *gait;
+        *phase += dt * speed / (0.7 + speed * 0.06) * std::f32::consts::PI;
+        let wanted = if body.grounded {
+            (speed / RUN).min(1.0)
+        } else {
+            0.0
+        };
+        *sway += (wanted - *sway) * (8.0 * dt).min(1.0);
+        let most = graphics.pick(Param::HeadBob, &[0.0, 0.025, 0.05]) * *sway;
+        let side = Quat::from_rotation_y(rig.yaw) * Vec3::X;
+        let eyes = target
+            + Vec3::Y * (0.05 - phase.sin().abs() * most)
+            + side * (phase.sin() * most * 0.5);
+        camera.translation = frame.translation + frame.rotation * eyes;
+        camera.rotation = frame.rotation * look;
+        return;
+    }
     // Pulled in when a wall stands between the player and the camera.
     let back = look * Vec3::Z;
     // (From the player outward: never to the far side of a wall.)
@@ -745,6 +995,16 @@ pub fn follow_camera(
                     let local = place.compute_affine().inverse().transform_point3(at);
                     body.grid.at_point(local) == crate::voxel::AIR
                 })
+        } else if crate::station::halls::within(target) {
+            crate::station::halls::within(at)
+                && caves.iter().all(|(body, place)| {
+                    body.grid.at_point(at - place.translation) == crate::voxel::AIR
+                })
+        } else if deck.room_at(target.x, target.z).is_none() {
+            outside
+                .iter()
+                .filter(|(_, of)| whole.contains(of.parent()))
+                .all(|(solid, _)| solid.grid.at_point(at) == crate::voxel::AIR)
         } else {
             deck.room_at(at.x, at.z)
                 .is_some_and(|room| at.y < room.ceiling - 0.25 && at.y > 0.15)

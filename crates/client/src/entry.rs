@@ -88,7 +88,7 @@ fn glow(
                 let Body::Planet(i) = body else {
                     return None;
                 };
-                crate::atmosphere::air_of(cosmos.nav.systems.get(system)?.planets.get(i)?)?;
+                crate::atmosphere::air_of(cosmos.nav.system(system).planets.get(i)?)?;
                 let climbing = matches!(warp.way, Way::Climb { .. });
                 // Going up, it is slow through the thick air: a faint glow only.
                 let k = if climbing { 0.25 } else { 1.0 };

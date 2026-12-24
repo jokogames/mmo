@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod asteroid;
+mod astro;
 mod atmosphere;
 mod avatar;
 mod blocks;
@@ -16,6 +17,7 @@ mod entry;
 mod fauna;
 mod graphics;
 mod hud;
+mod human;
 mod inventory;
 mod journal;
 mod lang;
@@ -28,6 +30,7 @@ mod menu;
 mod names;
 mod net;
 mod others;
+mod pause;
 mod places;
 mod player;
 mod settings;
@@ -45,6 +48,7 @@ mod ui;
 #[cfg(not(target_arch = "wasm32"))]
 mod update;
 mod voxel;
+mod way;
 #[cfg(any(target_arch = "wasm32", test))]
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod web;
@@ -134,6 +138,7 @@ fn main() {
     let mut scenario = None;
     let mut graphics = None;
     let mut show = None;
+    let mut watch = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--server"
@@ -155,6 +160,11 @@ fn main() {
             && let Some(value) = args.next()
         {
             show = Some(value);
+        }
+        if arg == "--watch"
+            && let Some(value) = args.next()
+        {
+            watch = Some(value);
         }
         if arg == "--graphics"
             && let Some(value) = args.next()
@@ -220,13 +230,14 @@ fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     app.insert_resource(capture::Capture(capture))
         .insert_resource(capture::Show(show))
+        .insert_resource(capture::Watch(watch))
         .insert_resource(capture::CaptureScenario {
             name: scenario,
             step: 0,
         })
         .add_plugins(capture::CapturePlugin);
     #[cfg(target_arch = "wasm32")]
-    let _ = (capture, scenario, show);
+    let _ = (capture, scenario, show, watch);
     if let Some(name) = name {
         app.insert_resource(menu::LastName(name));
     }
@@ -246,7 +257,7 @@ fn main() {
             hud::HudPlugin,
             space::SpacePlugin,
             terrain::TerrainPlugin,
-            atmosphere::AtmospherePlugin,
+            (atmosphere::AtmospherePlugin, astro::AstroPlugin),
             voxel::VoxelPlugin,
             compas::CompasPlugin,
             others::OthersPlugin,
@@ -275,6 +286,7 @@ fn main() {
             inventory::InventoryPlugin,
             caves::CavesPlugin,
             typing::TypingPlugin,
+            pause::PausePlugin,
         ))
         .add_systems(OnExit(Screen::Playing), end_session);
     #[cfg(not(target_arch = "wasm32"))]

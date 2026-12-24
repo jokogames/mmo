@@ -12,17 +12,26 @@ pub mod paint {
     pub const PANEL: u8 = 1;
     pub const SEAM: u8 = 2;
     pub const GUNMETAL: u8 = 3;
+    pub const PALE: u8 = 6;
     pub const CHROME: u8 = 7;
     pub const STEEL: u8 = 8;
     pub const DARK_STEEL: u8 = 9;
     pub const TRIM: u8 = 12;
     pub const DEEP_BLUE: u8 = 16;
+    pub const WHITE: u8 = 20;
+    pub const LEAF: u8 = 21;
+    pub const LEAF2: u8 = 22;
+    pub const BARK: u8 = 23;
+    pub const SOIL: u8 = 24;
     pub const NEON_CYAN: u8 = 25;
+    pub const LIGHT: u8 = 26;
+    pub const SCREEN: u8 = 28;
     pub const NEON_MAGENTA: u8 = 29;
     pub const NEON_GREEN: u8 = 30;
     pub const NEON_AMBER: u8 = 31;
     pub const RED_LIGHT: u8 = 32;
     pub const GLASS_CYAN: u8 = 34;
+    pub const GLASS_TEAL: u8 = 36;
 }
 
 /// Voxels per metre.

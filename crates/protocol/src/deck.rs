@@ -962,6 +962,13 @@ impl Deck {
         self.cell((x / CELL).floor() as i32, (z / CELL).floor() as i32)
     }
 
+    /// Whether a point is over the deck's grid, its rooms and its hull (off it, the giant
+    /// station round them: [`crate::city`]).
+    pub fn on_grid(&self, x: f32, z: f32) -> bool {
+        self.index((x / CELL).floor() as i32, (z / CELL).floor() as i32)
+            .is_some()
+    }
+
     /// The room at a point of the deck (its index), if it is deck.
     pub fn room_index(&self, x: f32, z: f32) -> Option<usize> {
         match self.cell_at(x, z) {
