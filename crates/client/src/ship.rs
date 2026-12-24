@@ -327,6 +327,7 @@ pub fn piloting(helm: Option<Res<Helm>>) -> bool {
 #[derive(Resource, Default)]
 pub struct HelmInput(pub Option<(Vec3, Vec3, bool)>);
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn place_of(transform: &Transform) -> ShipPlace {
     place_in(transform, Frame::Station)
 }

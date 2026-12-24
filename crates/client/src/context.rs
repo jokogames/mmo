@@ -685,7 +685,9 @@ fn about_star(open: &mut Open, star: &mmo_protocol::Star, universe: f64) {
             "Ne le regardez jamais à nu : la visière, la verrière et les vitres s'assombrissent devant lui.",
         ),
         StarKind::Pulsar { period } => {
-            let pace = if period < 1.0 {
+            let pace = if period == mmo_protocol::exotic::UNKNOWN_TURN {
+                t("nobody knows", "nul ne le sait").to_string()
+            } else if period < 1.0 {
                 format!("{} ms", number(period * 1_000.0, 1))
             } else {
                 format!("{} s", number(period, 2))

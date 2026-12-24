@@ -72,6 +72,10 @@ fn white_dwarf(mass: f64, kelvin: f64) -> Star {
     }
 }
 
+/// How long a real neutron star takes to turn when nobody has measured it, seconds: only for its
+/// drawing, told as unknown.
+pub const UNKNOWN_TURN: f64 = 9.0;
+
 /// The horizon of a black hole of that mass (kilograms), metres.
 pub fn horizon(mass: f64) -> f64 {
     2.0 * G * mass / (299_792_458.0f64 * 299_792_458.0)
@@ -265,7 +269,7 @@ fn known() -> Vec<Exotic> {
             neutron(1.438, 0.0590),
             vec![companion(
                 "PSR B1913+16 B",
-                neutron(1.39, 0.9),
+                neutron(1.39, UNKNOWN_TURN),
                 1.438,
                 0.322_997,
                 0.617,
@@ -284,8 +288,8 @@ fn known() -> Vec<Exotic> {
             "Cassiopeia A",
             "Cassiopée A",
             (350.8665, 58.8117, 11_100.0),
-            // (Quiet: no beam of it has ever been seen; its turn is not known.)
-            neutron(1.4, 9.0),
+            // (Quiet: no beam of it has ever been seen.)
+            neutron(1.4, UNKNOWN_TURN),
             vec![],
             cloud(CloudKind::Remnant, 8.5, RED),
         ),

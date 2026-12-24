@@ -72,6 +72,7 @@ pub struct CaveBody {
 
 impl CaveBody {
     /// Where one stands in its great hall, in the cave's frame.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn hall(&self) -> Vec3 {
         Vec3::from_array(self.shape.hall().map(|v| v as f32))
     }
