@@ -29,6 +29,7 @@ use mmo_protocol::{
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, broadcast};
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use galaxy::{Galaxy, ShipEdit};
 
@@ -167,7 +168,11 @@ async fn serve(
     stream.set_nodelay(true)?;
     let socket = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio_tungstenite::accept_async(stream),
+        // (Its buffer is cleared at each read: the library's 128 KB took a fifth of the server.)
+        tokio_tungstenite::accept_async_with_config(
+            stream,
+            Some(WebSocketConfig::default().read_buffer_size(4096)),
+        ),
     )
     .await
     .context("no WebSocket handshake in time")?
@@ -264,7 +269,7 @@ async fn serve(
         }
     );
     let result = aboard(
-        &mut write, &mut read, &mut heard, welcome, others, presence, &name, address, &galaxy,
+        &mut write, &mut read, &mut heard, welcome, others, presence, bot, &name, address, &galaxy,
         &news,
     )
     .await;
@@ -296,6 +301,7 @@ async fn aboard(
     welcome: Welcome,
     others: Vec<ServerMessage>,
     presence: u64,
+    bot: bool,
     name: &str,
     address: SocketAddr,
     galaxy: &Mutex<Galaxy>,
@@ -315,6 +321,10 @@ async fn aboard(
             frame = read.next() => frame,
             message = heard.recv() => {
                 match message {
+                    // The bots do not look at how others move: with many of them, that is most of
+                    // what there is to say.
+                    Ok((_, ServerMessage::Walked { .. } | ServerMessage::ShipMoved { .. }))
+                        if bot => {}
                     Ok((from, message)) if from != presence => {
                         write.send(Message::text(encode(&message))).await?;
                     }

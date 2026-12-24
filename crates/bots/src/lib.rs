@@ -196,9 +196,16 @@ fn trace(name: &str, what: impl std::fmt::Display) {
 
 /// One session: connect, play a few trips, go.
 async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
-    let (socket, _) = tokio_tungstenite::connect_async(url)
-        .await
-        .with_context(|| format!("connecting to {url}"))?;
+    let (socket, _) = tokio_tungstenite::connect_async_with_config(
+        url,
+        Some(
+            tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
+                .read_buffer_size(4096),
+        ),
+        false,
+    )
+    .await
+    .with_context(|| format!("connecting to {url}"))?;
     let (mut write, mut read) = socket.split();
     let hello = ClientMessage::Hello {
         protocol: PROTOCOL_VERSION,
