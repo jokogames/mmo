@@ -138,7 +138,7 @@ fn watch_frames(
             let light: Vec<u8> = data
                 .chunks_exact(image.width() as usize * 4)
                 .step_by(4)
-                .flat_map(|line| line.chunks_exact(16))
+                .flat_map(|line| line.as_chunks::<16>().0)
                 .map(|p| ((u16::from(p[0]) + u16::from(p[1]) + u16::from(p[2])) / 3) as u8)
                 .collect();
             let mean = light.iter().map(|v| f32::from(*v)).sum::<f32>() / light.len() as f32;
@@ -260,7 +260,8 @@ fn watch(
         }
         return;
     }
-    if scenario.name.as_deref() == Some("base")
+    if let Some(name) = scenario.name.as_deref()
+        && name.starts_with("base")
         && let Ok(mut camera) = cameras.single_mut()
         && let Some((_, at)) = bases
             .iter()
@@ -271,8 +272,12 @@ fn watch(
             })
     {
         let (up, back) = (*at.up(), *at.back());
-        let eye = at.translation() + up * 4.5 + back * 12.0 + *at.right() * 6.0;
-        *camera = Transform::from_translation(eye).looking_at(at.translation() + up * 1.5, up);
+        // `base:<metres>`: the whole of a large one, from so far.
+        let far = name[4..].trim_start_matches(':').parse::<f32>();
+        let scale = far.map_or(1.0, |far| far / 14.0);
+        let eye = at.translation() + (up * 4.5 + back * 12.0 + *at.right() * 6.0) * scale;
+        let aim = at.translation() + up * 1.5 * scale.powf(1.15);
+        *camera = Transform::from_translation(eye).looking_at(aim, up);
         return;
     }
     let wild = scenario
@@ -330,7 +335,7 @@ fn watch(
         .looking_at(at.translation() + up * species.tall * 0.45, up);
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn open_over(
     time: Res<Time>,
     arrived: Res<crate::loading::Arrived>,
@@ -754,7 +759,7 @@ fn platform(
 
 /// `views:<file>`: from one view to the next, as the file says, a line each: a name, `walk` or
 /// `fly` (the Compas), x, y, z, yaw, pitch, and how long to wait before its picture, seconds.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn views(
     mut commands: Commands,
     time: Res<Time>,

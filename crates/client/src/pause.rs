@@ -113,7 +113,7 @@ fn click(
         }
         Does::Settings => settings.open = true,
         Does::Keys => help.show(),
-        Does::Menu => quit.to_menu(),
+        Does::Menu => quit.back_to_menu(),
         Does::Quit => quit.now(),
     }
 }

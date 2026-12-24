@@ -64,14 +64,14 @@ pub struct Quit<'w, 's> {
 
 impl Quit<'_, '_> {
     /// Off the station, back to the first screen.
-    pub fn to_menu(&mut self) {
+    pub fn back_to_menu(&mut self) {
         self.commands.remove_resource::<Connection>();
         self.next.set(Screen::Menu);
     }
 
     pub fn now(&mut self) {
         if cfg!(target_arch = "wasm32") {
-            self.to_menu();
+            self.back_to_menu();
         } else {
             self.exit.write(AppExit::Success);
         }

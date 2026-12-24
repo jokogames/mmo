@@ -346,7 +346,7 @@ fn made() -> Vec<Exotic> {
         let far = 350.0 + 4_600.0 * next().sqrt();
         let aside = (next() - 0.5) * 30.0;
         // (The plane, near enough: its poles at a right ascension of 192.86 and a declination of 27.13.)
-        let dec = ((ra - 192.86).to_radians().cos() * -1.0 / 27.13f64.to_radians().tan())
+        let dec = (-(ra - 192.86).to_radians().cos() / 27.13f64.to_radians().tan())
             .atan()
             .to_degrees()
             + aside;

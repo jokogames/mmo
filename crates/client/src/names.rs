@@ -52,7 +52,10 @@ fn spawn_names(mut commands: Commands) {
             TextFont::from_font_size(13.0).with_font_weight(FontWeight(600)),
             TextLayout::justify(Justify::Center),
             TextColor(Color::NONE),
-            TextShadow::default(),
+            TextShadow {
+                offset: Vec2::splat(1.0),
+                color: Color::srgba(0.0, 0.0, 0.0, 0.85),
+            },
             Node {
                 position_type: PositionType::Absolute,
                 width: Val::Px(WIDTH),

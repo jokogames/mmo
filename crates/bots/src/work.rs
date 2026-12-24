@@ -393,6 +393,36 @@ fn spire() -> Vec<([i32; 3], u8)> {
 mod tests {
     use super::*;
 
+    /// To look at it finished: `WORK=<a save> cargo test -p mmo-bots finish -- --ignored` lays
+    /// all that the great work of this save lacks.
+    #[test]
+    #[ignore]
+    fn finish_the_work_of_a_save() {
+        let file = std::env::var("WORK").unwrap();
+        let mut save: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mark = serde_json::json!([MARK.0, MARK.1]);
+        let mut found = 0;
+        let ships = match &mut save["ships"] {
+            serde_json::Value::Array(all) => all.iter_mut().collect::<Vec<_>>(),
+            serde_json::Value::Object(all) => all.values_mut().collect(),
+            _ => panic!("no ships"),
+        };
+        for ship in ships {
+            let Some(voxels) = ship["voxels"].as_array() else {
+                println!("packed already: {}", ship["place"]["frame"]);
+                continue;
+            };
+            if voxels.contains(&mark) {
+                println!("{} voxels at {}", voxels.len(), ship["place"]);
+                ship["voxels"] = serde_json::to_value(plan()).unwrap();
+                found += 1;
+            }
+        }
+        assert!(found > 0);
+        std::fs::write(&file, save.to_string()).unwrap();
+    }
+
     #[test]
     fn the_great_work_is_huge_but_within_what_a_base_allows() {
         let plan = plan();

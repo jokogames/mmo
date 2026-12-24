@@ -2465,6 +2465,55 @@ mod tests {
         assert!(round_to_ring([0.0, 2_000.0, 30_000.0]).is_none());
     }
 
+    /// The Sun in the way, an ultra-boost goes round it, and still ends where it should.
+    #[test]
+    fn an_ultra_boost_goes_round_the_sun() {
+        let nav = Nav::new();
+        let radius = nav.system(SOL).star.radius;
+        let mut round = 0;
+        for (id, _) in nav.beacons_of(SOL) {
+            for day in 0..1_600 {
+                let t = f64::from(day) * 86_400.0 * 1.7;
+                let at = [0.0, 100.0, -2_000.0];
+                let from = nav.world(Frame::Station, at, t);
+                let to = nav.arrival_world(Frame::Station, at, id, t, t);
+                let d = orbit::length(orbit::sub(to, from));
+                if d < 1.0e7 {
+                    continue;
+                }
+                let way = normalize(orbit::sub(to, from), NORTH);
+                let along = -(from[0] * way[0] + from[1] * way[1] + from[2] * way[2]);
+                let miss = orbit::length(orbit::add(from, orbit::scale(way, along)));
+                // (Not to the Sun itself.)
+                if !(0.0..d - 5.0 * radius).contains(&along) || miss > radius * 1.8 {
+                    continue;
+                }
+                round += 1;
+                let warp = Warp {
+                    from: Frame::Station,
+                    from_position: at,
+                    to: id,
+                    start: t,
+                    duration: warp_duration(d),
+                    way: Way::Boost,
+                };
+                let mut nearest = f64::INFINITY;
+                for k in 0..=4_000 {
+                    let now = t + warp.duration * f64::from(k) / 4_000.0;
+                    nearest = nearest.min(orbit::length(nav.warp_position(&warp, now).0));
+                }
+                assert!(nearest > radius * 1.3, "{}", nearest / radius);
+                let end = t + warp.duration;
+                let gap = orbit::sub(
+                    nav.warp_position(&warp, end).0,
+                    nav.arrival_world(Frame::Station, at, id, t, end),
+                );
+                assert!(orbit::length(gap) < 10.0, "{gap:?}");
+            }
+        }
+        assert!(round > 3, "{round}");
+    }
+
     /// Leaving from near the ring, a ship does not come back through it.
     fn ring_clear_after(nav: &Nav, warp: &Warp, gate: u32) {
         let local = |t: f64| {

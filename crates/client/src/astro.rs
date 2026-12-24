@@ -216,8 +216,10 @@ fn beam_mesh(star: f32) -> Mesh {
     let mut positions = Vec::new();
     let mut colors = Vec::new();
     let mut indices = Vec::new();
-    // One cone in another, for its middle to be brighter.
-    for (wide, bright) in [(0.09, 0.22), (0.05, 0.3), (0.02, 0.5)] {
+    // One cone in another, for its middle to be brighter and its edge to be lost in the dark.
+    for shell in 1..=12 {
+        let out = shell as f32 / 12.0;
+        let (wide, bright) = (0.1 * out * out, 0.2 * (1.0 - out * 0.93).powi(2));
         let first = positions.len() as u32;
         for k in 0..=ALONG {
             let u = k as f32 / ALONG as f32;

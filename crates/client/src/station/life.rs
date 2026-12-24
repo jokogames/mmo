@@ -78,7 +78,8 @@ pub(super) fn body(role: Role, pose: Pose, look: usize) -> Mesh {
         long,
     );
     let legs = if sitting {
-        (1.571, -1.571)
+        // The knees a little lower than the seat, the feet flat on the floor.
+        (1.3, -1.3)
     } else {
         (0.0, -0.03)
     };

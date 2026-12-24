@@ -180,8 +180,8 @@ fn near() -> Grid {
             link.from.into(),
             link.to.into(),
             link.height,
-            5.0,
-            8.0,
+            7.0,
+            10.0,
         );
     }
     // Bridges from the hull to the towers nearest it: from a gatehouse standing on it, at the
@@ -192,7 +192,7 @@ fn near() -> Grid {
             v(at.x - 14.0, -0.5, at.y - 14.0),
             v(at.x + 14.0, 21.5, at.y + 14.0),
         );
-        skyway(&mut grid, &p, at, link.to.into(), y, 6.0, 10.0);
+        skyway(&mut grid, &p, at, link.to.into(), y, 7.0, 10.0);
         grid.shape(lo, hi, |c| {
             let edge = (c.x - lo.x).min(hi.x - c.x).min(c.z - lo.z).min(hi.z - c.z);
             let up = c.y - lo.y;

@@ -548,7 +548,7 @@ fn hand(x: f32) -> Field {
         );
     }
     let root = v(0.006 * inward, -0.278, -0.03);
-    let bend = v(0.016 * inward, -0.318, -0.052);
+    let bend = v(0.016 * inward, -0.317, -0.052);
     f.add(Of::Glove, 0.012, Cone(root, bend, 0.0135, 0.0115));
     f.add(
         Of::Glove,
