@@ -1,12 +1,14 @@
 name: CI
 
 # The same jobs in every Joko Games project, so each run reads alike:
-#   Check -> Build Windows / Build Linux / Build macOS / Build web -> Release -> Deploy
+#   Check -> Build Windows / Build Linux / Build macOS / Build web / Build Android -> Release -> Deploy
 #
 # - Check: the tag matches Cargo.toml, format, clippy (game, server, browser), tests.
 # - Build <system>: the game (plain executable + Velopack installer that updates itself) and the
 #   match server, named <app>-<system>-<arch>[-setup].<ext> (see jokogames-com/app/shared/joko.js).
 # - Build web: the browser game.
+# - Build Android: the APK (build-android.yml, started by hand too). The release waits for it but
+#   goes out without it, with a warning, when it fails.
 # - Release (tags only): the GitHub release of the tag, marked latest. A re-run replaces its files.
 #   macOS runners are scarce: without one the release goes out without macOS, with a warning.
 # - Deploy (tags only): the landing page, the browser game and the match server on
@@ -296,9 +298,15 @@ jobs:
           path: target/wasm32-unknown-unknown/web/${{ env.APP }}.wasm
           if-no-files-found: error
 
+  build-android:
+    name: Build Android
+    needs: check
+    uses: ./.github/workflows/build-android.yml
+    secrets: inherit
+
   release:
     name: Release
-    needs: [check, build-windows, build-linux, build-macos, build-web]
+    needs: [check, build-windows, build-linux, build-macos, build-web, build-android]
     if: >-
       always() && startsWith(github.ref, 'refs/tags/v') &&
       needs.check.result == 'success' &&
@@ -313,11 +321,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: "{windows,linux,macos}"
+          pattern: "{windows,linux,macos,mmo-android}"
 
       - name: Gather the files
         run: |
           [ -d artifacts/macos ] || echo "::warning::no macOS build this time: the release goes out without it"
+          [ -d artifacts/mmo-android ] || echo "::warning::no Android build this time: the release goes out without it"
           mkdir -p files
           for dir in artifacts/*/; do
             for file in "$dir"*; do

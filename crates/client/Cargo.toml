@@ -50,6 +50,8 @@ bevy = { version = "0.19.1", default-features = false, features = ["png"] }
 # The WebSocket to the server, on a thread of its own (the browser has its own WebSocket); wss://
 # for jokogames.com.
 tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
 # Installers and updates (src/update.rs); vpk in the CI is pinned to the same version.
 velopack = "=1.3.39-g8d2844f"
 # The window's icon (src/window_icon.rs): Bevy has no setting for it, so it is given to winit, in the
@@ -57,6 +59,11 @@ velopack = "=1.3.39-g8d2844f"
 winit = { version = "0.30.13", default-features = false }
 # The system's language (src/lang.rs).
 sys-locale = "0.3"
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Bevy's GameActivity glue, which the app's Java side starts, and calls to that side (src/phone.rs).
+bevy = { version = "0.19.1", default-features = false, features = ["android-game-activity"] }
+jni = "0.21.1"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # In the browser: WebGL2, the canvas in the page.

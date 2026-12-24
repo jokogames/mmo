@@ -37,7 +37,6 @@ use crate::lang::t;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::DVec3;
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
 use mmo_protocol::nav::{self, Anchor, Frame, Site, Warp};
 use mmo_protocol::rules::{self, ASTEROID_CENTER, ASTEROID_RADIUS, ASTEROID_RELIEF};
 use mmo_protocol::{ClientMessage, MAX_SHIP_DISTANCE, MAX_SHIP_REACH, ServerMessage, ShipPlace};

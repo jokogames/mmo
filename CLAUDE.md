@@ -52,8 +52,7 @@ The project will be renamed (probably "Big Rip").
   `Cargo.toml`), as in the user's other repositories: `.github/workflows/ci.yml`, a Build job
   (format, clippy, tests) then a Deploy job. A push to `main` deploys nothing; Claude pushes the
   tag when the user asks for a release.
-- 2026-12-04: The game is not offered on phones and tablets: the page says so and loads nothing
-  more. (Touch controls were tried on 2026-12-03 and taken out; see git history.)
+
 - 2026-12-08: Gigantism: the station is seen from its deck as kilometres of baroque architecture
   (towers, a palace, habitat rings, sister stations), through every window and the spaceport's
   mouth. (Its baroque style was dropped on 2026-12-14; the shapes stayed, restyled.) The ships were taken off the pads: they will come back differently.
@@ -230,6 +229,18 @@ The project will be renamed (probably "Big Rip").
 - 2026-12-23: Special's platform is the heart of a research station with a style of its own (white
   shells, teal glass, amber: `mmo_protocol::research`), part of the platform's plan. `PLAN` was not
   raised, on purpose: what Special changed is kept as differences from the plan.
+- 2026-12-24: The game is played on phones too, in the browser and as an Android APK, and must be
+  perfectly comfortable there: any new panel or key must have its way for thumbs (`touch.rs`).
+- 2026-12-24: The interface must not look expected: no glass, no cyan, no thin glowing lines; paper
+  cut with scissors (`ui.rs` says how).
+- 2026-12-24: Ships very varied, the first one drawn at random and drawn again at will until its
+  first take-off; one lost far from theirs makes and shapes a new ship on the spot.
+- 2026-12-24: Contemplation, in the spirit of EVE: places worth the trip, reached rather quickly by
+  the autopilot.
+- 2026-12-24: Three powers: the solar system, democratic; Proxima, a military dictatorship in the
+  vein of the novel Starship Troopers; TRAPPIST-1, beer, holidays and show business, with a party
+  city in the vein of Treno or the Gold Saucer. Three first contacts with aliens, in known and
+  interesting systems. Every known moon, realistic ones elsewhere.
 - The user writes in French; the game's texts are in French and English (`lang::t`).
 
 ## Status
@@ -265,8 +276,7 @@ rings, lit spires, solar arrays); glitches fixed (walls flickering at their foot
 doorways, the Sun lighting the deck from beneath, the camera going through ceilings, the marker
 over the HUD and the arrival message). Then the web: the server and the game speak WebSocket,
 the client builds for wasm (WebGL2), and the game is online at https://jokogames.com/mmo/,
-deployed by GitHub Actions on every push to `main`. The menu and the HUD fit narrow windows; on a
-phone or a tablet the page says the game is played on a computer.
+deployed by GitHub Actions on every push to `main`. The menu and the HUD fit narrow windows.
 
 v0.6.0: voxels. Everything aboard is built of voxels (a quarter of a metre), the station restyled
 as a baroque space opera (marbles, gold, velvet, stained glass, chandeliers, statues); the
@@ -341,7 +351,7 @@ walls hide (`life::Sight`: neither drawn nor lit) in `station/life.rs`. Bots str
 were in flight (`PlayerRecord::helm`); the game remembers their name (`memory.rs`), by which the
 server knows them. `--name` gives one, for tests.
 
-Then (2026-12-15): the interface redrawn. `ui.rs` is what it is all made of (colours, glass panels,
+Then (2026-12-15): the interface redrawn. `ui.rs` is what it is all made of (colours, panels of cut paper,
 key caps, gauges, icons drawn by code; the font is Saira): use it for anything new. `hud.rs` has
 what is always there (name and place, what is followed, messages, the Navigation and Journal
 buttons, the journal, the card of the keys on H, the marker), `cockpit.rs` what a pilot reads and
@@ -386,5 +396,15 @@ clock, so everyone sees the same; they go round bases and ships, and one walks t
 `mmo_bots::explore`: expeditions (`MMO_EXPLORE=1` makes every trip one); one base for each bot,
 fourteen in all. A ship lands beside its owner's last base there, else a player's, else a bot's.
 Captures on a world, once a named player has landed there: `wild:<0 to 2>`, `base`.
+
+Then (protocol 22, 2026-12-24): `mmo_protocol::moons` (every known moon, from `stars/moons.tsv`,
+NASA/JPL) and made ones elsewhere; `sights.rs`: eight wonders round the station, the seats of three
+powers (`powers.rs`), the places of three alien peoples (`client/contact.rs` holds what they say);
+`town.rs` on both sides: the party city on TRAPPIST-1 d, built plot by plot in the background.
+The client is a library with a thin `main.rs`, so that `android/` starts it too. `touch.rs` turns
+fingers into the keys and mouse the rest hears; `ui::Asks(key)` on a hint makes its round button
+show; `ui::Cap` hides key caps; `ui::press` heads a hint's text. `phone.rs` asks the browser or the
+Android activity for a line of text. Try it on a computer: `--touch --size 844x390`. Android:
+`android/build.sh`, built by `.github/workflows/build-android.yml`, signed with the repo's secrets.
 
 Next: what NPCs and strolling bots do; more systems; the project's name (probably "Big Rip").

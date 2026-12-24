@@ -11,6 +11,8 @@ use crate::sky::MainCamera;
 /// in a browser, and the allocator does it by the smallest steps: 19 seconds of them while the
 /// station is built. Nothing is taken from the machine until it is written to.
 const MEMORY: usize = 700 << 20;
+/// On a phone, whose browser closes the page that asks for too much.
+const MEMORY_PHONE: usize = 300 << 20;
 
 /// The module's own start, once. Where nothing calls it, the linker has every call from the page to
 /// the game run it again (thousands a second, with the sound and the socket), each time registering
@@ -27,9 +29,14 @@ pub fn start_once() {
 }
 
 pub fn reserve_memory() {
+    let much = if crate::touch::a_phone() {
+        MEMORY_PHONE
+    } else {
+        MEMORY
+    };
     let mut block = Vec::<u8>::new();
     // (Refused, the game grows its memory as it goes.)
-    if block.try_reserve_exact(MEMORY).is_ok() {
+    if block.try_reserve_exact(much).is_ok() {
         std::hint::black_box(block.as_mut_ptr());
     }
 }

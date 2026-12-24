@@ -41,7 +41,7 @@ pub struct MenuStatus {
 #[derive(Component)]
 struct MenuRoot;
 #[derive(Component)]
-struct NameField;
+pub struct NameField;
 #[derive(Component)]
 struct ConnectButton;
 #[derive(Component)]
@@ -259,6 +259,7 @@ fn spawn_menu(
                     field = row
                         .spawn((
                             NameField,
+                            Interaction::default(),
                             EditableText {
                                 max_characters: Some(MAX_NAME_CHARS),
                                 allow_newlines: false,

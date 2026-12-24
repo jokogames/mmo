@@ -87,7 +87,13 @@ fn file(what: &str) -> Option<std::path::PathBuf> {
     use std::path::PathBuf;
     let var = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
     let home = || var("HOME").map(PathBuf::from);
-    let settings = if cfg!(windows) {
+    #[cfg(target_os = "android")]
+    let own = crate::phone::files();
+    #[cfg(not(target_os = "android"))]
+    let own: Option<PathBuf> = None;
+    let settings = if own.is_some() {
+        own
+    } else if cfg!(windows) {
         var("APPDATA").map(PathBuf::from)
     } else if cfg!(target_os = "macos") {
         home().map(|h| h.join("Library").join("Application Support"))

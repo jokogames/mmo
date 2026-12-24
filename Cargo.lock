@@ -161,6 +161,7 @@ dependencies = [
  "ndk-context",
  "ndk-sys",
  "num_enum",
+ "simd_cesu8",
  "thiserror 2.0.21",
 ]
 
@@ -3398,6 +3399,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mmo-android"
+version = "0.10.0"
+dependencies = [
+ "bevy",
+ "mmo-client",
+]
+
+[[package]]
 name = "mmo-bots"
 version = "0.10.0"
 dependencies = [
@@ -3414,6 +3423,7 @@ name = "mmo-client"
 version = "0.10.0"
 dependencies = [
  "bevy",
+ "jni 0.21.1",
  "js-sys",
  "mmo-protocol",
  "serde_json",

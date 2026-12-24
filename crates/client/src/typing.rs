@@ -27,14 +27,14 @@ pub struct Typing(pub Option<Entity>);
 #[derive(Component, Default)]
 pub struct Field {
     pub text: String,
-    hint: String,
+    pub hint: String,
 }
 
 #[derive(Component)]
 struct FieldText;
 
 /// How long a field's text may be.
-const LONGEST: usize = 40;
+pub const LONGEST: usize = 40;
 
 /// A field, so wide, saying `hint` while nothing is written in it.
 pub fn field(hint: impl Into<String>, width: Val) -> impl Bundle {
@@ -111,7 +111,8 @@ fn focus(
     mut typing: ResMut<Typing>,
     fields: Query<(Entity, &Interaction, &InheritedVisibility), With<Field>>,
 ) {
-    if buttons.just_pressed(MouseButton::Left) {
+    // (On a phone its own keyboard comes up: `touch.rs`.)
+    if buttons.just_pressed(MouseButton::Left) && !(crate::touch::on() && crate::phone::WRITES) {
         typing.0 = fields
             .iter()
             .find(|(_, i, seen)| **i == Interaction::Pressed && seen.get())

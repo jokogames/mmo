@@ -13,7 +13,7 @@ use std::f32::consts::TAU;
 
 use crate::Screen;
 use crate::journal::Journal;
-use crate::menu::{ACCENT, FAINT, TEXT};
+use crate::menu::{ACCENT, FAINT};
 use crate::player::CameraRig;
 use crate::voxel::{MeshBudget, MeshQueue, VoxelBody};
 

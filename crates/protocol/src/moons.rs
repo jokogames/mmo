@@ -178,7 +178,9 @@ fn round(system: &StarSystem, index: usize, planet: &Planet, all: &mut Vec<Moon>
     let from = all.len();
     let mut add = |distance: f64, radius: f64, e: f64, tip: f64, equator: bool, k: u64| {
         let count = all.len() - from;
-        if count >= MOST || all.len() >= MOST_IN_A_SYSTEM {
+        // (Nor one that its planet would pull apart when nearest.)
+        let torn = distance * (1.0 - e) < planet.radius * 2.2;
+        if torn || count >= MOST || all.len() >= MOST_IN_A_SYSTEM {
             return;
         }
         let draw = |n: u64| unit(seed ^ mix(k), n);

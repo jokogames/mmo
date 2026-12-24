@@ -13,7 +13,6 @@
 
 use crate::lang::t;
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
 use mmo_protocol::{ClientMessage, MAX_BASE_REACH, VoxelEdit};
 
 use crate::ship::{Ship, ShipGrid, place_in, within_reach};

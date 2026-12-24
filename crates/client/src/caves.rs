@@ -472,7 +472,7 @@ fn gather(
                 &mut text,
                 format!(
                     "{}{} : {} (+{})",
-                    ui::press("E"),
+                    crate::ui::press("E"),
                     t("take out", "extraire"),
                     ore.name(french()),
                     ore.worth()

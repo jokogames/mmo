@@ -29,8 +29,6 @@ pub struct Placed {
     pub system: usize,
     /// The beacon of its world: grounds are named by it.
     pub planet: u32,
-    /// The world's seed, by which its ground is known.
-    seed: u64,
     /// Its middle, from the world's centre, in the world's own frame.
     pub dir: V3,
     height: f64,
@@ -90,7 +88,6 @@ pub fn placed() -> &'static Placed {
         Placed {
             system,
             planet,
-            seed: terrain.seed,
             dir,
             height,
             frame: Frame::Ground {

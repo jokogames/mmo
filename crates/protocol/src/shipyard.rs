@@ -1252,12 +1252,13 @@ mod tests {
                 assert!(feet.iter().any(|p| p[0] > 0) && feet.iter().any(|p| p[0] < 0));
                 assert!(feet.len() >= 12, "{name}: {} feet", feet.len());
                 // In one piece, its core with it.
-                let mut held = BTreeSet::from([[0, 0, 0]]);
+                let around: std::collections::HashSet<[i32; 3]> = all.iter().copied().collect();
+                let mut held = std::collections::HashSet::from([[0, 0, 0]]);
                 let mut next = vec![[0, 0, 0]];
                 while let Some([x, y, z]) = next.pop() {
                     for k in 0..27 {
                         let near = [x + k % 3 - 1, y + k / 3 % 3 - 1, z + k / 9 - 1];
-                        if all.contains(&near) && held.insert(near) {
+                        if around.contains(&near) && held.insert(near) {
                             next.push(near);
                         }
                     }

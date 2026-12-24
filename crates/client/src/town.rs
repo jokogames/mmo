@@ -946,7 +946,7 @@ enum What {
     Moves(Moves),
 }
 
-type Build = Box<dyn FnOnce() -> Grid + Send>;
+type Build = Box<dyn FnOnce() -> Grid + Send + Sync>;
 
 fn parts() -> Vec<(Build, Transform, What)> {
     let mut all: Vec<(Build, Transform, What)> = Vec::new();
@@ -1681,7 +1681,7 @@ fn amuse(
         night.drunk = (night.drunk - dt / 25.0).max(0.0);
     }
     let night = &mut *night;
-    let mut finished = |night: &mut Night, k: usize| {
+    let finished = |night: &mut Night, k: usize| {
         if !night.done[k] {
             night.done[k] = true;
             if let Some(connection) = &connection {

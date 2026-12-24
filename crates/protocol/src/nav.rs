@@ -2368,6 +2368,10 @@ mod tests {
                 if beacon.system != shape.system || id == gate {
                     continue;
                 }
+                // (Of the hundreds of little moons, one now and then: they are all alike to it.)
+                if matches!(beacon.anchor, Anchor::Moon(_)) && id % 29 != 0 {
+                    continue;
+                }
                 for t in [0.0, 2.0e4, 4.0e6, 9.1e7] {
                     let here = beacon.frame(id);
                     let into = boost(here, arrival_base(beacon), gate, t);

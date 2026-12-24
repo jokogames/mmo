@@ -291,7 +291,7 @@ pub fn build(
         .with_children(|root| {
             root.spawn((
                 Interaction::default(),
-                ui::glass(ACCENT),
+                ui::paper(ACCENT),
                 Node {
                     width: Val::Px(440.0),
                     max_width: Val::Percent(96.0),

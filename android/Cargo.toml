@@ -1,0 +1,16 @@
+[package]
+name = "mmo-android"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# The Android app's native library: the Java side, Bevy's GameActivity, loads `libmmo_android.so`
+# and calls `android_main`, which starts the game the desktop program starts. Everything is behind
+# `target_os = "android"`, so on any other system this is an empty library that costs a build
+# nothing.
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+bevy = { version = "0.19.1", default-features = false, features = ["android-game-activity"] }
+mmo-client = { path = "../crates/client" }

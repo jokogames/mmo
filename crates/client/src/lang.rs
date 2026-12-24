@@ -47,7 +47,15 @@ fn detect() -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "android")]
+fn detect() -> bool {
+    crate::phone::language()
+        .as_deref()
+        .and_then(pick)
+        .unwrap_or(false)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn detect() -> bool {
     let args: Vec<String> = std::env::args().collect();
     let chosen = args

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/server", "crates/client", "crates/bots", "crates/starmap"]
+members = ["crates/protocol", "crates/server", "crates/client", "crates/bots", "crates/starmap", "android"]
 
 [workspace.package]
 version = "0.10.0"
@@ -34,4 +34,9 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+strip = true
+
+# The Android app: the desktop release, without symbols, which an APK would carry.
+[profile.android]
+inherits = "release"
 strip = true

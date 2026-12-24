@@ -12,7 +12,7 @@ use crate::lang::{french, t};
 use crate::net::Connection;
 use crate::player::{Footing, Player};
 use crate::ship::{Helm, Ship};
-use crate::ui::{self, ACCENT, BRIGHT, Lights, SOFT, WARM};
+use crate::ui::{self, BRIGHT, Lights, SOFT, WARM};
 use crate::{InGame, Screen, Session};
 
 pub struct YardPlugin;

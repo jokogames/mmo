@@ -41,6 +41,7 @@ impl Plugin for TouchPlugin {
                 Update,
                 (offer, draw_stick).run_if(in_state(Screen::Playing)),
             )
+            .add_systems(Update, write.run_if(on))
             .add_systems(PostUpdate, hide_caps);
     }
 }
@@ -54,7 +55,7 @@ pub fn on() -> bool {
 }
 
 /// Whether what it runs on has no finer pointer than a finger.
-fn a_phone() -> bool {
+pub fn a_phone() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         let is = |query: &str| {
@@ -140,8 +141,7 @@ fn deflected(off: Vec2) -> Vec2 {
 fn fingers(
     time: Res<Time>,
     touches: Res<Touches>,
-    windows: Query<&Window, With<PrimaryWindow>>,
-    screen: Res<State<Screen>>,
+    (windows, screen): (Query<&Window, With<PrimaryWindow>>, Res<State<Screen>>),
     stack: Res<UiStack>,
     typing: Res<Typing>,
     graphics: Res<Graphics>,
@@ -294,7 +294,7 @@ fn fingers(
             }
             Role::Look if flying => {
                 let turns = deflected(off) * dt;
-                motion.delta += turns / (crate::ship::MOUSE * graphics.mouse()).max(1e-5);
+                motion.delta += turns / (crate::ship::MOUSE * graphics.mouse().abs());
             }
             Role::Look => motion.delta += touch.delta() * LOOK,
             Role::Pad(press) => {
@@ -395,6 +395,52 @@ fn let_go(
     }
     thumbs.fingers.clear();
     thumbs.stick = Vec2::ZERO;
+}
+
+/// A field touched has its line written with the phone's own keyboard.
+#[allow(clippy::type_complexity)]
+fn write(
+    touched: Query<
+        (Entity, &Interaction),
+        (
+            Changed<Interaction>,
+            Or<(With<crate::menu::NameField>, With<crate::typing::Field>)>,
+        ),
+    >,
+    mut names: Query<&mut bevy::text::EditableText, With<crate::menu::NameField>>,
+    mut fields: Query<&mut crate::typing::Field>,
+    mut asked: Local<Option<Entity>>,
+) {
+    use crate::phone;
+    for (entity, interaction) in &touched {
+        if *interaction != Interaction::Pressed {
+            continue;
+        }
+        *asked = Some(entity);
+        if let Ok(name) = names.get(entity) {
+            let longest = mmo_protocol::MAX_NAME_CHARS;
+            phone::ask(
+                t("Your name", "Votre nom"),
+                &name.value().to_string(),
+                longest,
+            );
+        } else if let Ok(field) = fields.get(entity) {
+            phone::ask(&field.hint, &field.text, crate::typing::LONGEST);
+        }
+    }
+    let Some(entity) = *asked else {
+        return;
+    };
+    let Some(text) = phone::written() else {
+        return;
+    };
+    *asked = None;
+    if let Ok(mut name) = names.get_mut(entity) {
+        name.queue_edit(bevy::text::TextEdit::SelectAll);
+        name.queue_edit(bevy::text::TextEdit::Insert(text.trim().into()));
+    } else if let Ok(mut field) = fields.get_mut(entity) {
+        field.text = text.trim().chars().take(crate::typing::LONGEST).collect();
+    }
 }
 
 // ---- The round buttons ----
