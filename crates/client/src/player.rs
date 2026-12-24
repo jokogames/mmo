@@ -953,7 +953,9 @@ pub fn follow_camera(
         // Going round a sight, it draws back over the ship, out of what there is to see.
         let wanted = f32::from(u8::from(travel.phase == crate::travel::Phase::Contemplate));
         *aloof += (wanted - *aloof) * (0.6 * time.delta_secs()).min(1.0);
-        let back = view.rotation * Vec3::new(0.0, 0.75, 1.1);
+        // (Less high on a small screen, whose instruments would cover it.)
+        let up = if crate::touch::on() { 0.45 } else { 0.7 };
+        let back = view.rotation * Vec3::new(0.0, up, 1.3);
         view.translation += back * ship.extent * *aloof;
         camera.translation = frame.translation + frame.rotation * view.translation;
         camera.rotation = frame.rotation * view.rotation;

@@ -100,7 +100,7 @@ fn spawn_card(mut commands: Commands) {
                 position_type: PositionType::Absolute,
                 left: Val::Px(16.0),
                 top: Val::Px(if crate::touch::on() { 60.0 } else { 150.0 }),
-                width: Val::Px(320.0),
+                width: Val::Px(if crate::touch::on() { 344.0 } else { 320.0 }),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(7.0),
                 ..ui::panel(UiRect::all(Val::Px(14.0)))
@@ -111,16 +111,35 @@ fn spawn_card(mut commands: Commands) {
             card.spawn((Line::Kicker, ui::kicker("", WARM)));
             card.spawn((Line::Title, ui::label("", 20.0, 700, BRIGHT)));
             card.spawn((Line::Words, ui::label("", 13.0, 400, SOFT)));
+            // Two by two on a small screen, over the thumb's circle.
+            let small = crate::touch::on();
+            let mut rows = card.spawn(Node {
+                flex_direction: if small {
+                    FlexDirection::Row
+                } else {
+                    FlexDirection::Column
+                },
+                flex_wrap: if small {
+                    FlexWrap::Wrap
+                } else {
+                    FlexWrap::NoWrap
+                },
+                row_gap: Val::Px(7.0),
+                column_gap: Val::Px(7.0),
+                ..default()
+            });
             for (does, _, key) in Does::ALL {
                 let rest = ui::REST;
-                card.spawn((
+                rows.with_child((
                     does,
                     Button,
                     Lights(rest, ui::LIT),
                     BackgroundColor(rest),
                     BorderColor::all(Color::NONE),
                     Node {
-                        height: Val::Px(if crate::touch::on() { 44.0 } else { 36.0 }),
+                        height: Val::Px(if small { 44.0 } else { 36.0 }),
+                        min_width: if small { Val::Px(152.0) } else { Val::Auto },
+                        flex_grow: if small { 1.0 } else { 0.0 },
                         align_items: AlignItems::Center,
                         column_gap: Val::Px(10.0),
                         padding: UiRect::horizontal(Val::Px(10.0)),
@@ -130,7 +149,10 @@ fn spawn_card(mut commands: Commands) {
                     },
                     children![
                         ui::small_key(key),
-                        (Words(does), ui::label("", 14.0, 600, BRIGHT)),
+                        (
+                            Words(does),
+                            ui::label("", if small { 13.0 } else { 14.0 }, 600, BRIGHT),
+                        ),
                     ],
                 ));
             }

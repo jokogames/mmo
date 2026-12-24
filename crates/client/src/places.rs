@@ -815,10 +815,17 @@ fn fill(
                 for system in rare {
                     rows.spawn(system_row(nav, system, here));
                 }
-                rows.spawn(note(t(
-                    "Any other star: right click on it in the sky, or search for its name",
-                    "Toute autre étoile : clic droit dessus dans le ciel, ou cherchez son nom",
-                )));
+                rows.spawn(note(if crate::touch::on() {
+                    t(
+                        "Any other star: tap it in the sky, or search for its name",
+                        "Toute autre étoile : touchez-la dans le ciel, ou cherchez son nom",
+                    )
+                } else {
+                    t(
+                        "Any other star: right click on it in the sky, or search for its name",
+                        "Toute autre étoile : clic droit dessus dans le ciel, ou cherchez son nom",
+                    )
+                }));
                 rows.spawn(heading(format!(
                     "{} {}",
                     systems.len(),
@@ -1139,6 +1146,9 @@ fn refresh(
             }
             (Says::Name, None) => t("No place picked", "Aucun lieu choisi").to_string(),
             (Says::What, None) | (Says::Far, None) => String::new(),
+            (Says::Way, None) if crate::touch::on() => {
+                t("Pick one in the list", "Choisissez-en un dans la liste").to_string()
+            }
             (Says::Way, None) => t(
                 "Pick one in the list, or right click on it to go there at once",
                 "Choisissez-en un dans la liste, ou clic droit dessus pour y aller tout de suite",

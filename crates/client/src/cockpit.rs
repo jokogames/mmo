@@ -109,7 +109,7 @@ fn spawn(mut commands: Commands, icons: Res<Icons>) {
                 ))
                 .with_children(|desk| {
                     let side = Node {
-                        width: Val::Px(if crate::touch::on() { 104.0 } else { 148.0 }),
+                        width: Val::Px(if crate::touch::on() { 114.0 } else { 148.0 }),
                         flex_direction: FlexDirection::Column,
                         row_gap: Val::Px(7.0),
                         ..default()
@@ -150,6 +150,7 @@ fn spawn(mut commands: Commands, icons: Res<Icons>) {
                                 (
                                     Says::Hold,
                                     label("", 12.0, 700, BRIGHT),
+                                    TextLayout::no_wrap(),
                                     Node {
                                         margin: UiRect::left(Val::Auto),
                                         ..default()
@@ -162,6 +163,7 @@ fn spawn(mut commands: Commands, icons: Res<Icons>) {
                 });
         });
     // Where the autopilot goes.
+    let size = if crate::touch::on() { 17.0 } else { 21.0 };
     commands
         .spawn((
             InGame,
@@ -173,7 +175,7 @@ fn spawn(mut commands: Commands, icons: Res<Icons>) {
         .with_children(|top| {
             top.spawn((
                 Node {
-                    width: Val::Px(430.0),
+                    width: Val::Px(if crate::touch::on() { 330.0 } else { 430.0 }),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(6.0),
                     ..panel(UiRect::axes(Val::Px(18.0), Val::Px(11.0)))
@@ -193,29 +195,35 @@ fn spawn(mut commands: Commands, icons: Res<Icons>) {
                     children![
                         (
                             Says::Destination,
-                            label("", 21.0, 700, BRIGHT),
+                            label("", size, 700, BRIGHT),
                             TextLayout::no_wrap(),
                         ),
                         (
                             Says::Left,
-                            label("", 21.0, 700, ACCENT),
+                            label("", size, 700, ACCENT),
                             TextLayout::no_wrap(),
                         ),
                     ],
                 ));
                 ui::gauge(card, VoyageGauge, ACCENT, 48);
-                card.spawn((
-                    StopHint,
-                    line(JustifyContent::FlexEnd),
-                    children![key("X"), label(t("Stop", "Arrêter"), 13.0, 500, SOFT)],
-                ));
+                // A thumb has its own round button for it.
+                if !crate::touch::on() {
+                    card.spawn((
+                        StopHint,
+                        line(JustifyContent::FlexEnd),
+                        children![key("X"), label(t("Stop", "Arrêter"), 13.0, 500, SOFT)],
+                    ));
+                }
             });
         });
     // What can be done here, and what is said to the player.
     commands.spawn((
         InGame,
         Pickable::IGNORE,
-        across(Val::Auto, Val::Px(168.0)),
+        across(
+            Val::Auto,
+            Val::Px(if crate::touch::on() { 112.0 } else { 168.0 }),
+        ),
         children![(
             PromptPanel,
             Visibility::Hidden,

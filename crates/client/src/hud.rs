@@ -291,7 +291,10 @@ fn spawn_toast(mut commands: Commands, mut toasts: ResMut<Toasts>, icons: Res<Ic
         InGame,
         ToastRoot,
         Pickable::IGNORE,
-        across(Val::Percent(19.0), Val::Auto),
+        across(
+            Val::Percent(if crate::touch::on() { 28.0 } else { 19.0 }),
+            Val::Auto,
+        ),
         children![(
             ToastPanel,
             Node {
@@ -861,7 +864,7 @@ fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
                 position_type: PositionType::Absolute,
                 right: Val::Px(12.0),
                 top: Val::Px(if crate::touch::on() { 64.0 } else { 12.0 }),
-                width: Val::Px(300.0),
+                width: Val::Px(if crate::touch::on() { 250.0 } else { 300.0 }),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),
                 ..panel(UiRect::axes(Val::Px(10.0), Val::Px(7.0)))
@@ -875,7 +878,7 @@ fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
                     (FollowIcon, icon(&icons, Icon::Ship, 22.0, GO)),
                     (
                         Node {
-                            width: Val::Px(185.0),
+                            width: Val::Px(if crate::touch::on() { 140.0 } else { 185.0 }),
                             ..column(2.0)
                         },
                         children![
@@ -1458,6 +1461,7 @@ fn help_card(
     helm: Option<Res<Helm>>,
     compas: Option<Res<crate::compas::Compas>>,
     mut help: ResMut<Help>,
+    travel: Res<crate::travel::Autopilot>,
     mut panels: Query<(Entity, &mut Visibility, Has<Children>), With<HelpPanel>>,
 ) {
     let Ok((entity, mut seen, filled)) = panels.single_mut() else {
@@ -1490,7 +1494,9 @@ fn help_card(
         help.open = false;
         help.until = None;
     }
-    seen.set_if_neq(shown(help.open));
+    // On a small screen, the trip's panel has its place.
+    let room = !crate::touch::on() || travel.phase == crate::travel::Phase::Idle;
+    seen.set_if_neq(shown(help.open && room));
     if filled && help.mode == Some(mode) {
         return;
     }
