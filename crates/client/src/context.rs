@@ -651,10 +651,13 @@ pub fn source(nav: &nav::Nav, beacon: &nav::Beacon) -> Option<&'static str> {
         Anchor::Star => system.source != Source::Made,
         Anchor::Companion(i) => !system.companions[i].made && system.source != Source::Made,
         Anchor::Planet(_) => system.source == Source::Real,
-        Anchor::Moon(_) | Anchor::Belt(_) => true,
-        Anchor::Station | Anchor::Portal(_) | Anchor::Platform(_) | Anchor::Sight(_) => {
-            return None;
-        }
+        Anchor::Moon(i) => nav.moons(beacon.system)[i].known,
+        Anchor::Belt(_) => true,
+        Anchor::Station
+        | Anchor::Portal(_)
+        | Anchor::Platform(_)
+        | Anchor::Sight(_)
+        | Anchor::Town => return None,
     };
     Some(if real {
         t("real data", "données réelles")
@@ -1101,6 +1104,36 @@ fn describe(thing: Thing, here: &Here, at: Vec2) -> Open {
     open
 }
 
+/// What a sight is, in a word or two.
+pub fn sight_kind(sight: usize) -> &'static str {
+    use mmo_protocol::sights::{CONTACTS, WONDERS};
+    if sight < WONDERS {
+        t("Wonder", "Merveille")
+    } else if sight < CONTACTS {
+        t("Seat of a power", "Siège d'une puissance")
+    } else {
+        t("Unknown presence", "Présence inconnue")
+    }
+}
+
+/// Who holds a system, and how.
+fn power_lines(power: &mmo_protocol::powers::Power) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            t("Held by", "Territoire"),
+            power.name(french()).to_string(),
+        ),
+        (
+            t("Ruled by", "Régime"),
+            t(power.regime.0, power.regime.1).to_string(),
+        ),
+        (
+            t("Motto", "Devise"),
+            t(power.motto.0, power.motto.1).to_string(),
+        ),
+    ]
+}
+
 fn station(open: &mut Open, here: &Here) {
     let rooms = deck::rooms().len() - 1;
     open.lines = vec![
@@ -1130,6 +1163,9 @@ fn about_body(open: &mut Open, id: u32, anchor: Anchor, here: &Here) {
     let radius = t("Radius", "Rayon");
     match anchor {
         Anchor::Star => {
+            if let Some(power) = mmo_protocol::powers::power_of(beacon.system) {
+                open.lines = power_lines(power);
+            }
             about_star(open, &system.star, here.universe);
             if !system.planets.is_empty() {
                 open.lines
@@ -1159,22 +1195,38 @@ fn about_body(open: &mut Open, id: u32, anchor: Anchor, here: &Here) {
                 (t("Year", "Année"), days(year)),
                 (t("From its star", "De son étoile"), distance_text(a)),
             ];
-            if beacon.system == nav::SOL {
-                let moons = nav::MOONS.iter().filter(|m| m.planet == i).count();
+            let moons = nav.moons(beacon.system);
+            let moons = moons.iter().filter(|m| m.planet == i).count();
+            if moons > 0 {
+                let said = if beacon.system == nav::SOL {
+                    t("Known moons", "Lunes connues")
+                } else {
+                    t("Moons", "Lunes")
+                };
+                open.lines.push((said, moons.to_string()));
+            }
+            if let Some((en, fr)) = mmo_protocol::powers::beer_of(beacon.system, i) {
                 open.lines
-                    .push((t("Great moons", "Grandes lunes"), moons.to_string()));
+                    .push((t("Its beer", "Sa bière"), t(en, fr).to_string()));
             }
         }
         Anchor::Moon(i) => {
-            let moon = &nav::MOONS[i];
+            let moon = &nav.moons(beacon.system)[i];
             let of = nav
-                .beacons
-                .iter()
-                .find(|b| b.system == beacon.system && b.anchor == Anchor::Planet(moon.planet))
-                .map_or("", |b| b.name(french()));
+                .beacons_of(beacon.system)
+                .into_iter()
+                .find(|(_, b)| b.anchor == Anchor::Planet(moon.planet))
+                .map_or("", |(_, b)| b.name(french()));
             open.lines = vec![
                 (t("Turns around", "Tourne autour de"), of.to_string()),
-                (radius, distance_text(moon.radius)),
+                (
+                    if moon.measured {
+                        radius
+                    } else {
+                        t("Radius, estimated", "Rayon, estimé")
+                    },
+                    distance_text(moon.radius),
+                ),
                 (t("In", "En"), days(moon.period * 86_400.0)),
                 (t("At", "À"), distance_text(moon.distance)),
             ];
@@ -1235,12 +1287,12 @@ fn beacon(open: &mut Open, id: u32, here: &Here) {
                 .planet_state(i, here.universe)
                 .position
         }
-        Anchor::Moon(i) => nav.moon_position(i, here.universe),
+        Anchor::Moon(i) => nav.moon_position(beacon.system, i, here.universe),
         Anchor::Portal(i) => nav.portal_position(i, here.universe),
         Anchor::Station => {
             mmo_protocol::sol::station_state(nav.system(beacon.system), here.universe).position
         }
-        Anchor::Belt(_) | Anchor::Platform(_) | Anchor::Sight(_) => {
+        Anchor::Belt(_) | Anchor::Platform(_) | Anchor::Sight(_) | Anchor::Town => {
             nav.beacon_world(id, here.universe)
         }
     };
@@ -1255,16 +1307,37 @@ fn beacon(open: &mut Open, id: u32, here: &Here) {
         Anchor::Station => t("Station", "Station"),
         Anchor::Belt(_) => t("Asteroid belt", "Ceinture d'astéroïdes"),
         Anchor::Platform(_) => t("Logic experiments", "Expériences logiques"),
-        Anchor::Sight(_) => t("Wonder", "Merveille"),
+        Anchor::Sight(i) => sight_kind(i),
+        Anchor::Town => t("Party city", "Ville-fête"),
     };
     match beacon.anchor {
         Anchor::Station => station(open, here),
         Anchor::Sight(i) => {
             let sight = &mmo_protocol::sights::SIGHTS[i];
             open.words = t(sight.story.0, sight.story.1);
+            if let Some(power) = mmo_protocol::powers::power_of(beacon.system)
+                && i >= mmo_protocol::sights::WONDERS
+            {
+                open.lines = power_lines(power);
+                open.lines.push((
+                    t("History", "Histoire"),
+                    t(power.story.0, power.story.1).to_string(),
+                ));
+            }
             if sight.ore.is_some() {
                 open.lines
                     .push((t("Ore", "Minerai"), t("yes", "oui").to_string()));
+            }
+        }
+        Anchor::Town => {
+            open.words = t(
+                "Merrynight never sees the day, and has never gone to bed. Ships land round it; \
+                 the great wheel, the tavern and the palace of chance are open.",
+                "Nuit-Blanche ne voit jamais le jour, et ne s'est jamais couchée. On se pose tout \
+                 autour ; la grande roue, la taverne et le palais du hasard sont ouverts.",
+            );
+            if let Some(power) = mmo_protocol::powers::power_of(beacon.system) {
+                open.lines = power_lines(power);
             }
         }
         Anchor::Portal(i) => {

@@ -9,12 +9,13 @@
 //! within [`crate::MAX_SHIP_DISTANCE`] of its origin. Between frames ships warp ("ultra-boost"),
 //! along a path every machine computes alike from the universe clock, and pass the portals.
 //!
-//! Sizes and distances are the real ones; the moons' orbits are drawn circular, in their planet's
-//! equator as tilted on the ecliptic, and the belts as clouds of points.
+//! Sizes and distances are the real ones; the moons go round on their ellipses
+//! ([`crate::moons`]), and the belts as clouds of points.
 
+use crate::moons::{self, Moon};
 use crate::orbit::{self, AU, G, SOLAR_MASS, SOLAR_RADIUS, V3};
 use crate::rules;
-use crate::sights::SIGHTS;
+use crate::sights::{Round, SIGHTS};
 use crate::terrain::{Terrain, face_direction};
 use crate::{Orbit, Planet, PlanetKind, Quat, ShipPlace, Source, Star, StarKind, StarSystem};
 use serde::{Deserialize, Serialize};
@@ -90,7 +91,7 @@ pub enum Anchor {
     Companion(usize),
     /// A planet of the system, on its day side.
     Planet(usize),
-    /// A moon (by its index in [`MOONS`]).
+    /// A moon (by its index in [`Nav::moons`]).
     Moon(usize),
     /// Somewhere in a belt of asteroids, among its rocks.
     Belt(Belt),
@@ -98,8 +99,10 @@ pub enum Anchor {
     Portal(usize),
     /// Special's platform ([`crate::platform`]), on its orbit round a planet of the system.
     Platform(usize),
-    /// A sight round Everlasting Encounter (by its index in [`SIGHTS`]), going along with it.
+    /// A sight (by its index in [`SIGHTS`]), going along with the station, a world or a star.
     Sight(usize),
+    /// The party city ([`crate::town`]), over it: ships land beside it.
+    Town,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,180 +136,6 @@ impl Beacon {
     }
 }
 
-/// A moon, drawn simply: a sphere on a circular orbit in its planet's (tilted) equator.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Moon {
-    pub en: &'static str,
-    pub fr: &'static str,
-    pub planet: usize,
-    /// Metres.
-    pub radius: f64,
-    /// Orbit radius, metres.
-    pub distance: f64,
-    /// Days; negative when it goes round backwards (Triton).
-    pub period: f64,
-    pub color: [f32; 3],
-}
-
-const fn moon(
-    en: &'static str,
-    fr: &'static str,
-    planet: usize,
-    radius: f64,
-    distance: f64,
-    period: f64,
-    color: [f32; 3],
-) -> Moon {
-    Moon {
-        en,
-        fr,
-        planet,
-        radius,
-        distance,
-        period,
-        color,
-    }
-}
-
-/// The main moons of the solar system.
-pub const MOONS: [Moon; 15] = [
-    moon(
-        "Moon",
-        "Lune",
-        EARTH,
-        1.7374e6,
-        3.844e8,
-        27.322,
-        [0.42, 0.41, 0.4],
-    ),
-    moon(
-        "Phobos",
-        "Phobos",
-        MARS,
-        1.1267e4,
-        9.376e6,
-        0.3189,
-        [0.3, 0.27, 0.24],
-    ),
-    moon(
-        "Deimos",
-        "Déimos",
-        MARS,
-        6.2e3,
-        2.3463e7,
-        1.263,
-        [0.35, 0.31, 0.27],
-    ),
-    moon(
-        "Io",
-        "Io",
-        JUPITER,
-        1.8216e6,
-        4.217e8,
-        1.769,
-        [0.85, 0.75, 0.3],
-    ),
-    moon(
-        "Europa",
-        "Europe",
-        JUPITER,
-        1.5608e6,
-        6.709e8,
-        3.551,
-        [0.8, 0.72, 0.6],
-    ),
-    moon(
-        "Ganymede",
-        "Ganymède",
-        JUPITER,
-        2.6341e6,
-        1.0704e9,
-        7.155,
-        [0.5, 0.46, 0.42],
-    ),
-    moon(
-        "Callisto",
-        "Callisto",
-        JUPITER,
-        2.4103e6,
-        1.8827e9,
-        16.689,
-        [0.3, 0.27, 0.24],
-    ),
-    moon(
-        "Enceladus",
-        "Encelade",
-        SATURN,
-        2.521e5,
-        2.38e8,
-        1.370,
-        [0.95, 0.95, 0.97],
-    ),
-    moon(
-        "Rhea",
-        "Rhéa",
-        SATURN,
-        7.638e5,
-        5.27e8,
-        4.518,
-        [0.7, 0.68, 0.66],
-    ),
-    moon(
-        "Titan",
-        "Titan",
-        SATURN,
-        2.5747e6,
-        1.2219e9,
-        15.945,
-        [0.85, 0.55, 0.2],
-    ),
-    moon(
-        "Iapetus",
-        "Japet",
-        SATURN,
-        7.346e5,
-        3.5608e9,
-        79.32,
-        [0.5, 0.42, 0.34],
-    ),
-    moon(
-        "Miranda",
-        "Miranda",
-        URANUS,
-        2.358e5,
-        1.299e8,
-        1.413,
-        [0.6, 0.6, 0.62],
-    ),
-    moon(
-        "Titania",
-        "Titania",
-        URANUS,
-        7.889e5,
-        4.363e8,
-        8.706,
-        [0.55, 0.52, 0.5],
-    ),
-    moon(
-        "Oberon",
-        "Obéron",
-        URANUS,
-        7.614e5,
-        5.835e8,
-        13.46,
-        [0.5, 0.46, 0.44],
-    ),
-    moon(
-        "Triton",
-        "Triton",
-        NEPTUNE,
-        1.3534e6,
-        3.5476e8,
-        -5.877,
-        [0.75, 0.65, 0.62],
-    ),
-];
-
 /// How a planet's equator (its rings, its moons' orbits) is tilted on the ecliptic, radians.
 pub fn tilt(system: usize, planet: usize) -> f64 {
     if system != SOL {
@@ -319,6 +148,8 @@ pub fn tilt(system: usize, planet: usize) -> f64 {
         SATURN => 26.7f64.to_radians(),
         URANUS => 97.8f64.to_radians(),
         NEPTUNE => 28.3f64.to_radians(),
+        // (Pluto.)
+        8 => 119.6f64.to_radians(),
         _ => 0.0,
     }
 }
@@ -514,6 +345,9 @@ pub fn round_to_ring(from: [f32; 3]) -> Option<[f32; 3]> {
     meets_ring(from, way, false, 800.0).then(|| relay_toward(from))
 }
 
+/// The moons that had their beacons first, before the others were known here.
+const FIRST_MOONS: usize = 15;
+
 /// The beacons, in their order (their index is their id).
 pub fn beacons() -> Vec<Beacon> {
     let mut all = vec![Beacon {
@@ -542,7 +376,7 @@ pub fn beacons() -> Vec<Beacon> {
     for (i, (en, fr)) in PLANETS.iter().enumerate() {
         all.push(beacon(en, fr, SOL, Anchor::Planet(i)));
     }
-    for (i, m) in MOONS.iter().enumerate() {
+    for (i, m) in moons::of_sol().iter().enumerate().take(FIRST_MOONS) {
         all.push(beacon(m.en, m.fr, SOL, Anchor::Moon(i)));
     }
     for b in &BELTS {
@@ -595,7 +429,33 @@ pub fn beacons() -> Vec<Beacon> {
     }
     all.extend(later_beacons().iter().cloned());
     for (i, sight) in SIGHTS.iter().enumerate() {
-        all.push(beacon(sight.en, sight.fr, SOL, Anchor::Sight(i)));
+        all.push(beacon(
+            sight.en,
+            sight.fr,
+            sight.system(),
+            Anchor::Sight(i),
+        ));
+    }
+    all.push(beacon(
+        crate::town::EN,
+        crate::town::FR,
+        crate::powers::merry(),
+        Anchor::Town,
+    ));
+    const DWARFS: [(&str, &str); 4] = [
+        ("Pluto", "Pluton"),
+        ("Haumea", "Hauméa"),
+        ("Makemake", "Makémaké"),
+        ("Eris", "Éris"),
+    ];
+    for (i, (en, fr)) in DWARFS.iter().enumerate() {
+        all.push(beacon(en, fr, SOL, Anchor::Planet(PLANETS.len() + i)));
+    }
+    for (system, of) in moons::listed().iter().enumerate() {
+        let told = if system == SOL { FIRST_MOONS } else { 0 };
+        for (i, m) in of.iter().enumerate().skip(told) {
+            all.push(beacon(m.en, m.fr, system, Anchor::Moon(i)));
+        }
     }
     all
 }
@@ -908,10 +768,19 @@ impl Nav {
             .unwrap_or(&self.systems[SOL])
     }
 
+    /// The moons of a system, by the numbers their beacons give.
+    pub fn moons(&self, system: usize) -> &[Moon] {
+        moons::listed()
+            .get(system)
+            .or_else(|| crate::reach::far(system).map(|f| &f.moons))
+            .map_or(&[], |all| all)
+    }
+
     /// The beacons of a system, with their numbers.
     pub fn beacons_of(&self, system: usize) -> Vec<(u32, &Beacon)> {
         if let Some(far) = crate::reach::far(system) {
-            return (far.first..).zip(&far.beacons).collect();
+            let moons = (far.first_moon..).zip(&far.moon_beacons);
+            return (far.first..).zip(&far.beacons).chain(moons).collect();
         }
         (0u32..)
             .zip(&self.beacons)
@@ -941,18 +810,18 @@ impl Nav {
         }
     }
 
-    /// Where a moon is at universe time `t`, around its system's star (Sol's).
-    pub fn moon_position(&self, index: usize, t: f64) -> V3 {
-        let m = &MOONS[index];
-        let planet = self.system(SOL).planet_state(m.planet, t).position;
-        orbit::add(planet, moon_offset(m, t))
+    /// Where a moon is at universe time `t`, around its system's star.
+    pub fn moon_position(&self, system: usize, index: usize, t: f64) -> V3 {
+        let m = &self.moons(system)[index];
+        let planet = self.system(system).planet_state(m.planet, t).position;
+        orbit::add(planet, m.offset(t, tilt(system, m.planet)))
     }
 
     /// Where a body is at `t`, around its system's star.
     pub fn body_position(&self, system: usize, body: Body, t: f64) -> V3 {
         match body {
             Body::Planet(i) => self.system(system).planet_state(i, t).position,
-            Body::Moon(i) => self.moon_position(i, t),
+            Body::Moon(i) => self.moon_position(system, i, t),
         }
     }
 
@@ -960,7 +829,7 @@ impl Nav {
     pub fn body_spin(&self, system: usize, body: Body, t: f64) -> DQuat {
         let day = match body {
             Body::Planet(i) => self.system(system).planets[i].day,
-            Body::Moon(i) => MOONS[i].period * 86_400.0,
+            Body::Moon(i) => self.moons(system)[i].period * 86_400.0,
         };
         let half = (t / day).fract() * std::f64::consts::PI;
         [0.0, half.sin(), 0.0, half.cos()]
@@ -969,7 +838,7 @@ impl Nav {
     pub fn body_terrain(&self, system: usize, body: Body) -> Terrain {
         match body {
             Body::Planet(i) => Terrain::of(&self.system(system).planets[i]),
-            Body::Moon(i) => Terrain::of_moon(i, &MOONS[i]),
+            Body::Moon(i) => Terrain::of_moon(i, &self.moons(system)[i]),
         }
     }
 
@@ -982,7 +851,16 @@ impl Nav {
 
     /// Whether a ship can land at a beacon.
     pub fn landable(&self, beacon: u32) -> bool {
-        self.body(beacon).is_some_and(|(_, _, t)| t.landable())
+        self.body(self.ground_of(beacon))
+            .is_some_and(|(_, _, t)| t.landable())
+    }
+
+    /// The beacon by which the ground under this one is named: the city's is its world's.
+    pub fn ground_of(&self, beacon: u32) -> u32 {
+        match self.beacon(beacon).map(|b| b.anchor) {
+            Some(Anchor::Town) => crate::town::placed().planet,
+            _ => beacon,
+        }
     }
 
     /// Where a portal is at `t`, around its system's star.
@@ -1073,8 +951,9 @@ impl Nav {
                 lit_side(system.planet_state(i, t).position, planet.radius * k)
             }
             Anchor::Moon(i) => {
-                let m = &MOONS[i];
-                lit_side(self.moon_position(i, t), m.radius * 4.0 + 20_000.0)
+                let m = &self.moons(beacon.system)[i];
+                let far = m.radius * 4.0 + 20_000.0;
+                lit_side(self.moon_position(beacon.system, i, t), far)
             }
             Anchor::Belt(belt) => {
                 let at = belt_point(system, belt, t);
@@ -1092,11 +971,40 @@ impl Nav {
                 (at, rotate(turn, [0.0, 0.0, -1.0]))
             }
             Anchor::Sight(i) => {
-                let station = crate::sol::station_state(system, t).position;
-                let off = SIGHTS[i].at.map(|km| km * 1_000.0);
-                let off = rotate(station_rotation(station), off);
-                // The station behind it, seen from where one arrives.
-                (orbit::add(station, off), orbit::scale(off, -1.0))
+                let sight = &SIGHTS[i];
+                let off = sight.at.map(|km| km * 1_000.0);
+                match sight.round {
+                    Round::Station => {
+                        let station = crate::sol::station_state(system, t).position;
+                        let off = rotate(station_rotation(station), off);
+                        // The station behind it, seen from where one arrives.
+                        (orbit::add(station, off), orbit::scale(off, -1.0))
+                    }
+                    // Its world behind it, by day: `at` is sunward, north, aside.
+                    Round::World(_, planet) => {
+                        let center = system.planet_state(planet, t).position;
+                        let sun = normalize(orbit::scale(center, -1.0), [1.0, 0.0, 0.0]);
+                        let aside = normalize(orbit::cross(sun, NORTH), [0.0, 0.0, 1.0]);
+                        let off = orbit::add(
+                            orbit::add(orbit::scale(sun, off[0]), orbit::scale(NORTH, off[1])),
+                            orbit::scale(aside, off[2]),
+                        );
+                        (orbit::add(center, off), orbit::scale(off, -1.0))
+                    }
+                    // The star behind it.
+                    Round::Star(_) => (off, orbit::scale(off, -1.0)),
+                }
+            }
+            Anchor::Town => {
+                let town = crate::town::placed();
+                let body = Body::Planet(crate::town::PLANET);
+                let center = self.body_position(beacon.system, body, t);
+                let up = rotate(self.body_spin(beacon.system, body, t), town.dir);
+                let far = system.planets[crate::town::PLANET].radius * 3.0;
+                (
+                    orbit::add(center, orbit::scale(up, far)),
+                    orbit::scale(up, -1.0),
+                )
             }
         }
     }
@@ -1159,9 +1067,17 @@ impl Nav {
         t: f64,
         taken: &[(Frame, f32)],
     ) -> Option<Frame> {
-        let (system, body, terrain) = self.body(beacon)?;
+        let ground = self.ground_of(beacon);
+        let (system, body, terrain) = self.body(ground)?;
         if !terrain.landable() {
             return None;
+        }
+        if ground != beacon {
+            // Round the city, the nearest place left.
+            let first = f64::from(crate::town::RADIUS) + 30.0;
+            return site_about(ground, &terrain, crate::town::placed().dir, taken, |k| {
+                first + 0.9 * k as f64
+            });
         }
         let center = self.body_position(system, body, t);
         let to_star = normalize(orbit::scale(center, -1.0), [1.0, 0.0, 0.0]);
@@ -1435,11 +1351,11 @@ impl Nav {
                 .zip(&system.planets)
                 .map(|(p, planet)| (*p, room(planet.radius))),
         );
-        if index == SOL {
-            bodies.extend(
-                (0..MOONS.len()).map(|i| (self.moon_position(i, t), room(MOONS[i].radius))),
-            );
-        }
+        bodies.extend(
+            (self.moons(index).iter().enumerate())
+                .filter(|(_, m)| m.round())
+                .map(|(i, m)| (self.moon_position(index, i, t), room(m.radius))),
+        );
         for (center, room) in bodies {
             let off = orbit::sub(at, center);
             if orbit::length(off) < room {
@@ -1534,8 +1450,17 @@ impl Nav {
 
     /// The same, on down to the ground when there is one to land on.
     pub fn route_down(&self, from: Frame, to: u32) -> Vec<Leg> {
-        if matches!(from, Frame::Ground { body, .. } if body == to) {
-            return Vec::new();
+        if let Frame::Ground { body, .. } = from
+            && body == self.ground_of(to)
+        {
+            let there = body == to
+                || self.body(body).is_some_and(|(_, _, terrain)| {
+                    crate::town::away(&terrain, Site::new(terrain, from).up())
+                        .is_some_and(|far| far < 2_500.0)
+                });
+            if there {
+                return Vec::new();
+            }
         }
         let mut legs = self.route(from, to);
         if self.landable(to) {
@@ -1596,6 +1521,7 @@ fn site_about(
         .filter(|(frame, _)| matches!(frame, Frame::Ground { body, .. } if *body == beacon))
         .map(|(frame, room)| (Site::new(*terrain, *frame).up(), f64::from(*room)))
         .collect();
+    let room_of_town = f64::from(crate::town::RADIUS) + 20.0;
     let mut best: Option<(f64, V3)> = None;
     for k in 0..400 {
         let a = k as f64 * 2.399_963;
@@ -1614,6 +1540,10 @@ fn site_about(
         }
         // Not in a cave's hollow, nor on its hill.
         if crate::caves::near_a_cave(terrain, spot, 20.0) {
+            continue;
+        }
+        // Nor in the city.
+        if crate::town::away(terrain, spot).is_some_and(|far| far < room_of_town) {
             continue;
         }
         let uneven = [(4.0, 6), (11.0, 8), (24.0, 8)]
@@ -1774,14 +1704,6 @@ pub const AIR_TOP: f64 = 100_000.0;
 /// How long landing from a beacon and climbing back to it take, seconds.
 pub const LANDING_SECONDS: f64 = 46.0;
 pub const CLIMB_SECONDS: f64 = 30.0;
-
-/// A moon from its planet, at `t`: on its circle, in the planet's tilted equator.
-pub fn moon_offset(m: &Moon, t: f64) -> V3 {
-    let phase = (m.distance * 1.0e-5).rem_euclid(std::f64::consts::TAU);
-    let angle = phase + std::f64::consts::TAU * t / (m.period * 86_400.0);
-    let flat = [m.distance * angle.cos(), 0.0, -m.distance * angle.sin()];
-    tilted(flat, tilt(SOL, m.planet))
-}
 
 /// A point of a planet's equatorial plane, tilted on the ecliptic (about x).
 pub fn tilted(v: V3, tilt: f64) -> V3 {
@@ -1961,9 +1883,9 @@ impl Nav {
         let s = self.system(system);
         let planets = (s.planets.iter().enumerate())
             .map(|(i, p)| (s.planet_state(i, t).position, p.radius * 1.4));
-        let moons = (MOONS.iter().enumerate())
-            .filter(|_| system == SOL)
-            .map(|(i, m)| (self.moon_position(i, t), m.radius * 1.4));
+        let moons = (self.moons(system).iter().enumerate())
+            .filter(|(_, m)| m.round())
+            .map(|(i, m)| (self.moon_position(system, i, t), m.radius * 1.4));
         let others = (s.companions.iter().enumerate())
             .map(|(i, c)| (s.companion_state(i, t).position, c.star.radius * 2.0));
         std::iter::once(([0.0; 3], s.star.extent(t) * 2.0))
@@ -2128,20 +2050,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_moons_go_round_as_kepler_says() {
-        let sol = crate::sol::sol();
-        for m in &MOONS {
-            let mass = sol.planets[m.planet].mass;
-            let days = kepler_period(mass, m.distance) / 86_400.0;
-            assert!(
-                (days / m.period.abs() - 1.0).abs() < 0.05,
-                "{}: {days} days",
-                m.en
-            );
-        }
-    }
-
-    #[test]
     fn a_look_rotation_looks_where_asked() {
         let q = look_rotation([3.0, -1.0, 2.0], NORTH);
         let f = rotate(q, [0.0, 0.0, -1.0]);
@@ -2168,7 +2076,10 @@ mod tests {
                     Anchor::Planet(i) => {
                         (system.planet_state(i, t).position, system.planets[i].radius)
                     }
-                    Anchor::Moon(i) => (nav.moon_position(i, t), MOONS[i].radius),
+                    Anchor::Moon(i) => (
+                        nav.moon_position(beacon.system, i, t),
+                        nav.moons(beacon.system)[i].radius,
+                    ),
                     _ => continue,
                 };
                 let gap = orbit::sub(center, at);

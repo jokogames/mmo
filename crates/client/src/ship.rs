@@ -1006,10 +1006,16 @@ fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
                 // Over its highest ground, in its upper air: lower, only landing ships go.
                 spheres.push((local(at), (planet.radius + nav::AIR_TOP * 0.8) as f32));
             }
-            if cosmos.shown == nav::SOL {
-                for (i, moon) in nav::MOONS.iter().enumerate() {
-                    let at = cosmos.nav.moon_position(i, now);
-                    spheres.push((local(at), moon.radius as f32 + 300.0));
+            let here = match frame {
+                Frame::Beacon(id) => cosmos.nav.beacon(id).map(|b| b.anchor),
+                _ => None,
+            };
+            for (i, moon) in cosmos.nav.moons(cosmos.shown).iter().enumerate() {
+                // (Of the crumbs, only the one whose beacon this is.)
+                if moon.round() || here == Some(Anchor::Moon(i)) {
+                    let at = cosmos.nav.moon_position(cosmos.shown, i, now);
+                    let clear = moon.radius * 1.15 + 300.0;
+                    spheres.push((local(at), clear as f32));
                 }
             }
         }

@@ -103,14 +103,32 @@ pub fn neighbour_name(name: &'static str) -> &'static str {
 #[derive(Resource, Default)]
 pub struct Labels(pub Vec<(Rect, &'static str, Option<u32>)>);
 
+/// How near a moon that is only a lump of rock has its name over it, metres.
+const CRUMBS: f64 = 1.5e9;
+
 /// Every body that has a name in the system shown, from a point of it.
 pub fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u32>) -> Vec<Named> {
     let system = cosmos.system();
     let french = french();
+    let near: Vec<bool> = (0..system.planets.len())
+        .map(|i| {
+            let at = DVec3::from_array(system.planet_state(i, universe).position);
+            at.distance(view) < crate::space::ABOUT
+        })
+        .collect();
+    let about = |planet: usize| near.get(planet).is_some_and(|n| *n);
     let mut all: Vec<Named> = cosmos
         .nav
         .beacons_of(cosmos.shown)
         .into_iter()
+        // (Of the crumbs, hundreds of them, only those about: see below.)
+        .filter(|(id, beacon)| match beacon.anchor {
+            Anchor::Moon(i) => {
+                let moon = &cosmos.nav.moons(cosmos.shown)[i];
+                moon.round() || target == Some(*id) || about(moon.planet)
+            }
+            _ => true,
+        })
         .map(|(id, beacon)| {
             let (at, radius, rank) = match beacon.anchor {
                 Anchor::Star => ([0.0; 3], system.star.radius, 1),
@@ -125,9 +143,13 @@ pub fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u32>) 
                     2,
                 ),
                 Anchor::Moon(i) => (
-                    cosmos.nav.moon_position(i, universe),
-                    nav::MOONS[i].radius,
-                    4,
+                    cosmos.nav.moon_position(cosmos.shown, i, universe),
+                    cosmos.nav.moons(cosmos.shown)[i].radius,
+                    if cosmos.nav.moons(cosmos.shown)[i].round() {
+                        4
+                    } else {
+                        6
+                    },
                 ),
                 Anchor::Portal(i) => (cosmos.nav.portal_position(i, universe), 0.0, 3),
                 Anchor::Station => (
@@ -135,7 +157,7 @@ pub fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u32>) 
                     0.0,
                     3,
                 ),
-                Anchor::Belt(_) | Anchor::Platform(_) | Anchor::Sight(_) => {
+                Anchor::Belt(_) | Anchor::Platform(_) | Anchor::Sight(_) | Anchor::Town => {
                     (cosmos.nav.beacon_world(id, universe), 0.0, 5)
                 }
             };
@@ -147,6 +169,7 @@ pub fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u32>) 
                 rank: if target == Some(id) { 0 } else { rank },
             }
         })
+        .filter(|b| b.rank != 6 || b.from_view.length() < CRUMBS)
         .collect();
     for (name, at, radius, _) in nav::neighbours(cosmos.shown) {
         all.push(Named {
@@ -276,8 +299,10 @@ mod tests {
         let mut cosmos = Cosmos::default();
         let from = DVec3::from_array(cosmos.nav.beacon_world(0, 0.0));
         let sol = bodies(&cosmos, 0.0, from, None);
-        // The Sun, eight planets, fifteen moons, three belts, the portal, the station.
-        assert_eq!(sol.len(), 29);
+        // The Sun, twelve planets, the round moons, three belts, the portal, the station, its
+        // sights; none of the crumbs.
+        let round = cosmos.nav.moons(nav::SOL).iter().filter(|m| m.round());
+        assert_eq!(sol.len(), 1 + 12 + round.count() + 3 + 2 + 8);
         cosmos.shown = nav::PROXIMA;
         let proxima = bodies(&cosmos, 0.0, DVec3::new(1.0e10, 0.0, 0.0), None);
         assert!(proxima.iter().any(|b| b.name.contains("Alpha")));

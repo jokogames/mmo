@@ -7,6 +7,7 @@
 //! `FIRST + k` is `reachable()[k]`. Keep the rule as it is: saved places name systems and
 //! beacons by number.
 
+use crate::moons::{MOST_IN_A_SYSTEM, Moon};
 use crate::nav::{Anchor, Beacon};
 use crate::orbit::{AU, G, SOLAR_MASS, SOLAR_RADIUS};
 use crate::stars::{self, CatalogStar};
@@ -40,6 +41,9 @@ const FAR_BEACONS: u32 = 1 << 24;
 const SLOTS: u32 = 16;
 /// The slots of a star's planets come after its own, those of its other stars from here.
 const COMPANIONS: usize = 10;
+/// The beacons of their moons, from here, so many to a star.
+const FAR_MOONS: u32 = 1 << 29;
+const MOON_SLOTS: u32 = MOST_IN_A_SYSTEM as u32;
 
 /// The system of any star of the catalogue that is not among the [`reachable`] ones, and its
 /// beacons.
@@ -48,6 +52,10 @@ pub struct Far {
     /// The number of its first beacon.
     pub first: u32,
     pub beacons: Vec<Beacon>,
+    /// Its moons, and the number of the first one's beacon.
+    pub moons: Vec<Moon>,
+    pub first_moon: u32,
+    pub moon_beacons: Vec<Beacon>,
 }
 
 /// The system of a far star by its number, made the first time it is asked for.
@@ -91,7 +99,14 @@ pub fn far(system: usize) -> Option<&'static Far> {
     for (i, c) in of.companions.iter().enumerate().take(left) {
         beacons.push(beacon(&c.name, Anchor::Companion(i)));
     }
+    let moons = crate::moons::made(of);
+    let moon_beacons = (moons.iter().enumerate())
+        .map(|(i, m)| beacon(m.en, Anchor::Moon(i)))
+        .collect();
     let far: &'static Far = Box::leak(Box::new(Far {
+        moons,
+        first_moon: FAR_MOONS + id * MOON_SLOTS,
+        moon_beacons,
         reached,
         first: FAR_BEACONS + id * SLOTS,
         beacons,
@@ -102,6 +117,11 @@ pub fn far(system: usize) -> Option<&'static Far> {
 
 /// A beacon of a far star's system, by its number.
 pub fn far_beacon(beacon: u32) -> Option<&'static Beacon> {
+    if let Some(k) = beacon.checked_sub(FAR_MOONS) {
+        return far(FAR + (k / MOON_SLOTS) as usize)?
+            .moon_beacons
+            .get((k % MOON_SLOTS) as usize);
+    }
     let k = beacon.checked_sub(FAR_BEACONS)?;
     far(FAR + (k / SLOTS) as usize)?
         .beacons

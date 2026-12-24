@@ -61,7 +61,11 @@ impl Plugin for PlayerPlugin {
                     grab_cursor,
                     look.run_if(not(crate::ship::piloting)),
                     find_ground,
-                    walk.run_if(not(crate::compas::building).and_then(not(crate::ship::piloting))),
+                    walk.run_if(
+                        not(crate::compas::building)
+                            .and_then(not(crate::ship::piloting))
+                            .and_then(not(crate::town::riding)),
+                    ),
                     animate,
                     crate::avatar::animate,
                     report,

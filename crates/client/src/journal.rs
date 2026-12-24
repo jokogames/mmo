@@ -15,13 +15,17 @@ use crate::net::Connection;
 use crate::player::Player;
 use crate::{Screen, Session};
 use mmo_protocol::rules;
-use mmo_protocol::sights::SIGHTS;
+use mmo_protocol::sights::{self, SIGHTS};
 
 /// The quests' ids, as the server keeps them.
 pub const REACH_SHIP: &str = "reach-ship";
 pub const FIRST_ORE: &str = "first-ore";
 /// Every sight round the station seen ([`crate::sights`]).
 pub const WONDERS: &str = "wonders";
+/// The three peoples who are not of the Earth met ([`crate::contact`]).
+pub const CONTACT: &str = "contact";
+/// A night out in the party city ([`crate::town`]).
+pub const NIGHT: &str = "merry-night";
 /// Not a quest, followed the same way: the way back to one's ship.
 pub const OWN_SHIP: &str = "own-ship";
 
@@ -149,7 +153,35 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
                 ),
                 target: None,
                 reached_there: false,
-                done: done(WONDERS) || SIGHTS.iter().all(|s| done(s.id)),
+                done: done(WONDERS) || SIGHTS[..sights::WONDERS].iter().all(|s| done(s.id)),
+            },
+            Quest {
+                id: NIGHT,
+                title: t("A night in Merrynight", "Une nuit à Nuit-Blanche"),
+                description: t(
+                    "On TRAPPIST-1 d stands a city where it is always night, and always a feast. \
+                     Pick it in the list of places, land beside it, then: have a pint, go up in \
+                     the great wheel, ask your fortune.",
+                    "Sur TRAPPIST-1 d se dresse une ville où il fait toujours nuit, et toujours \
+                     fête. Choisissez-la dans la liste des lieux, posez-vous à côté, puis : buvez \
+                     une pinte, montez dans la grande roue, tirez la bonne aventure.",
+                ),
+                target: None,
+                reached_there: false,
+                done: done(NIGHT),
+            },
+            Quest {
+                id: CONTACT,
+                title: t("We are not alone", "Nous ne sommes pas seuls"),
+                description: t(
+                    "Three signals no human sent: from the double pulsar PSR J0737−3039, from the \
+                     black hole Gaia BH1, from the Helix Nebula. Go there, listen, and answer.",
+                    "Trois signaux qu'aucun humain n'a émis : du pulsar double PSR J0737−3039, du \
+                     trou noir Gaia BH1, de la nébuleuse de l'Hélice. Allez-y, écoutez, répondez.",
+                ),
+                target: None,
+                reached_there: false,
+                done: done(CONTACT),
             },
         ],
         added_at: (!reached).then(|| time.elapsed_secs_f64()),
@@ -165,7 +197,11 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
 fn check_quests(
     time: Res<Time>,
     ore: Option<Res<crate::ship::Ore>>,
-    sights: Res<crate::sights::Seen>,
+    (sights, night, contact): (
+        Res<crate::sights::Seen>,
+        Res<crate::town::Night>,
+        Res<crate::contact::Contact>,
+    ),
     journal: Option<ResMut<Journal>>,
     connection: Option<Res<Connection>>,
     players: Query<&Transform, With<Player>>,
@@ -177,13 +213,21 @@ fn check_quests(
     let mut finished = None;
     let brought = ore.is_some_and(|o| o.0 > 0);
     // In order: the second only once the first is done.
-    if let Some(quest) = journal.quests.iter_mut().find(|q| !q.done) {
+    let mut first = true;
+    for quest in journal.quests.iter_mut().filter(|q| !q.done) {
+        // (Those far away, in any order.)
+        let any = matches!(quest.id, WONDERS | NIGHT | CONTACT);
+        if !std::mem::take(&mut first) && !any {
+            continue;
+        }
         let reached = quest.reached_there
             && quest
                 .target
                 .is_some_and(|target| player.translation.with_y(0.0).distance(target) < REACH);
         let done = match quest.id {
-            WONDERS => sights.all.len() == SIGHTS.len(),
+            WONDERS => sights.wonders() == sights::WONDERS,
+            NIGHT => night.done.iter().all(|d| *d),
+            CONTACT => contact.everyone(),
             _ => reached || (!quest.reached_there && brought),
         };
         if done {

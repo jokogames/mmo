@@ -13,10 +13,12 @@ pub mod exotic;
 pub mod laser;
 pub mod logic;
 pub mod milkyway;
+pub mod moons;
 pub mod nav;
 pub mod orbit;
 pub mod packed;
 pub mod platform;
+pub mod powers;
 pub mod procgen;
 pub mod reach;
 pub mod research;
@@ -27,6 +29,7 @@ pub mod sol;
 pub mod stars;
 pub mod starter;
 pub mod terrain;
+pub mod town;
 
 use serde::{Deserialize, Serialize};
 

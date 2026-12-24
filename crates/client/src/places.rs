@@ -10,7 +10,7 @@ use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use mmo_protocol::ClientMessage;
-use mmo_protocol::nav::{self, Anchor, Frame, LIGHT_YEAR, Leg, MOONS, PORTALS, SOL};
+use mmo_protocol::nav::{self, Anchor, Frame, LIGHT_YEAR, Leg, PORTALS, SOL};
 
 use crate::lang::{french, t};
 use crate::net::Connection;
@@ -386,18 +386,20 @@ fn what(nav: &nav::Nav, id: u32) -> String {
         }
         Anchor::Moon(m) => {
             let planet = nav
-                .beacons
-                .iter()
-                .find(|b| b.system == SOL && b.anchor == Anchor::Planet(MOONS[m].planet))
-                .map_or("", |b| b.name(french()));
+                .beacons_of(beacon.system)
+                .into_iter()
+                .find(|(_, b)| b.anchor == Anchor::Planet(nav.moons(beacon.system)[m].planet))
+                .map_or("", |(_, b)| b.name(french()));
             format!("{} {planet}", t("Moon of", "Lune de"))
         }
         Anchor::Belt(_) => t("Asteroid belt", "Ceinture d'astéroïdes").to_string(),
         Anchor::Portal(_) => t("Portal", "Portail").to_string(),
         Anchor::Platform(_) => t("Logic experiments", "Expériences logiques").to_string(),
-        Anchor::Sight(_) => {
+        Anchor::Sight(i) if i < mmo_protocol::sights::WONDERS => {
             t("Wonder, near the station", "Merveille, près de la station").to_string()
         }
+        Anchor::Sight(i) => crate::context::sight_kind(i).to_string(),
+        Anchor::Town => t("Party city", "Ville-fête").to_string(),
     };
     let kind = if nav.landable(id) {
         format!("{kind} · {}", t("can be landed on", "on peut s'y poser"))
@@ -411,11 +413,19 @@ fn what(nav: &nav::Nav, id: u32) -> String {
 }
 
 /// A system's places in the order of the list: the station, the star, each planet followed by its
-/// moons, the belts, the portals; with how far in each one stands.
+/// moons from the nearest out (the crumbs left out, hundreds round Saturn: they are found by their
+/// name), the belts, the portals; with how far in each one stands.
 fn in_order(nav: &nav::Nav, system: usize) -> Vec<(u32, u8)> {
     let mut all: Vec<((u8, usize, usize), u32, u8)> = nav
         .beacons_of(system)
         .into_iter()
+        .filter(|(_, b)| match b.anchor {
+            Anchor::Moon(m) => {
+                let moon = &nav.moons(system)[m];
+                moon.radius > 60_000.0 || matches!(moon.en, "Phobos" | "Deimos")
+            }
+            _ => true,
+        })
         .map(|(id, b)| {
             let (key, depth) = match b.anchor {
                 Anchor::Station => ((0, 0, 0), 0),
@@ -423,8 +433,15 @@ fn in_order(nav: &nav::Nav, system: usize) -> Vec<(u32, u8)> {
                 Anchor::Companion(i) => ((1, 1 + i, 0), 0),
                 Anchor::Planet(i) => ((2, i, 0), 0),
                 Anchor::Platform(i) => ((2, i, 1), 1),
-                Anchor::Sight(i) => ((0, 1 + i, 0), 1),
-                Anchor::Moon(m) => ((2, MOONS[m].planet, 1 + m), 1),
+                Anchor::Sight(i) => {
+                    let near = system == SOL && i < mmo_protocol::sights::WONDERS;
+                    ((0, 1 + i, 0), u8::from(near))
+                }
+                Anchor::Town => ((0, 0, 0), 0),
+                Anchor::Moon(m) => {
+                    let moon = &nav.moons(system)[m];
+                    ((2, moon.planet, 2 + (moon.distance / 1.0e6) as usize), 1)
+                }
                 Anchor::Belt(_) => ((3, id as usize, 0), 0),
                 Anchor::Portal(_) => ((4, id as usize, 0), 0),
             };
@@ -435,6 +452,14 @@ fn in_order(nav: &nav::Nav, system: usize) -> Vec<(u32, u8)> {
     all.into_iter().map(|(_, id, depth)| (id, depth)).collect()
 }
 
+/// Who holds a system, in a line.
+fn held(system: usize) -> String {
+    match mmo_protocol::powers::power_of(system) {
+        Some(p) => format!("{} · {}", p.name(french()), t(p.regime.0, p.regime.1)),
+        None => t("Nobody's space", "Espace libre").to_string(),
+    }
+}
+
 fn icon_of(anchor: Anchor) -> Icon {
     match anchor {
         Anchor::Station | Anchor::Platform(_) => Icon::Ship,
@@ -442,7 +467,7 @@ fn icon_of(anchor: Anchor) -> Icon {
         Anchor::Planet(_) | Anchor::Moon(_) => Icon::Target,
         Anchor::Belt(_) => Icon::Rock,
         Anchor::Portal(_) => Icon::Compass,
-        Anchor::Sight(_) => Icon::Star,
+        Anchor::Sight(_) | Anchor::Town => Icon::Star,
     }
 }
 
@@ -714,6 +739,7 @@ fn fill(
         match (view, browsed) {
             (View::Here, _) => {
                 rows.spawn(heading(system_name(nav, here).to_uppercase()));
+                rows.spawn(note(held(here)));
                 for (id, depth) in in_order(nav, here) {
                     rows.spawn(place_row(nav, id, depth, None, &icons));
                 }
@@ -763,6 +789,7 @@ fn fill(
                     "{} · {far}",
                     system_name(nav, system).to_uppercase()
                 )));
+                rows.spawn(note(held(system)));
                 for (id, depth) in in_order(nav, system) {
                     rows.spawn(place_row(nav, id, depth, None, &icons));
                 }
@@ -1176,9 +1203,9 @@ mod tests {
             .unwrap();
         assert_eq!(name(order[earth + 1].0), "Moon");
         assert_eq!(order[earth + 1].1, 1);
-        // Every place of the system, once.
-        let all = nav.beacons.iter().filter(|b| b.system == SOL).count();
-        assert_eq!(order.len(), all);
+        // Every place of the system once, but the crumbs.
+        assert!((60..120).contains(&order.len()), "{}", order.len());
+        assert!(order.iter().any(|(id, _)| name(*id) == "Charon"));
     }
 
     #[test]

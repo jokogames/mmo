@@ -11,6 +11,7 @@ mod capture;
 mod caves;
 mod cockpit;
 mod compas;
+mod contact;
 mod context;
 mod device;
 mod entry;
@@ -32,6 +33,7 @@ mod net;
 mod others;
 mod pause;
 mod places;
+mod powers;
 mod player;
 mod settings;
 mod ship;
@@ -42,6 +44,7 @@ mod space;
 mod station;
 mod system;
 mod terrain;
+mod town;
 mod trail;
 mod travel;
 mod typing;
@@ -289,6 +292,7 @@ fn main() {
             caves::CavesPlugin,
             typing::TypingPlugin,
             (pause::PausePlugin, sights::SightsPlugin, yard::YardPlugin),
+            (contact::ContactPlugin, town::TownPlugin, powers::PowersPlugin),
         ))
         .add_systems(OnExit(Screen::Playing), end_session);
     #[cfg(not(target_arch = "wasm32"))]

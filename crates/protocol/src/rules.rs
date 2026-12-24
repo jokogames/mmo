@@ -95,9 +95,9 @@ pub fn route_out(from_x: f32) -> Vec<[f32; 3]> {
     vec![[from_x * 0.5 + 3.0, 140.0, -330.0], [6.0, 1050.0, -700.0]]
 }
 
-/// The great asteroid, the first thing mined: its middle, and its mean radius. It floats above the
-/// causeway, kilometres off the mouth, in sight from the hangar.
-pub const ASTEROID_CENTER: [f32; 3] = [6.0, 2000.0, -2600.0];
+/// The great asteroid, the first thing mined: its middle, and its mean radius. It floats high
+/// above the causeway and the Nave, eight kilometres off the mouth, in sight from the hangar.
+pub const ASTEROID_CENTER: [f32; 3] = [600.0, 2_900.0, -8_000.0];
 pub const ASTEROID_RADIUS: f32 = 320.0;
 /// Its surface rises this much above the mean radius at most.
 pub const ASTEROID_RELIEF: f32 = 0.12;

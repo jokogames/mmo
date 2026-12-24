@@ -200,7 +200,7 @@ fn build(terrain: Terrain, cave: Cave, gathered: HashSet<[i32; 3]>) -> (Shape, G
 }
 
 /// The ground the player is on, or is landing on.
-fn ground_frame(
+pub fn ground_frame(
     flown: &Query<&Ship, With<Helmed>>,
     walkers: &Query<&Footing, With<Player>>,
 ) -> Option<Frame> {

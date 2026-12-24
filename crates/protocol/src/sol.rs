@@ -1,4 +1,4 @@
-//! Our own solar system, as it is: the Sun and its eight planets at their real sizes, masses and
+//! Our own solar system, as it is: the Sun, its eight planets and the dwarf worlds that have moons at their real sizes, masses and
 //! days, on their real orbits (J2000 mean elements, JPL's approximate positions of the major
 //! planets), and Everlasting Encounter, the station every player starts from, near the Sun–Earth L2 point where
 //! JWST flew.
@@ -36,7 +36,7 @@ struct Body {
     ring: bool,
 }
 
-const BODIES: [Body; 8] = [
+const BODIES: [Body; 12] = [
     Body {
         name: "Mercury",
         kind: PlanetKind::Rocky,
@@ -173,6 +173,55 @@ const BODIES: [Body; 8] = [
         color: [0.3, 0.45, 0.85],
         ring: false,
     },
+    // The dwarf worlds that have moons: Pluto from the same table, the others from their orbits
+    // about 2020 brought back to J2000.
+    Body {
+        name: "Pluto",
+        kind: PlanetKind::Ice,
+        elements: [
+            39.482_116_75,
+            0.248_827_3,
+            17.140_012_06,
+            238.929_038_33,
+            224.068_916_29,
+            110.303_936_84,
+        ],
+        radius: 1.1883e6,
+        mass: 1.303e22,
+        day: -153.293,
+        color: [0.74, 0.62, 0.5],
+        ring: false,
+    },
+    Body {
+        name: "Haumea",
+        kind: PlanetKind::Ice,
+        elements: [43.12, 0.1958, 28.21, 194.2, 1.2, 122.16],
+        radius: 7.8e5,
+        mass: 4.006e21,
+        day: 3.9155,
+        color: [0.8, 0.8, 0.82],
+        ring: true,
+    },
+    Body {
+        name: "Makemake",
+        kind: PlanetKind::Ice,
+        elements: [45.43, 0.161, 28.98, 156.4, 14.4, 79.62],
+        radius: 7.15e5,
+        mass: 3.1e21,
+        day: 22.83,
+        color: [0.72, 0.52, 0.4],
+        ring: false,
+    },
+    Body {
+        name: "Eris",
+        kind: PlanetKind::Ice,
+        elements: [67.86, 0.436, 44.04, 20.6, 187.55, 35.95],
+        radius: 1.163e6,
+        mass: 1.66e22,
+        day: 378.9,
+        color: [0.86, 0.86, 0.85],
+        ring: false,
+    },
 ];
 
 /// The true anomaly for a mean anomaly `m` (radians) on an ellipse of eccentricity `e`.
@@ -265,7 +314,7 @@ mod tests {
     #[test]
     fn the_planets_are_where_they_should_be() {
         let system = sol();
-        assert_eq!(system.planets.len(), 8);
+        assert_eq!(system.planets.len(), 12);
         assert_eq!(system.planets[EARTH].name, "Earth");
         let year = orbit::period(
             &system.planets[EARTH]

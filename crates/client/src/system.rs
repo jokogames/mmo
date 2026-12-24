@@ -13,7 +13,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::math::DVec3;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use mmo_protocol::nav::{self, Anchor, BELTS, Belt, Body, MOONS};
+use mmo_protocol::nav::{self, Anchor, BELTS, Belt, Body};
 use mmo_protocol::terrain::Terrain;
 use mmo_protocol::{Planet, PlanetKind, StarKind};
 
@@ -331,18 +331,53 @@ pub fn spawn_system(
     }
 
     // The moons: grounds of their own.
-    if shown == nav::SOL {
+    let moons = cosmos.nav.moons(shown);
+    if !moons.is_empty() {
         let ground = materials.add(StandardMaterial {
             base_color: Color::WHITE,
             perceptual_roughness: 0.95,
             ..default()
         });
-        for (index, moon) in MOONS.iter().enumerate() {
+        let lumps: Vec<_> = (0..4).map(|k| meshes.add(lump(k))).collect();
+        let mut dusts: Vec<([f32; 3], Handle<StandardMaterial>)> = Vec::new();
+        for (index, moon) in moons.iter().enumerate() {
+            if !moon.round() {
+                let dust = match dusts.iter().find(|(c, _)| *c == moon.color) {
+                    Some((_, dust)) => dust.clone(),
+                    None => {
+                        let dust = materials.add(StandardMaterial {
+                            base_color: rgb(moon.color.map(|c| (c * 1.6).min(1.0))),
+                            perceptual_roughness: 0.96,
+                            ..default()
+                        });
+                        dusts.push((moon.color, dust.clone()));
+                        dust
+                    }
+                };
+                // (Tumbling as it fell, for good: they turn too slowly to be seen to.)
+                let turn = Quat::from_euler(
+                    EulerRot::XYZ,
+                    index as f32 * 1.7,
+                    index as f32 * 2.9,
+                    index as f32,
+                );
+                commands.spawn((
+                    InGame,
+                    SystemThing,
+                    Rails::Moon(index),
+                    WorldPos(dvec(cosmos.nav.moon_position(shown, index, now))),
+                    Mesh3d(lumps[index % lumps.len()].clone()),
+                    MeshMaterial3d(dust),
+                    Transform::from_rotation(turn).with_scale(Vec3::splat(moon.radius as f32)),
+                    bevy::light::NotShadowCaster,
+                ));
+                continue;
+            }
             commands.spawn((
                 InGame,
                 SystemThing,
                 Rails::Moon(index),
-                WorldPos(dvec(cosmos.nav.moon_position(index, now))),
+                WorldPos(dvec(cosmos.nav.moon_position(shown, index, now))),
                 Turning(Body::Moon(index)),
                 Ground::new(
                     Body::Moon(index),
@@ -353,6 +388,8 @@ pub fn spawn_system(
                 Visibility::default(),
             ));
         }
+    }
+    if shown == nav::SOL {
         // The belts: clouds of points around the Sun (the Trojans around Jupiter's L4 and L5).
         let jupiter = system.planet_state(nav::JUPITER, now);
         commands.entity(star).with_children(|star| {
@@ -694,6 +731,48 @@ fn place_far_stars(
     for (star, mut at) in &mut stars {
         at.translation = camera.translation + star.0 * FAR_STARS;
     }
+}
+
+/// A small moon, its radius one: a ball gone out of shape, dented by what fell on it.
+fn lump(kind: u64) -> Mesh {
+    let mut rng = mmo_protocol::procgen::Rng::new(0x1_0B5 + kind);
+    let mut way = || {
+        Vec3::new(
+            rng.range(-1.0, 1.0),
+            rng.range(-1.0, 1.0),
+            rng.range(-1.0, 1.0),
+        )
+        .normalize_or(Vec3::Y)
+    };
+    let dents: Vec<(Vec3, f32)> = (0..34)
+        .map(|k| (way(), 0.9 / (1.0 + k as f32 * 0.22)))
+        .collect();
+    let waves: Vec<Vec3> = (0..7).map(|k| way() * (1.4 + k as f32 * 0.8)).collect();
+    let mut mesh = Sphere::new(1.0).mesh().uv(56, 34);
+    if let Some(bevy::mesh::VertexAttributeValues::Float32x3(all)) =
+        mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+    {
+        for at in all {
+            let p = Vec3::from_array(*at);
+            let mut high = 1.0;
+            for (k, wave) in waves.iter().enumerate() {
+                high += (p.dot(*wave) * 2.0 + k as f32).sin() * 0.09 / (1.0 + k as f32 * 0.5);
+            }
+            for (middle, wide) in &dents {
+                let far = p.distance(*middle) / wide;
+                if far < 1.25 {
+                    // A bowl, and its rim.
+                    let bowl = (far * far - 1.0).min(0.0) * 0.17;
+                    let rim = (1.0 - ((far - 1.0) * 4.0).abs()).max(0.0) * 0.03;
+                    high += (bowl + rim) * wide;
+                }
+            }
+            let long = Vec3::new(1.0, 0.8, 0.72 + kind as f32 * 0.06);
+            *at = (p * high * long).to_array();
+        }
+    }
+    mesh.compute_smooth_normals();
+    mesh
 }
 
 #[cfg(test)]

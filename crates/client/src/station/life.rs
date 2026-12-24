@@ -63,7 +63,7 @@ fn clothes(role: Role) -> ([f32; 3], [f32; 3], Option<[f32; 3]>) {
 const LOOKS: usize = 6;
 
 /// Someone's body, standing on y = 0 and facing -z, all in one mesh.
-pub(super) fn body(role: Role, pose: Pose, look: usize) -> Mesh {
+pub(crate) fn body(role: Role, pose: Pose, look: usize) -> Mesh {
     use crate::avatar::{HAIRS, SKINS, colors, posed};
     use crate::human::{CUTS, HIP};
     let (coat, trim, gloves) = clothes(role);

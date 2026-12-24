@@ -1399,8 +1399,9 @@ impl Galaxy {
         }
         let over = self.nav.world(place.frame, place.position, now);
         // What stands there already, ships and bases.
+        let ground = self.nav.ground_of(body);
         let there =
-            |s: &ShipRecord| matches!(s.place.frame, Frame::Ground { body: b, .. } if b == body);
+            |s: &ShipRecord| matches!(s.place.frame, Frame::Ground { body: b, .. } if b == ground);
         let taken: Vec<(Frame, f32)> = self
             .ships
             .iter()
@@ -1411,6 +1412,10 @@ impl Galaxy {
         let beside = asked
             .filter(|s| there(s))
             .or_else(|| {
+                // (By the city, for the city.)
+                if ground != body {
+                    return None;
+                }
                 // One's own first, then a player's, then a bot's; the last one of them.
                 let built = |of: &dyn Fn(&ShipRecord) -> bool| {
                     self.ships
@@ -1424,7 +1429,7 @@ impl Galaxy {
                     .or_else(|| built(&|_| true))
             })
             .and_then(|s| self.nav.landing_beside(s.place.frame, s.room(), &taken));
-        let picked = spot.and_then(|s| self.nav.landing_at(body, s.map(f64::from), &taken));
+        let picked = spot.and_then(|s| self.nav.landing_at(ground, s.map(f64::from), &taken));
         let site = match (picked, beside) {
             (Some(site), _) | (None, Some(site)) => site,
             (None, None) => self.nav.landing_site(body, over, now, &taken)?,

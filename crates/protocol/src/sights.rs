@@ -13,16 +13,18 @@ pub struct Sight {
     pub fr: &'static str,
     /// What is told of it.
     pub story: (&'static str, &'static str),
-    /// Where it is from the station, in its frame, kilometres.
+    /// Where it is from what it goes round, kilometres: in the station's frame; sunward, north and
+    /// aside of a world; or as the ecliptic lies, from a star.
     pub at: [f64; 3],
     /// How far from its middle ships arrive, and go round it, metres.
     pub stand: f32,
     /// The radius of what bears ore in its middle, if any does, metres.
     pub ore: Option<f32>,
+    pub round: Round,
 }
 
 /// In this order, always: their beacons go by it.
-pub const SIGHTS: [Sight; 8] = [
+pub const SIGHTS: [Sight; 14] = [
     Sight {
         id: "sight-wrecks",
         en: "Graveyard of Titans",
@@ -36,6 +38,7 @@ pub const SIGHTS: [Sight; 8] = [
         at: [70.0, 12.0, -60.0],
         stand: 2_600.0,
         ore: Some(420.0),
+        round: Round::Station,
     },
     Sight {
         id: "sight-rings",
@@ -48,6 +51,7 @@ pub const SIGHTS: [Sight; 8] = [
         at: [-55.0, 20.0, -50.0],
         stand: 1_500.0,
         ore: None,
+        round: Round::Station,
     },
     Sight {
         id: "sight-whales",
@@ -60,6 +64,7 @@ pub const SIGHTS: [Sight; 8] = [
         at: [20.0, 60.0, -110.0],
         stand: 1_900.0,
         ore: None,
+        round: Round::Station,
     },
     Sight {
         id: "sight-tree",
@@ -73,6 +78,7 @@ pub const SIGHTS: [Sight; 8] = [
         at: [-100.0, -10.0, 40.0],
         stand: 2_300.0,
         ore: None,
+        round: Round::Station,
     },
     Sight {
         id: "sight-clock",
@@ -87,6 +93,7 @@ pub const SIGHTS: [Sight; 8] = [
         at: [90.0, 35.0, 50.0],
         stand: 2_400.0,
         ore: None,
+        round: Round::Station,
     },
     Sight {
         id: "sight-ice",
@@ -101,6 +108,7 @@ pub const SIGHTS: [Sight; 8] = [
         at: [-30.0, -60.0, -120.0],
         stand: 2_200.0,
         ore: Some(620.0),
+        round: Round::Station,
     },
     Sight {
         id: "sight-light",
@@ -115,6 +123,7 @@ pub const SIGHTS: [Sight; 8] = [
         at: [0.0, 45.0, 90.0],
         stand: 2_300.0,
         ore: None,
+        round: Round::Station,
     },
     Sight {
         id: "sight-colossus",
@@ -129,12 +138,129 @@ pub const SIGHTS: [Sight; 8] = [
         at: [130.0, -30.0, -20.0],
         stand: 2_700.0,
         ore: None,
+        round: Round::Station,
+    },
+    // The powers' own.
+    Sight {
+        id: "power-sol",
+        en: "House of the Assembly",
+        fr: "Maison de l'Assemblée",
+        story: (
+            "Twelve tiers of seats round one lectern, open to the stars: whoever speaks here is \
+             heard on every world of the Sun. Anyone may ask for the floor.",
+            "Douze rangs de sièges autour d'un seul pupitre, ouverts sur les étoiles : qui parle \
+             ici est entendu sur tous les mondes du Soleil. N'importe qui peut demander la parole.",
+        ),
+        at: [19_000.0, 5_000.0, 9_000.0],
+        stand: 2_300.0,
+        ore: None,
+        round: Round::World("Sol", crate::nav::EARTH),
+    },
+    Sight {
+        id: "power-proxima",
+        en: "Citadel of the Service",
+        fr: "Citadelle du Service",
+        story: (
+            "Six bastions, one spire, forty warships in ranks that never break. Over the gate: \
+             SERVE, THEN SPEAK. Recruits enter by the bottom. Some come out by the top.",
+            "Six bastions, une flèche, quarante vaisseaux de guerre en rangs jamais rompus. Sur la \
+             porte : SERS, PUIS PARLE. Les recrues entrent par le bas. Quelques-unes sortent par \
+             le haut.",
+        ),
+        at: [17_000.0, 5_500.0, -9_000.0],
+        stand: 2_700.0,
+        ore: None,
+        round: Round::World("Proxima", 1),
+    },
+    Sight {
+        id: "power-merry",
+        en: "Great Orbital Brewery",
+        fr: "Grande Brasserie orbitale",
+        story: (
+            "The tankard is a kilometre high, and full. Barrels go down to the seven worlds from \
+             here, day and night; the foam has its own weather.",
+            "La chope fait un kilomètre de haut, et elle est pleine. D'ici, les tonneaux descendent \
+             jour et nuit vers les sept mondes ; la mousse a sa propre météo.",
+        ),
+        at: [18_000.0, 5_000.0, 8_000.0],
+        stand: 2_300.0,
+        ore: None,
+        round: Round::World(crate::powers::MERRY, 5),
+    },
+    // Those who are not of the Earth ([`crate::contact`]).
+    Sight {
+        id: "contact-beat",
+        en: "Choir of the Two Hearts",
+        fr: "Chœur des Deux Cœurs",
+        story: (
+            "Crystals as tall as towers, ringing in time with two dead stars. It is no echo: they \
+             answer.",
+            "Des cristaux hauts comme des tours, qui sonnent au rythme de deux étoiles mortes. Ce \
+             n'est pas un écho : ils répondent.",
+        ),
+        at: [520.0, 260.0, 640.0],
+        stand: 2_200.0,
+        ore: None,
+        round: Round::Star("PSR J0737−3039, the double pulsar"),
+    },
+    Sight {
+        id: "contact-eye",
+        en: "Eye of the Patient",
+        fr: "Œil des Patients",
+        story: (
+            "Rings within rings, turned to the black hole, and steles without number round them. \
+             Something in the middle has been looking at you since before you left.",
+            "Des anneaux dans des anneaux, tournés vers le trou noir, et des stèles sans nombre \
+             autour. Quelque chose au milieu vous regarde depuis avant votre départ.",
+        ),
+        at: [900.0, 320.0, -760.0],
+        stand: 2_300.0,
+        ore: None,
+        round: Round::Star("Gaia BH1"),
+    },
+    Sight {
+        id: "contact-garden",
+        en: "Garden of the Ash-Sowers",
+        fr: "Jardin des Semeurs de cendre",
+        story: (
+            "Under the shroud their sun left when it died, lanterns drift, alive, each a gardener. \
+             They are sowing.",
+            "Sous le linceul que leur soleil a laissé en mourant, des lanternes dérivent, vivantes, \
+             jardinières chacune. Elles sèment.",
+        ),
+        at: [150_000.0, 60_000.0, 120_000.0],
+        stand: 2_200.0,
+        ore: None,
+        round: Round::Star("Helix Nebula"),
     },
 ];
+
+/// The first of them are the wonders round the station, those of the journal's quest; then the
+/// powers' own; then the places of those who are not of the Earth.
+pub const WONDERS: usize = 8;
+pub const CONTACTS: usize = 11;
+
+/// What a sight goes along with, its system by its name ([`crate::powers::system_named`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Round {
+    Station,
+    World(&'static str, usize),
+    Star(&'static str),
+}
 
 impl Sight {
     pub fn name(&self, french: bool) -> &'static str {
         if french { self.fr } else { self.en }
+    }
+
+    /// The system it is in, by its number.
+    pub fn system(&self) -> usize {
+        match self.round {
+            Round::Station => crate::nav::SOL,
+            Round::World(name, _) | Round::Star(name) => {
+                crate::powers::system_named(name).expect("a listed system")
+            }
+        }
     }
 
     /// Whether a ship there (in its frame) can mine it.
@@ -176,11 +302,33 @@ mod tests {
 
     #[test]
     fn the_sights_are_apart_and_near() {
-        for (i, a) in SIGHTS.iter().enumerate() {
+        for (i, a) in SIGHTS.iter().enumerate().take(WONDERS) {
             let far = |b: [f64; 3]| (0..3).map(|k| (a.at[k] - b[k]).powi(2)).sum::<f64>().sqrt();
             // Clear of the station and its sisters, and near enough to be there in no time.
             assert!((60.0..200.0).contains(&far([0.0; 3])), "{}", a.en);
-            assert!(SIGHTS[i + 1..].iter().all(|b| far(b.at) > 50.0), "{}", a.en);
+            assert!(SIGHTS[i + 1..WONDERS].iter().all(|b| far(b.at) > 50.0), "{}", a.en);
+        }
+    }
+
+    #[test]
+    fn those_farther_off_are_clear_of_what_they_go_round() {
+        let nav = crate::nav::Nav::new();
+        for (id, b) in (0u32..).zip(&nav.beacons) {
+            let crate::nav::Anchor::Sight(i) = b.anchor else {
+                continue;
+            };
+            let here = nav.system(b.system);
+            assert_eq!(b.system, SIGHTS[i].system());
+            let far = SIGHTS[i].at.map(|km| km * 1_000.0);
+            let far = crate::orbit::length(far);
+            let room = match SIGHTS[i].round {
+                Round::Station => continue,
+                Round::World(_, p) => here.planets[p].radius,
+                Round::Star(_) => here.star.radius,
+            };
+            assert!(far > room * 2.0, "{}: {far} for {room}", b.en);
+            let at = nav.beacon_world(id, 0.0);
+            assert!(at.iter().all(|c| c.is_finite()));
         }
     }
 

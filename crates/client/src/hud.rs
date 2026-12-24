@@ -10,7 +10,7 @@ use mmo_protocol::nav::{Frame, Way};
 use mmo_protocol::rules;
 
 use crate::graphics::{Graphics, Param};
-use crate::journal::{FIRST_ORE, Journal, OWN_SHIP, Quest, REACH_SHIP, WONDERS};
+use crate::journal::{CONTACT, FIRST_ORE, Journal, NIGHT, OWN_SHIP, Quest, REACH_SHIP, WONDERS};
 use crate::lang::{french, t};
 use crate::player::Footing;
 use crate::player::Player;
@@ -743,7 +743,7 @@ struct FollowGauge;
 fn face_of(id: &str) -> Icon {
     match id {
         FIRST_ORE => Icon::Rock,
-        WONDERS => Icon::Star,
+        WONDERS | NIGHT | CONTACT => Icon::Star,
         _ => Icon::Ship,
     }
 }
@@ -1039,7 +1039,8 @@ fn follow_card(
     };
     let on_foot = helm.is_none_or(|h| h.ship.is_none());
     // At the controls, one's ship is reached.
-    let nothing = !on_foot && !matches!(id, FIRST_ORE | WONDERS);
+    let far_off = matches!(id, WONDERS | NIGHT | CONTACT);
+    let nothing = !on_foot && !far_off && id != FIRST_ORE;
     seen.set_if_neq(shown(!journal.open && !places.open && !nothing));
     if nothing {
         return;
@@ -1051,6 +1052,10 @@ fn follow_card(
         .find(|q| q.id == id)
         .map_or(t("Back to my ship", "Retour à mon vaisseau"), |q| q.title);
     let line = match (id, on_foot) {
+        (NIGHT | CONTACT, _) => t(
+            "Its places are in the list (N)",
+            "Ses lieux sont dans la liste (N)",
+        ),
         (FIRST_ORE | WONDERS, true) => t(
             "Take your ship's controls",
             "Prenez les commandes du vaisseau",
@@ -1070,7 +1075,7 @@ fn follow_card(
     };
     let distance = if on_foot {
         trail.left
-    } else if id == WONDERS {
+    } else if far_off {
         None
     } else {
         flown

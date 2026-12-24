@@ -69,7 +69,7 @@ pub struct Gravity {
 }
 
 /// What puts a body where it is: a planet's orbit (by index in the system shown), a station's,
-/// a moon's (by index in [`mmo_protocol::nav::MOONS`]), or a frame's: a beacon's, or a point of
+/// a moon's (by index in [`mmo_protocol::nav::Nav::moons`]), or a frame's: a beacon's, or a point of
 /// open space (placed and turned).
 #[derive(Component, Clone, Copy, Debug)]
 pub enum Rails {
@@ -163,6 +163,9 @@ impl Session {
     }
 }
 
+/// So near a planet, its small moons are followed at each frame, metres.
+pub const ABOUT: f64 = 1.0e11;
+
 fn ride_rails(
     time: Res<Time>,
     session: Res<Session>,
@@ -175,9 +178,26 @@ fn ride_rails(
         Option<&mut WorldVel>,
         Option<&mut Transform>,
     )>,
+    mut turn: Local<usize>,
 ) {
     let now = session.universe_time(&time);
     let system = cosmos.system();
+    let planets: Vec<_> = (0..system.planets.len())
+        .map(|i| system.planet_state(i, now).position)
+        .collect();
+    // A moon that is only a lump of rock, its planet far away, is placed now and then only: there
+    // are hundreds of them.
+    *turn = (*turn + 1) % 64;
+    let moons = cosmos.nav.moons(cosmos.shown);
+    let moon = |i: usize| {
+        let m = moons.get(i)?;
+        let planet = *planets.get(m.planet)?;
+        let near = dvec(planet).distance(origin.0) < ABOUT;
+        (m.round() || near || i % 64 == *turn).then(|| {
+            let tilt = mmo_protocol::nav::tilt(cosmos.shown, m.planet);
+            mmo_protocol::orbit::add(planet, m.offset(now, tilt))
+        })
+    };
     for (rails, mut position, velocity, transform) in &mut bodies {
         let (at, v) = match *rails {
             // (A planet of the system just left, until it is taken down.)
@@ -190,12 +210,23 @@ fn ride_rails(
                 let state = mmo_protocol::sol::station_state(cosmos.nav.system(0), now);
                 (state.position, state.velocity)
             }
-            Rails::Moon(index) => (cosmos.nav.moon_position(index, now), [0.0; 3]),
+            Rails::Moon(index) => match moon(index) {
+                Some(at) => (at, [0.0; 3]),
+                None => continue,
+            },
             Rails::Companion(index) => {
                 let state = cosmos.system().companion_state(index, now);
                 (state.position, state.velocity)
             }
             Rails::Frame(frame) => {
+                if let mmo_protocol::nav::Frame::Beacon(id) = frame
+                    && let Some(b) = cosmos.nav.beacon(id)
+                    && let mmo_protocol::nav::Anchor::Moon(i) = b.anchor
+                    && b.system == cosmos.shown
+                    && moon(i).is_none()
+                {
+                    continue;
+                }
                 let (at, turn) = cosmos.nav.frame_at(frame, now);
                 if let Some(mut transform) = transform {
                     transform.rotation = dquat(turn);

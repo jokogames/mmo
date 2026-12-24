@@ -12,7 +12,7 @@
 //! has blocks twice as big, for what is seen from farther: from space a whole world is a few
 //! thousand blocks.
 
-use crate::nav::Moon;
+use crate::moons::Moon;
 use crate::orbit::V3;
 use crate::{Planet, PlanetKind};
 
@@ -172,6 +172,11 @@ impl Terrain {
     /// hollows the caves sink into (`caves.rs`), which show in blocks of a few metres.
     pub fn elevation_at(&self, dir: V3, cell: f64) -> f64 {
         let bare = self.bare_elevation_at(dir, cell);
+        let bare = if cell <= 130.0 {
+            crate::town::level(self, dir, bare)
+        } else {
+            bare
+        };
         if cell <= 8.0 {
             bare + crate::caves::dip(self, dir)
         } else {

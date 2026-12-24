@@ -13,7 +13,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use mmo_protocol::ClientMessage;
 use mmo_protocol::nav::{self, Anchor, Frame};
 use mmo_protocol::procgen::Rng;
-use mmo_protocol::sights::{MEDALS, RING_RADIUS, RINGS, SIGHTS, rings};
+use mmo_protocol::sights::{MEDALS, RING_RADIUS, RINGS, SIGHTS, WONDERS, CONTACTS, rings};
 
 use crate::hud::{Toast, Toasts};
 use crate::lang::{french, t};
@@ -26,6 +26,8 @@ use crate::travel::{Autopilot, Passage};
 use crate::ui::{self, ACCENT, BRIGHT, GO, SOFT, WARM};
 use crate::voxel::{Finish, Grid, MeshQueue, hash};
 use crate::{InGame, Screen, Session};
+
+mod far;
 
 pub struct SightsPlugin;
 
@@ -85,6 +87,20 @@ pub fn solid(sight: usize) -> Vec<(Vec3, f32)> {
         7 => (-9..=6)
             .map(|k| (v(0.0, k as f32 * 100.0, 0.0), 190.0))
             .collect(),
+        8 => vec![(v(0.0, -60.0, 0.0), 780.0)],
+        9 => vec![
+            (v(0.0, -60.0, 0.0), 700.0),
+            (v(0.0, 760.0, 0.0), 160.0),
+            (v(0.0, -640.0, 0.0), 160.0),
+        ],
+        10 => vec![
+            (v(0.0, -230.0, 0.0), 390.0),
+            (v(0.0, 220.0, 0.0), 420.0),
+            (v(520.0, -20.0, 0.0), 220.0),
+        ],
+        11 => vec![(v(-420.0, 0.0, 0.0), 330.0), (v(420.0, 0.0, 0.0), 330.0)],
+        12 => vec![(Vec3::ZERO, 820.0)],
+        13 => vec![(Vec3::ZERO, 330.0)],
         _ => Vec::new(),
     }
 }
@@ -111,6 +127,10 @@ enum Motion {
     },
     /// A lantern, rising and falling a little.
     Bob(f32),
+    /// Swelling at each beat: every so many seconds, so much later than the first.
+    Beat(f32, f32),
+    /// Turned to whoever looks at it.
+    Look,
 }
 
 type Make = Box<dyn FnOnce() -> Grid + Send + Sync>;
@@ -165,7 +185,13 @@ fn pieces(sight: usize, people: u64) -> Vec<Piece> {
         4 => clock(),
         5 => comet(),
         6 => lighthouse(people),
-        _ => colossus(),
+        7 => colossus(),
+        8 => far::assembly(),
+        9 => far::citadel(),
+        10 => far::brewery(),
+        11 => far::choir(),
+        12 => far::eye(),
+        _ => far::garden(),
     }
 }
 
@@ -1190,7 +1216,13 @@ fn light_up(
         (Color::srgb(0.8, 0.93, 1.0), Color::srgb(0.35, 0.6, 1.0)),
         (Color::srgb(1.0, 0.8, 0.55), Color::srgb(0.45, 0.55, 1.0)),
         (Color::srgb(1.0, 0.9, 0.76), Color::srgb(0.45, 0.6, 1.0)),
-    ][sight % 8];
+        (Color::srgb(1.0, 0.96, 0.9), Color::srgb(0.4, 0.62, 1.0)),
+        (Color::srgb(1.0, 0.8, 0.7), Color::srgb(1.0, 0.2, 0.14)),
+        (Color::srgb(1.0, 0.85, 0.6), Color::srgb(1.0, 0.45, 0.75)),
+        (Color::srgb(0.6, 0.85, 1.0), Color::srgb(0.9, 0.45, 1.0)),
+        (Color::srgb(1.0, 0.8, 0.5), Color::srgb(1.0, 0.5, 0.2)),
+        (Color::srgb(0.6, 1.0, 0.75), Color::srgb(1.0, 0.5, 0.8)),
+    ][sight % 14];
     let power = 6.0e10 * (far / 1_500.0).powi(2);
     for (way, color, share) in [
         (Vec3::new(0.7, 0.75, 1.0), tint.0, 1.0),
@@ -1212,6 +1244,7 @@ fn light_up(
     let drift = match sight {
         0 => Some(([0.16, 0.15, 0.15], 130, 1_700.0, 26.0)),
         5 => Some(([0.5, 0.66, 0.78], 150, 1_900.0, 44.0)),
+        13 => Some(([0.12, 0.09, 0.07], 90, 1_700.0, 18.0)),
         _ => None,
     };
     if let Some((color, count, reach, size)) = drift {
@@ -1296,10 +1329,12 @@ fn moving(
     session: Res<Session>,
     mut parts: Query<(&Motion, &Resting, &mut Transform), Without<Beams>>,
     mut beams: Query<&mut Transform, With<Beams>>,
+    flown: Query<&Transform, (With<Helmed>, Without<Motion>, Without<Beams>)>,
 ) {
     if parts.is_empty() && beams.is_empty() {
         return;
     }
+    let eye = flown.single().ok().map(|at| at.translation);
     // (The same for everyone; within what a float holds well.)
     let t = (session.universe_time(&time) % 40_000.0) as f32;
     for (motion, rest, mut at) in &mut parts {
@@ -1326,6 +1361,16 @@ fn moving(
                     + Vec3::X * 6.0 * (t * 0.21 + phase * 2.0).sin(),
                 ..rest.0
             },
+            Motion::Beat(every, late) => {
+                let since = (t - late).rem_euclid(every) / every;
+                let swell = (-since * 7.0).exp() * 0.09;
+                rest.0.with_scale(Vec3::new(1.0 + swell, 1.0 + swell * 0.4, 1.0 + swell))
+            }
+            Motion::Look => match eye {
+                // (Its +z to the ship: where its pupil is.)
+                Some(eye) if eye.length() > 1.0 => rest.0.looking_to(-eye, Vec3::Y),
+                _ => rest.0,
+            },
         };
     }
     for mut at in &mut beams {
@@ -1344,6 +1389,13 @@ pub struct Seen {
     since: f32,
 }
 
+impl Seen {
+    /// How many of the wonders round the station.
+    pub fn wonders(&self) -> usize {
+        self.all.iter().filter(|i| **i < WONDERS).count()
+    }
+}
+
 const RACE: [&str; 3] = ["race-gold", "race-silver", "race-bronze"];
 
 pub fn medal_name(medal: usize) -> &'static str {
@@ -1357,7 +1409,9 @@ pub fn medal_name(medal: usize) -> &'static str {
 fn remember(session: Res<Session>, mut seen: ResMut<Seen>, mut race: ResMut<Race>) {
     let done = |id: &str| session.welcome.quests_done.iter().any(|q| q == id);
     *seen = Seen {
-        all: (0..SIGHTS.len()).filter(|i| done(SIGHTS[*i].id)).collect(),
+        all: (0..SIGHTS.len())
+            .filter(|i| done(SIGHTS[*i].id))
+            .collect(),
         medal: RACE.iter().position(|id| done(id)),
         since: 0.0,
     };
@@ -1402,13 +1456,22 @@ fn discover(
     }
     toasts.say(Toast {
         icon: ui::Icon::Star,
-        kicker: t("WONDER DISCOVERED", "MERVEILLE DÉCOUVERTE"),
-        title: format!(
-            "{}  ·  {}/{}",
-            SIGHTS[sight].name(french()),
-            seen.all.len(),
-            SIGHTS.len()
-        ),
+        kicker: if sight < WONDERS {
+            t("WONDER DISCOVERED", "MERVEILLE DÉCOUVERTE")
+        } else if sight < CONTACTS {
+            t("SEAT OF A POWER", "SIÈGE D'UNE PUISSANCE")
+        } else {
+            t("YOU ARE NOT ALONE", "VOUS N'ÊTES PAS SEUL")
+        },
+        title: if sight < WONDERS {
+            format!(
+                "{}  ·  {}/{WONDERS}",
+                SIGHTS[sight].name(french()),
+                seen.wonders()
+            )
+        } else {
+            SIGHTS[sight].name(french()).to_string()
+        },
         color: ACCENT,
     });
 }
@@ -1517,7 +1580,7 @@ fn race(
 
 /// The sight to go to next: the first not seen yet after this one, else simply the next.
 fn next_sight(seen: &BTreeSet<usize>, here: Option<usize>) -> usize {
-    let n = SIGHTS.len();
+    let n = WONDERS;
     let from = here.map_or(0, |i| i + 1);
     (0..n)
         .map(|k| (from + k) % n)
@@ -1636,17 +1699,23 @@ fn card(
     let next = &SIGHTS[next_sight(&seen.all, Some(sight))];
     for (line, mut text, mut node) in &mut lines {
         let said = match line {
-            Line::Kicker => format!(
-                "{} {}/{}",
+            Line::Kicker if sight < WONDERS => format!(
+                "{} {}/{WONDERS}",
                 t("WONDERS", "MERVEILLES"),
-                seen.all.len(),
-                SIGHTS.len()
+                seen.wonders()
+            ),
+            Line::Kicker => mmo_protocol::powers::power_of(about.system()).map_or_else(
+                || t("CONTACT", "CONTACT").to_string(),
+                |p| p.name(french()).to_uppercase(),
             ),
             Line::Title => about.name(french()).to_string(),
             Line::Story => t(about.story.0, about.story.1).to_string(),
             Line::Race if sight == 1 => race_line(&race, &seen, time.elapsed_secs_f64()),
             Line::Race => String::new(),
-            Line::Next => format!("{} : {}", t("Next", "Suivante"), next.name(french())),
+            Line::Next if sight < WONDERS => {
+                format!("{} : {}", t("Next", "Suivante"), next.name(french()))
+            }
+            Line::Next => String::new(),
         };
         let display = if said.is_empty() {
             Display::None

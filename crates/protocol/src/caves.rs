@@ -148,6 +148,10 @@ fn cave_in(terrain: &Terrain, body: u32, face: u8, a: u32, b: u32) -> Option<Cav
     let cell = [(a << SPAN) + spot(), (b << SPAN) + spot()];
     let across = |k: u32| (f64::from(k) + 0.5) / f64::from(n) * 2.0 - 1.0;
     let dir = face_direction(face, across(cell[0]), across(cell[1]));
+    // Not under a city.
+    if crate::town::away(terrain, dir).is_some_and(|far| far < 1_200.0) {
+        return None;
+    }
     // Not under a sea, nor at its shore.
     if terrain.ocean && terrain.bare_elevation(dir) < 30.0 {
         return None;

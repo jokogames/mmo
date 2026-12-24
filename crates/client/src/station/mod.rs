@@ -15,7 +15,7 @@ pub mod deck;
 mod furniture;
 pub(crate) mod futurist;
 pub mod halls;
-mod life;
+pub(crate) mod life;
 pub mod lift;
 mod outside;
 
