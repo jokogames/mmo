@@ -51,6 +51,9 @@ impl Plugin for OthersPlugin {
     }
 }
 
+/// Those who appear in one frame, at most.
+const COMING_EACH_FRAME: usize = 2;
+
 /// What the server said of the others, waiting to be applied (it may arrive with the welcome,
 /// before the station is there).
 #[derive(Resource, Default)]
@@ -98,7 +101,17 @@ fn hear(
         return;
     }
     let mut known: HashMap<u64, Entity> = others.iter().map(|(e, o, ..)| (o.presence, e)).collect();
-    for message in news.0.drain(..) {
+    // So many come in each frame at most: on coming aboard, everyone there is told at once.
+    let mut come = 0;
+    let now = news
+        .0
+        .iter()
+        .position(|m| {
+            come += usize::from(matches!(m, ServerMessage::Joined { .. }));
+            come > COMING_EACH_FRAME
+        })
+        .unwrap_or(news.0.len());
+    for message in news.0.drain(..now) {
         match message {
             ServerMessage::Joined {
                 presence,

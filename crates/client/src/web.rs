@@ -14,6 +14,70 @@ const MEMORY: usize = 700 << 20;
 /// On a phone, whose browser closes the page that asks for too much.
 const MEMORY_PHONE: usize = 300 << 20;
 
+/// What the memory grows by past that, at least: each growth costs the same, large or small.
+#[cfg(target_arch = "wasm32")]
+const STRIDE: usize = 32 << 20;
+
+/// The standard allocator, made to grow the memory by strides rather than by pages.
+#[cfg(target_arch = "wasm32")]
+struct Strides;
+
+#[cfg(target_arch = "wasm32")]
+#[global_allocator]
+static STRIDES: Strides = Strides;
+
+#[cfg(target_arch = "wasm32")]
+impl Strides {
+    /// After an allocation: if the memory had to grow for it, a stride more is asked for and given
+    /// back at once, which the allocator keeps for what comes next.
+    #[inline]
+    fn after(&self) {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static PAGES: AtomicUsize = AtomicUsize::new(0);
+        let pages = core::arch::wasm32::memory_size(0);
+        if pages == PAGES.load(Ordering::Relaxed) {
+            return;
+        }
+        // SAFETY: a layout that is not empty; freed with the one it was made with.
+        unsafe {
+            let layout = Layout::from_size_align_unchecked(STRIDE, 16);
+            let block = System.alloc(layout);
+            // (Refused, the memory grows as it can.)
+            if !block.is_null() {
+                System.dealloc(block, layout);
+            }
+        }
+        PAGES.store(core::arch::wasm32::memory_size(0), Ordering::Relaxed);
+    }
+}
+
+// SAFETY: every call goes to the standard allocator as it came.
+#[cfg(target_arch = "wasm32")]
+unsafe impl std::alloc::GlobalAlloc for Strides {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let made = unsafe { std::alloc::System.alloc(layout) };
+        self.after();
+        made
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        let made = unsafe { std::alloc::System.alloc_zeroed(layout) };
+        self.after();
+        made
+    }
+
+    unsafe fn realloc(&self, old: *mut u8, layout: std::alloc::Layout, size: usize) -> *mut u8 {
+        let made = unsafe { std::alloc::System.realloc(old, layout, size) };
+        self.after();
+        made
+    }
+
+    unsafe fn dealloc(&self, old: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(old, layout) }
+    }
+}
+
 /// The module's own start, once. Where nothing calls it, the linker has every call from the page to
 /// the game run it again (thousands a second, with the sound and the socket), each time registering
 /// every type of Bevy anew: a third of each frame, and more as time went by.
