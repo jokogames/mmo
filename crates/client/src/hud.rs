@@ -22,8 +22,8 @@ use crate::station::{Deck, Station};
 use crate::trail::Trail;
 use crate::travel::{Autopilot, NavPanel};
 use crate::ui::{
-    self, ACCENT, BRIGHT, GO, Gauge, Icon, Icons, Lights, SOFT, WARM, floating, glass, icon, key,
-    kicker, label, panel, set_text, shown,
+    self, ACCENT, BRIGHT, GO, Gauge, Icon, Icons, Lights, SOFT, WARM, floating, icon, key, kicker,
+    label, panel, paper, set_text, shown,
 };
 use crate::{InGame, Screen, Session};
 
@@ -496,12 +496,37 @@ enum Opens {
 }
 
 /// How high the panels stand over the buttons.
-pub const OVER_BUTTONS: f32 = 104.0;
+pub fn over_buttons() -> f32 {
+    if crate::touch::on() { 12.0 } else { 104.0 }
+}
 
-const BUTTON: Color = Color::srgba(0.01, 0.03, 0.05, 0.55);
-const BUTTON_LIT: Color = Color::srgba(0.05, 0.28, 0.38, 0.95);
+const BUTTON: Color = crate::ui::QUIET;
+const BUTTON_LIT: Color = crate::ui::LIT;
 
 fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
+    if crate::touch::on() {
+        // Out of the thumbs' way: all at the top, the rest behind the last.
+        commands
+            .spawn((
+                InGame,
+                Node {
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(8.0),
+                    ..at(Val::Auto, Val::Px(12.0), Val::Px(10.0), Val::Auto)
+                },
+            ))
+            .with_children(|side| {
+                for (opens, face, name) in [
+                    (Opens::Navigation, Icon::Compass, "Navigation"),
+                    (Opens::Journal, Icon::Journal, "Journal"),
+                    (Opens::Menu, Icon::Power, "Menu"),
+                ] {
+                    side.spawn(great_button(&icons, opens, face, name, "", 46.0));
+                }
+            });
+        spawn_help(&mut commands, &icons);
+        return;
+    }
     let mut buttons = commands.spawn((
         InGame,
         Node {
@@ -554,6 +579,10 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
             32.0,
         ));
     });
+    spawn_help(&mut commands, &icons);
+}
+
+fn spawn_help(commands: &mut Commands, _icons: &Icons) {
     commands.spawn((
         InGame,
         HelpPanel,
@@ -562,12 +591,22 @@ fn spawn_buttons(mut commands: Commands, icons: Res<Icons>) {
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(16.0),
-            bottom: Val::Px(132.0),
+            // (Over the thumbs' place, on a phone.)
+            bottom: if crate::touch::on() {
+                Val::Auto
+            } else {
+                Val::Px(132.0)
+            },
+            top: if crate::touch::on() {
+                Val::Px(60.0)
+            } else {
+                Val::Auto
+            },
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(7.0),
             ..panel(UiRect::all(Val::Px(15.0)))
         },
-        glass(ACCENT),
+        paper(ACCENT),
     ));
 }
 
@@ -587,7 +626,10 @@ fn great_button(
             height: Val::Px(height),
             align_items: AlignItems::Center,
             column_gap: Val::Px(8.0),
-            padding: UiRect::axes(Val::Px(8.0), Val::Px(0.0)),
+            padding: UiRect::axes(
+                Val::Px(if height > 40.0 { 12.0 } else { 8.0 }),
+                Val::Px(0.0),
+            ),
             border: UiRect::all(Val::Px(1.0)),
             border_radius: ui::corners(9.0),
             ..default()
@@ -763,10 +805,10 @@ fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
             row_gap: Val::Px(10.0),
             position_type: PositionType::Absolute,
             right: Val::Px(16.0),
-            bottom: Val::Px(OVER_BUTTONS),
+            bottom: Val::Px(over_buttons()),
             ..panel(UiRect::all(Val::Px(16.0)))
         },
-        glass(ACCENT),
+        paper(ACCENT),
         children![
             (
                 row(10.0),
@@ -777,8 +819,8 @@ fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
             ),
             label(
                 t(
-                    "Click a quest to follow it, again to stop.",
-                    "Cliquez sur une quête pour la suivre, encore une fois pour arrêter.",
+                    "Pick a quest to follow it, again to stop.",
+                    "Choisissez une quête pour la suivre, encore une fois pour arrêter.",
                 ),
                 13.0,
                 400,
@@ -796,7 +838,7 @@ fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(12.0),
-                top: Val::Px(12.0),
+                top: Val::Px(if crate::touch::on() { 64.0 } else { 12.0 }),
                 width: Val::Px(300.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(6.0),
@@ -1053,13 +1095,16 @@ fn follow_card(
         .map_or(t("Back to my ship", "Retour à mon vaisseau"), |q| q.title);
     let line = match (id, on_foot) {
         (NIGHT | CONTACT, _) => t(
-            "Its places are in the list (N)",
-            "Ses lieux sont dans la liste (N)",
+            "Where: in the list of places",
+            "Où : dans la liste des lieux",
         ),
         (FIRST_ORE | WONDERS, true) => t(
             "Take your ship's controls",
             "Prenez les commandes du vaisseau",
         ),
+        (WONDERS, false) if crate::touch::on() => {
+            t("Wonder: to the next one", "Merveille : vers la prochaine")
+        }
         (WONDERS, false) => t("G: to the next one", "G : vers la prochaine"),
         (FIRST_ORE, false) if hold >= 1.0 => t(
             "Hold full: back to the hangar",
@@ -1168,7 +1213,61 @@ struct HelpPanel;
 /// How long the card stays when it comes by itself.
 const HELP_SECONDS: f64 = 14.0;
 
+/// The same with one's fingers.
+fn thumbs_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
+    let left = t("Left thumb", "Pouce gauche");
+    let right = t("Right thumb", "Pouce droit");
+    let tap = t("Tap", "Toucher");
+    match mode {
+        Mode::Foot => vec![
+            (
+                vec![left],
+                t("Walk; to the rim, run", "Marcher ; jusqu'au bord, courir"),
+            ),
+            (vec![right], t("Look around", "Regarder")),
+            (
+                vec![tap],
+                t("Anything: head there, infos", "Une chose : y aller, infos"),
+            ),
+        ],
+        Mode::Flight => vec![
+            (
+                vec![left],
+                t(
+                    "Thrust; to the rim, boost",
+                    "Poussée ; jusqu'au bord, boost",
+                ),
+            ),
+            (
+                vec![right],
+                t(
+                    "Hold aside: the ship turns",
+                    "Tenir de côté : le vaisseau tourne",
+                ),
+            ),
+            (
+                vec![tap],
+                t("A world: head there, infos", "Un monde : y aller, infos"),
+            ),
+        ],
+        Mode::Build => vec![
+            (vec![left], t("Fly", "Voler")),
+            (
+                vec![right],
+                t("Aim: the middle of the view", "Viser : le milieu de la vue"),
+            ),
+            (
+                vec![t("The belt", "La barre")],
+                t("Tap the block in hand", "Toucher le bloc à prendre"),
+            ),
+        ],
+    }
+}
+
 fn keys_of(mode: Mode) -> Vec<(Vec<&'static str>, &'static str)> {
+    if crate::touch::on() {
+        return thumbs_of(mode);
+    }
     // The keys by where they sit: what is written on them depends on the keyboard.
     let moves = if french() {
         vec!["Z", "Q", "S", "D"]
@@ -1361,7 +1460,11 @@ fn help_card(
                     })
                     .with_children(|side| {
                         for cap in caps {
-                            side.spawn(key(cap));
+                            if crate::touch::on() {
+                                side.spawn(kicker(cap, WARM));
+                            } else {
+                                side.spawn(key(cap));
+                            }
                         }
                     });
                     line.spawn((label(does, 14.0, 400, BRIGHT), TextLayout::no_wrap()));

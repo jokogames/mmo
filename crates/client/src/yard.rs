@@ -99,28 +99,28 @@ fn spawn_card(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(16.0),
-                top: Val::Px(150.0),
+                top: Val::Px(if crate::touch::on() { 60.0 } else { 150.0 }),
                 width: Val::Px(320.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(7.0),
                 ..ui::panel(UiRect::all(Val::Px(14.0)))
             },
-            ui::glass(WARM),
+            ui::paper(WARM),
         ))
         .with_children(|card| {
             card.spawn((Line::Kicker, ui::kicker("", WARM)));
             card.spawn((Line::Title, ui::label("", 20.0, 700, BRIGHT)));
             card.spawn((Line::Words, ui::label("", 13.0, 400, SOFT)));
             for (does, _, key) in Does::ALL {
-                let rest = Color::srgba(0.72, 0.88, 1.0, 0.07);
+                let rest = ui::REST;
                 card.spawn((
                     does,
                     Button,
-                    Lights(rest, Color::srgba(0.07, 0.5, 0.66, 0.85)),
+                    Lights(rest, ui::LIT),
                     BackgroundColor(rest),
-                    BorderColor::all(ACCENT.with_alpha(0.3)),
+                    BorderColor::all(Color::NONE),
                     Node {
-                        height: Val::Px(36.0),
+                        height: Val::Px(if crate::touch::on() { 44.0 } else { 36.0 }),
                         align_items: AlignItems::Center,
                         column_gap: Val::Px(10.0),
                         padding: UiRect::horizontal(Val::Px(10.0)),

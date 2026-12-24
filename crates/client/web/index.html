@@ -2,28 +2,43 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#130a16">
   <title>MMO</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <style>
     /* The game's canvas fills the page (Window::fit_canvas_to_parent). */
-    html, body { margin: 0; width: 100%; height: 100%; height: 100dvh; overflow: hidden; background: #000; }
-    canvas { display: block; outline: none; }
+    html, body { margin: 0; width: 100%; height: 100%; height: 100dvh; overflow: hidden; background: #000;
+      overscroll-behavior: none; touch-action: none; -webkit-user-select: none; user-select: none;
+      -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+    /* On a phone the game keeps clear of the camera's notch and of the bar at the bottom. */
+    body { position: fixed; inset: 0; box-sizing: border-box;
+      padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+    canvas { display: block; outline: none; touch-action: none; }
+    /* A phone held upright: a word, and the game under it as soon as it is turned. */
+    #turn { display: none; position: fixed; inset: 0; z-index: 4; align-items: center; justify-content: center;
+      flex-direction: column; gap: 18px; padding: 0 32px; text-align: center; background: #130a16; color: #faf0de;
+      font: 600 19px/1.35 system-ui, sans-serif; }
+    #turn svg { animation: tip 2.4s ease-in-out infinite; }
+    @keyframes tip { 0%, 25% { transform: rotate(0); } 60%, 100% { transform: rotate(-90deg); } }
+    @media (orientation: portrait) { .phone #turn { display: flex; } }
     /* Until the game draws: the module downloading and compiling, then the browser compiling the
        shaders, which holds the page still on a first visit. The ring turns on the compositor, so
        it keeps turning meanwhile. */
     #loading {
       position: fixed; inset: 0; z-index: 5;
       display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px;
-      background: #04060a; color: #e0eaff; font: 600 22px/1.2 system-ui, sans-serif;
-      letter-spacing: 4px; text-align: center; transition: opacity 0.5s;
+      background: #130a16; color: #faf0de; font: 700 24px/1.2 system-ui, sans-serif;
+      text-align: center; transition: opacity 0.5s;
     }
     #loading.gone { opacity: 0; pointer-events: none; }
-    #loading span { max-width: 360px; font: 400 14px/1.45 system-ui, sans-serif; letter-spacing: 0; color: #8b97a8; }
-    #loading.phone .ring { display: none; }
+    #loading span { max-width: 360px; font: 400 14px/1.45 system-ui, sans-serif; letter-spacing: 0; color: #c9b5bf; }
     #loading .ring {
       width: 38px; height: 38px; border-radius: 50%;
-      border: 3px solid rgba(90, 215, 255, 0.2); border-top-color: #5ad7ff;
+      border: 5px solid rgba(255, 143, 110, 0.22); border-top-color: #ff8f6e;
       animation: turn 0.9s linear infinite;
     }
     @keyframes turn { to { transform: rotate(360deg); } }
@@ -34,10 +49,42 @@
 <body>
   <div id="loading">
     <div class="ring"></div>
-    <b lang="en">ETERNAL ENCOUNTER</b><b lang="fr">ÉTERNELLE RENCONTRE</b>
+    <b lang="en">Eternal Encounter</b><b lang="fr">Éternelle Rencontre</b>
     <span><i lang="en">Loading. The first visit takes a moment: the game prepares its graphics.</i><i lang="fr">Chargement. La première visite prend un moment : le jeu prépare ses graphismes.</i></span>
   </div>
+  <div id="turn">
+    <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true"><rect x="19" y="6" width="26" height="52" rx="5" fill="#ff8f6e"/><rect x="23" y="12" width="18" height="38" fill="#130a16"/></svg>
+    <span lang="en">Turn your phone: space is wide.</span><span lang="fr">Tournez le téléphone : l'espace est large.</span>
+  </div>
   <script>
+    // On a phone, a tap has the game fill the screen, lying down, and keeps the screen lit. (An
+    // iPhone has no full screen for a page: it can be put on the home screen instead.)
+    const phone = matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches;
+    if (phone) {
+      document.documentElement.classList.add("phone");
+      let lock = null;
+      const settle = async () => {
+        if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+          try {
+            await document.documentElement.requestFullscreen({ navigationUI: "hide" });
+            await screen.orientation.lock("landscape");
+          } catch { /* Not here: the page stays as it is. */ }
+        }
+        if (navigator.wakeLock && !lock) {
+          try {
+            lock = await navigator.wakeLock.request("screen");
+            lock.addEventListener("release", () => { lock = null; });
+          } catch { /* The screen may go dark. */ }
+        }
+      };
+      addEventListener("pointerup", settle, true);
+      // No zoom under two thumbs.
+      for (const event of ["gesturestart", "dblclick"]) {
+        addEventListener(event, (e) => e.preventDefault(), { passive: false });
+      }
+      document.addEventListener("touchmove", (e) => e.preventDefault(), { passive: false });
+    }
+
     // Browsers keep a page silent until it is clicked or a key is pressed: the sound then starts.
     // Before the game's module is loaded, which takes the browser's AudioContext as it finds it.
     const Native = window.AudioContext || window.webkitAudioContext;
@@ -55,18 +102,6 @@
   </script>
   <script type="module">
     import init from "./mmo-client.js";
-
-    // The game is not offered on phones and tablets (decided 2026-12-04): a device whose pointer
-    // is a finger only gets a word instead of the game, and downloads nothing more.
-    const phone = matchMedia("(pointer: coarse)").matches && !matchMedia("(any-pointer: fine)").matches;
-    if (phone) {
-      const loading = document.getElementById("loading");
-      loading.classList.add("phone");
-      loading.querySelector("span").textContent =
-        window.Joko && Joko.lang === "en"
-          ? "The game is played on a computer, with a keyboard and a mouse. Come back from a computer."
-          : "Le jeu se joue sur ordinateur, au clavier et à la souris. Revenez depuis un ordinateur.";
-    }
 
     // The loading screen goes once the game has drawn a second of frames in a row.
     const loading = document.getElementById("loading");
@@ -88,7 +123,7 @@
     // A right click turns the view: the browser's own menu must not open over the game.
     document.addEventListener("contextmenu", (event) => event.preventDefault());
 
-    if (!phone) init().catch((error) => {
+    init().catch((error) => {
       // winit leaves the event loop by throwing; that is not a failure.
       if (!String(error).includes("Using exceptions for control flow")) throw error;
     });

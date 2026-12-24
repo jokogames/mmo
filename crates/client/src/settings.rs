@@ -70,9 +70,9 @@ struct Dot(Param, usize);
 #[derive(Component)]
 struct Hint;
 
-const REST: Color = Color::srgba(0.72, 0.88, 1.0, 0.07);
-const LIT: Color = Color::srgba(0.07, 0.5, 0.66, 0.85);
-const ON: Color = Color::srgba(0.05, 0.36, 0.48, 0.9);
+const REST: Color = ui::REST;
+const LIT: Color = ui::LIT;
+const ON: Color = ui::ON;
 
 fn open_or_close(
     keys: Res<ButtonInput<KeyCode>>,
@@ -118,7 +118,7 @@ fn small_button(does: Does, words: &str, width: Val) -> impl Bundle {
         Button,
         Lights(REST, LIT),
         BackgroundColor(REST),
-        BorderColor::all(ACCENT.with_alpha(0.35)),
+        BorderColor::all(Color::NONE),
         Node {
             width,
             height: Val::Px(30.0),
@@ -174,7 +174,7 @@ fn build(
         .with_children(|root| {
             root.spawn((
                 Interaction::default(),
-                ui::glass(ACCENT),
+                ui::paper(ACCENT),
                 Node {
                     width: Val::Px(760.0),
                     max_width: Val::Percent(96.0),

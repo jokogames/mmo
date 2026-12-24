@@ -154,7 +154,7 @@ fn build(
         .with_children(|root| {
             root.spawn((
                 Interaction::default(),
-                ui::glass(ACCENT),
+                ui::paper(ACCENT),
                 Node {
                     width: Val::Px(340.0),
                     flex_direction: FlexDirection::Column,
@@ -199,13 +199,13 @@ fn build(
                     }
                     let leaves = matches!(does, Does::Menu | Does::Quit);
                     let tint = if leaves { WARM } else { ACCENT };
-                    let rest = Color::srgba(0.72, 0.88, 1.0, 0.07);
+                    let rest = ui::REST;
                     panel.spawn((
                         does,
                         Button,
-                        Lights(rest, Color::srgba(0.07, 0.5, 0.66, 0.85)),
+                        Lights(rest, ui::LIT),
                         BackgroundColor(rest),
-                        BorderColor::all(tint.with_alpha(0.35)),
+                        BorderColor::all(Color::NONE),
                         Node {
                             height: Val::Px(42.0),
                             align_items: AlignItems::Center,

@@ -13,7 +13,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use mmo_protocol::ClientMessage;
 use mmo_protocol::nav::{self, Anchor, Frame};
 use mmo_protocol::procgen::Rng;
-use mmo_protocol::sights::{MEDALS, RING_RADIUS, RINGS, SIGHTS, WONDERS, CONTACTS, rings};
+use mmo_protocol::sights::{CONTACTS, MEDALS, RING_RADIUS, RINGS, SIGHTS, WONDERS, rings};
 
 use crate::hud::{Toast, Toasts};
 use crate::lang::{french, t};
@@ -1364,7 +1364,8 @@ fn moving(
             Motion::Beat(every, late) => {
                 let since = (t - late).rem_euclid(every) / every;
                 let swell = (-since * 7.0).exp() * 0.09;
-                rest.0.with_scale(Vec3::new(1.0 + swell, 1.0 + swell * 0.4, 1.0 + swell))
+                rest.0
+                    .with_scale(Vec3::new(1.0 + swell, 1.0 + swell * 0.4, 1.0 + swell))
             }
             Motion::Look => match eye {
                 // (Its +z to the ship: where its pupil is.)
@@ -1409,9 +1410,7 @@ pub fn medal_name(medal: usize) -> &'static str {
 fn remember(session: Res<Session>, mut seen: ResMut<Seen>, mut race: ResMut<Race>) {
     let done = |id: &str| session.welcome.quests_done.iter().any(|q| q == id);
     *seen = Seen {
-        all: (0..SIGHTS.len())
-            .filter(|i| done(SIGHTS[*i].id))
-            .collect(),
+        all: (0..SIGHTS.len()).filter(|i| done(SIGHTS[*i].id)).collect(),
         medal: RACE.iter().position(|id| done(id)),
         since: 0.0,
     };
@@ -1648,7 +1647,7 @@ fn spawn_card(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(16.0),
-                top: Val::Px(150.0),
+                top: Val::Px(if crate::touch::on() { 60.0 } else { 150.0 }),
                 width: Val::Px(320.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(5.0),

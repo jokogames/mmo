@@ -147,42 +147,30 @@ fn start(
                 padding: UiRect::horizontal(Val::Px(16.0)),
                 ..default()
             },
-            BackgroundColor(Color::BLACK),
+            BackgroundColor(Color::srgb(0.075, 0.04, 0.085)),
             // Over the game and its HUD.
             GlobalZIndex(20),
         ))
         .with_children(|root| {
-            root.spawn((label("MMO", 58.0, TEXT), bevy::text::LetterSpacing::Px(9.0)));
-            root.spawn(label(
-                if platform {
-                    t(
-                        "In orbit round TRAPPIST-1 e",
-                        "En orbite autour de TRAPPIST-1 e",
-                    )
-                } else {
-                    t(
-                        "Docking at the Eternal Encounter",
-                        "Arrimage à l'Éternelle Rencontre",
-                    )
-                },
-                17.0,
-                FAINT,
-            ));
-            root.spawn(Node {
-                height: Val::Px(30.0),
-                ..default()
-            });
+            root.spawn(crate::menu::poster(if platform {
+                t(
+                    "In orbit round TRAPPIST-1 e",
+                    "En orbite autour de TRAPPIST-1 e",
+                )
+            } else {
+                t(
+                    "Docking at the Eternal Encounter",
+                    "Arrimage à l'Éternelle Rencontre",
+                )
+            }));
             root.spawn((
                 Node {
                     width: Val::Px(360.0),
                     max_width: Val::Vw(80.0),
-                    height: Val::Px(8.0),
-                    border: UiRect::all(Val::Px(1.0)),
-                    border_radius: BorderRadius::all(Val::Px(4.0)),
+                    height: Val::Px(12.0),
                     ..default()
                 },
-                BorderColor::all(FAINT),
-                BackgroundColor(Color::srgba(1.0, 1.0, 1.0, 0.04)),
+                BackgroundColor(crate::ui::REST),
             ))
             .with_children(|track| {
                 track.spawn((
@@ -190,7 +178,7 @@ fn start(
                     Node {
                         width: Val::Percent(0.0),
                         height: Val::Percent(100.0),
-                        border_radius: BorderRadius::all(Val::Px(3.0)),
+                        border_radius: BorderRadius::top_right(Val::Px(12.0)),
                         ..default()
                     },
                     BackgroundColor(ACCENT),

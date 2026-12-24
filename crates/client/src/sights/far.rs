@@ -113,13 +113,13 @@ pub fn assembly() -> Vec<Piece> {
                 let (mut g, p) = grid(9.0);
                 g.shape(v(-960.0, -14.0, -960.0), v(960.0, 14.0, 960.0), |c| {
                     let d = c.xz().length();
-                    (930.0..952.0)
-                        .contains(&d)
-                        .then_some(if (round_share(c) * 60.0).fract() < 0.2 {
+                    (930.0..952.0).contains(&d).then_some(
+                        if (round_share(c) * 60.0).fract() < 0.2 {
                             p.neon_cyan
                         } else {
                             p.chrome
-                        })
+                        },
+                    )
                 });
                 g
             },
@@ -144,7 +144,9 @@ pub fn assembly() -> Vec<Piece> {
     ];
     for (k, color) in WORLDS.into_iter().enumerate() {
         let from = k as f32 / 12.0 * TAU;
-        let size = [20.0, 26.0, 27.0, 23.0, 54.0, 48.0, 36.0, 35.0, 16.0, 16.0, 16.0, 16.0][k];
+        let size = [
+            20.0, 26.0, 27.0, 23.0, 54.0, 48.0, 36.0, 35.0, 16.0, 16.0, 16.0, 16.0,
+        ][k];
         all.push(piece(
             move || lamp(size, color),
             Vec3::ZERO,
@@ -214,7 +216,11 @@ pub fn citadel() -> Vec<Piece> {
                 g.shape(v(-90.0, -960.0, -90.0), v(90.0, -290.0, 90.0), |c| {
                     let u = (-290.0 - c.y) / 670.0;
                     (c.xz().length() < 84.0 * (1.0 - u) + 5.0).then_some(
-                        if (c.y / 10.0) as i32 % 9 == 0 { red } else { iron },
+                        if (c.y / 10.0) as i32 % 9 == 0 {
+                            red
+                        } else {
+                            iron
+                        },
                     )
                 });
                 // The gate, toward who comes, and the sword over it.
@@ -349,7 +355,11 @@ pub fn brewery() -> Vec<Piece> {
                 g.shape(v(300.0, -330.0, -60.0), v(660.0, 290.0, 60.0), |c| {
                     let q = v((c.x - 340.0) / 1.05, c.y + 20.0, 0.0).length();
                     let on = (q - 235.0).hypot(c.z) < 44.0 && c.x > 330.0;
-                    on.then_some(if c.z.abs() < 10.0 { p.neon_amber } else { copper })
+                    on.then_some(if c.z.abs() < 10.0 {
+                        p.neon_amber
+                    } else {
+                        copper
+                    })
                 });
                 g
             },
@@ -522,38 +532,36 @@ fn crystal(tall: f32, wide: f32, color: [f32; 3], seed: u32) -> Grid {
 
 /// The eye: rings within rings round a pupil, steles round them.
 pub fn eye() -> Vec<Piece> {
-    let mut all = vec![
-        piece(
-            || {
-                let (mut g, _) = grid(8.0);
-                let gold = g.paint([3.2, 1.9, 0.55], Finish::Glow);
-                let ember = g.paint([1.4, 0.42, 0.08], Finish::Glow);
-                let black = g.paint([0.004, 0.004, 0.006], Finish::Polished);
-                g.shape(v(-270.0, -270.0, -90.0), v(270.0, 270.0, 120.0), |c| {
-                    let d = c.xy().length();
-                    let a = c.y.atan2(c.x);
-                    // A lens: black in the middle, its iris in threads round it.
-                    let front = 90.0 * (1.0 - (d / 262.0).powi(2)).max(0.0).sqrt();
-                    if d > 258.0 || c.z > front || c.z < front - 22.0 {
-                        return None;
-                    }
-                    let slit = (c.x / 46.0).powi(2) + (c.y / 150.0).powi(2) < 1.0;
-                    Some(if slit {
-                        black
-                    } else if (a * 26.0 + d * 0.05).sin() > 0.35 - d / 900.0 {
-                        gold
-                    } else if (a * 41.0 - d * 0.03).sin() > 0.3 {
-                        ember
-                    } else {
-                        black
-                    })
-                });
-                g
-            },
-            Vec3::ZERO,
-            Motion::Look,
-        ),
-    ];
+    let mut all = vec![piece(
+        || {
+            let (mut g, _) = grid(8.0);
+            let gold = g.paint([3.2, 1.9, 0.55], Finish::Glow);
+            let ember = g.paint([1.4, 0.42, 0.08], Finish::Glow);
+            let black = g.paint([0.004, 0.004, 0.006], Finish::Polished);
+            g.shape(v(-270.0, -270.0, -90.0), v(270.0, 270.0, 120.0), |c| {
+                let d = c.xy().length();
+                let a = c.y.atan2(c.x);
+                // A lens: black in the middle, its iris in threads round it.
+                let front = 90.0 * (1.0 - (d / 262.0).powi(2)).max(0.0).sqrt();
+                if d > 258.0 || c.z > front || c.z < front - 22.0 {
+                    return None;
+                }
+                let slit = (c.x / 46.0).powi(2) + (c.y / 150.0).powi(2) < 1.0;
+                Some(if slit {
+                    black
+                } else if (a * 26.0 + d * 0.05).sin() > 0.35 - d / 900.0 {
+                    gold
+                } else if (a * 41.0 - d * 0.03).sin() > 0.3 {
+                    ember
+                } else {
+                    black
+                })
+            });
+            g
+        },
+        Vec3::ZERO,
+        Motion::Look,
+    )];
     for (k, (radius, thick, rate)) in [
         (340.0f32, 26.0f32, 0.05f32),
         (450.0, 20.0, -0.035),
@@ -714,7 +722,11 @@ fn gardener(size: f32, color: [f32; 3], seed: u32) -> Grid {
             }
             let shell = (size * 0.84..size).contains(&r);
             let line = (round_share(c) * 12.0).fract() < 0.16;
-            return shell.then_some(if line || c.y < -size * 0.12 { vein } else { skin });
+            return shell.then_some(if line || c.y < -size * 0.12 {
+                vein
+            } else {
+                skin
+            });
         }
         // Eight threads, waving as they go down, some shorter.
         let k = (round_share(c) * 8.0).floor();

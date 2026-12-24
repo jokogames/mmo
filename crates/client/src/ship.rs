@@ -37,7 +37,7 @@ use crate::lang::t;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::math::DVec3;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::PrimaryWindow;
 use mmo_protocol::nav::{self, Anchor, Frame, Site, Warp};
 use mmo_protocol::rules::{self, ASTEROID_CENTER, ASTEROID_RADIUS, ASTEROID_RELIEF};
 use mmo_protocol::{ClientMessage, MAX_SHIP_DISTANCE, MAX_SHIP_REACH, ServerMessage, ShipPlace};
@@ -71,7 +71,7 @@ const LAUNCH_SPEED: f32 = 70.0;
 const LASER_SHOWN: f64 = 1.2;
 /// Radians a second of roll.
 const ROLL: f32 = 1.4;
-const MOUSE: f32 = 0.0025;
+pub const MOUSE: f32 = 0.0025;
 /// How often the pilot says where the ship is.
 const REPORT_EVERY: f32 = 0.1;
 /// How a ship's push follows what is asked of it (see `Helm::gather`), its turning the mouse, and
@@ -1083,7 +1083,7 @@ fn fly(
     motion: Res<AccumulatedMouseMotion>,
     input: Res<HelmInput>,
     cosmos: Res<Cosmos>,
-    windows: Query<&CursorOptions, With<PrimaryWindow>>,
+    (mouse, thumbs): (Res<crate::player::Mouse>, Res<crate::touch::Thumbs>),
     connection: Option<Res<Connection>>,
     mut helm: ResMut<Helm>,
     mut autopilot: ResMut<Autopilot>,
@@ -1233,9 +1233,7 @@ fn fly(
     let (mut wish, mut turn, mut full) = match input.0 {
         Some(sticks) => sticks,
         None => {
-            let held = windows
-                .single()
-                .is_ok_and(|c| c.grab_mode == CursorGrabMode::Locked);
+            let held = mouse.held;
             let mut wish = Vec3::ZERO;
             let axis = |plus: &[KeyCode], minus: &[KeyCode]| {
                 keys.any_pressed(plus.iter().copied()) as i32 as f32
@@ -1249,6 +1247,10 @@ fn fly(
                 &[KeyCode::KeyD, KeyCode::ArrowRight],
                 &[KeyCode::KeyA, KeyCode::ArrowLeft],
             );
+            if thumbs.stick != Vec2::ZERO {
+                wish.x = thumbs.stick.x;
+                wish.z = -thumbs.stick.y;
+            }
             wish.y = axis(
                 &[KeyCode::Space],
                 &[KeyCode::KeyC, KeyCode::ControlLeft, KeyCode::ControlRight],
@@ -1416,10 +1418,7 @@ fn fly(
     helm.velocity = velocity;
 
     // The laser, held on the asteroid within range; the hold, unloaded in the hangar.
-    let aimed = windows
-        .single()
-        .is_ok_and(|c| c.grab_mode == CursorGrabMode::Locked);
-    let held = (aimed && buttons.pressed(MouseButton::Left)) || helm.fire;
+    let held = (mouse.held && buttons.pressed(MouseButton::Left)) || helm.fire;
     let home = frame == Frame::Station;
     if held && may_mine(frame, position) && ship.hold < rules::HOLD {
         helm.mining = true;

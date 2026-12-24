@@ -141,14 +141,14 @@ fn spawn_panel(
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(16.0),
-                top: Val::Px(70.0),
-                bottom: Val::Px(crate::hud::OVER_BUTTONS),
+                top: Val::Px(if crate::touch::on() { 60.0 } else { 70.0 }),
+                bottom: Val::Px(crate::hud::over_buttons()),
                 width: Val::Px(560.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(9.0),
                 ..ui::panel(UiRect::all(Val::Px(14.0)))
             },
-            ui::glass(ACCENT),
+            ui::paper(ACCENT),
         ))
         .id();
     commands.entity(root).with_children(|panel| {
@@ -222,7 +222,7 @@ fn spawn_panel(
                     flex_shrink: 0.0,
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.0, 0.02, 0.04, 0.5)),
+                BackgroundColor(ui::WELL),
                 BorderColor::all(ACCENT.with_alpha(0.2)),
             ))
             .with_children(|card| {
@@ -264,7 +264,7 @@ fn spawn_panel(
                         Keep,
                         Button,
                         shape.clone(),
-                        ui::Lights(Color::NONE, Color::srgba(1.0, 1.0, 1.0, 0.1)),
+                        ui::Lights(Color::NONE, ui::FAINT),
                         BackgroundColor(Color::NONE),
                         BorderColor::all(WARM.with_alpha(0.5)),
                         children![
@@ -280,7 +280,7 @@ fn spawn_panel(
                             ),
                         ],
                     ));
-                    let go = Color::srgba(0.04, 0.34, 0.46, 0.85);
+                    let go = ui::ON;
                     buttons.spawn((
                         Engage,
                         Button,
@@ -288,7 +288,7 @@ fn spawn_panel(
                             flex_grow: 1.0,
                             ..shape.clone()
                         },
-                        ui::Lights(go, Color::srgba(0.07, 0.52, 0.68, 0.95)),
+                        ui::Lights(go, ui::LIT),
                         BackgroundColor(go),
                         BorderColor::all(ACCENT),
                         children![
@@ -304,7 +304,7 @@ fn spawn_panel(
                         Cancel,
                         Button,
                         shape,
-                        ui::Lights(Color::NONE, Color::srgba(1.0, 1.0, 1.0, 0.1)),
+                        ui::Lights(Color::NONE, ui::FAINT),
                         BackgroundColor(Color::NONE),
                         BorderColor::all(SOFT.with_alpha(0.5)),
                         children![
@@ -768,7 +768,7 @@ fn fill(
                         border_radius: BorderRadius::all(Val::Px(5.0)),
                         ..default()
                     },
-                    ui::Lights(Color::NONE, Color::srgba(1.0, 1.0, 1.0, 0.1)),
+                    ui::Lights(Color::NONE, ui::FAINT),
                     BackgroundColor(Color::NONE),
                     children![(
                         Pickable::IGNORE,
@@ -1038,7 +1038,7 @@ fn refresh(
         background.set_if_neq(BackgroundColor(if picked {
             ACCENT.with_alpha(0.24)
         } else if *interaction == Interaction::Hovered {
-            Color::srgba(1.0, 1.0, 1.0, 0.08)
+            ui::FAINT
         } else {
             Color::NONE
         }));
@@ -1048,7 +1048,7 @@ fn refresh(
         background.set_if_neq(BackgroundColor(if *interaction == Interaction::None {
             Color::NONE
         } else {
-            Color::srgba(1.0, 1.0, 1.0, 0.08)
+            ui::FAINT
         }));
     }
     for (tab, interaction, mut background, mut border) in &mut tabs {
@@ -1056,7 +1056,7 @@ fn refresh(
         background.set_if_neq(BackgroundColor(if on {
             ACCENT.with_alpha(0.18)
         } else if *interaction != Interaction::None {
-            Color::srgba(1.0, 1.0, 1.0, 0.08)
+            ui::FAINT
         } else {
             Color::NONE
         }));

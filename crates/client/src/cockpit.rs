@@ -14,8 +14,8 @@ use crate::space::{Cosmos, Origin, distance_live, distance_text, speed_parts};
 use crate::trail::Trail;
 use crate::travel::{Autopilot, Passage};
 use crate::ui::{
-    self, ACCENT, BRIGHT, GO, Gauge, Icon, Icons, SOFT, WARM, floating, glass, icon, key, kicker,
-    label, panel, set_text, shown,
+    self, ACCENT, BRIGHT, GO, Gauge, Icon, Icons, SOFT, WARM, floating, icon, key, kicker, label,
+    panel, paper, set_text, shown,
 };
 use crate::{InGame, Screen, Session};
 
@@ -105,11 +105,11 @@ fn spawn(mut commands: Commands, icons: Res<Icons>) {
                         column_gap: Val::Px(20.0),
                         ..panel(UiRect::axes(Val::Px(20.0), Val::Px(9.0)))
                     },
-                    glass(ACCENT),
+                    paper(ACCENT),
                 ))
                 .with_children(|desk| {
                     let side = Node {
-                        width: Val::Px(148.0),
+                        width: Val::Px(if crate::touch::on() { 104.0 } else { 148.0 }),
                         flex_direction: FlexDirection::Column,
                         row_gap: Val::Px(7.0),
                         ..default()
@@ -178,7 +178,7 @@ fn spawn(mut commands: Commands, icons: Res<Icons>) {
                     row_gap: Val::Px(6.0),
                     ..panel(UiRect::axes(Val::Px(18.0), Val::Px(11.0)))
                 },
-                glass(ACCENT),
+                paper(ACCENT),
             ))
             .with_children(|card| {
                 card.spawn((
@@ -224,9 +224,14 @@ fn spawn(mut commands: Commands, icons: Res<Icons>) {
                 column_gap: Val::Px(11.0),
                 ..panel(UiRect::axes(Val::Px(15.0), Val::Px(8.0)))
             },
-            glass(GO),
+            paper(GO),
             children![
-                (PromptKey, Visibility::Inherited, key("E")),
+                (
+                    PromptKey,
+                    ui::Asks(KeyCode::KeyE),
+                    Visibility::Inherited,
+                    key("E")
+                ),
                 (Says::Prompt, label("", 16.0, 600, BRIGHT)),
             ],
         )],

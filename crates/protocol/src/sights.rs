@@ -306,7 +306,11 @@ mod tests {
             let far = |b: [f64; 3]| (0..3).map(|k| (a.at[k] - b[k]).powi(2)).sum::<f64>().sqrt();
             // Clear of the station and its sisters, and near enough to be there in no time.
             assert!((60.0..200.0).contains(&far([0.0; 3])), "{}", a.en);
-            assert!(SIGHTS[i + 1..WONDERS].iter().all(|b| far(b.at) > 50.0), "{}", a.en);
+            assert!(
+                SIGHTS[i + 1..WONDERS].iter().all(|b| far(b.at) > 50.0),
+                "{}",
+                a.en
+            );
         }
     }
 

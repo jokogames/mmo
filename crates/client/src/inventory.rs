@@ -506,7 +506,7 @@ fn slot(i: usize) -> impl Bundle {
             border_radius: BorderRadius::all(Val::Px(9.0)),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.0, 0.02, 0.04, 0.55)),
+        BackgroundColor(ui::WELL),
         BorderColor::all(SOFT.with_alpha(0.25)),
         children![
             (
@@ -730,7 +730,7 @@ fn spawn_catalogue(mut commands: Commands, icons: Res<Icons>) {
                 row_gap: Val::Px(10.0),
                 ..ui::panel(UiRect::all(Val::Px(14.0)))
             },
-            ui::glass(ACCENT),
+            ui::paper(ACCENT),
         ))
         .with_children(|panel| {
             panel
@@ -929,7 +929,7 @@ fn fill_catalogue(
         fill.set_if_neq(BackgroundColor(if on {
             ACCENT.with_alpha(0.22)
         } else if *interaction == Interaction::Hovered {
-            Color::srgba(1.0, 1.0, 1.0, 0.08)
+            ui::FAINT
         } else {
             Color::NONE
         }));
@@ -960,7 +960,7 @@ fn fill_catalogue(
         let held = belt.slots[belt.at] == tile.0;
         fill.set_if_neq(BackgroundColor(match *interaction {
             Interaction::None => Color::NONE,
-            _ => Color::srgba(1.0, 1.0, 1.0, 0.09),
+            _ => ui::FAINT,
         }));
         edge.set_if_neq(BorderColor::all(if held {
             ACCENT

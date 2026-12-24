@@ -5,7 +5,7 @@
 
 use bevy::math::DVec3;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::PrimaryWindow;
 use mmo_protocol::deck::{self, Prop, Role};
 use mmo_protocol::nav::{self, Anchor, Frame};
 use mmo_protocol::{PlanetKind, Source, StarKind, orbit, rules, stars};
@@ -116,12 +116,13 @@ fn ask(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<bevy::input::mouse::AccumulatedMouseMotion>,
-    windows: Query<(&Window, &CursorOptions), With<PrimaryWindow>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mouse: Res<player::Mouse>,
     interactions: Query<&Interaction>,
     compas: Option<Res<Compas>>,
     mut context: ResMut<Context>,
 ) {
-    let Ok((window, cursor)) = windows.single() else {
+    let Ok(window) = windows.single() else {
         return;
     };
     let over_ui = interactions.iter().any(|i| *i != Interaction::None);
@@ -132,7 +133,7 @@ fn ask(
         context.open = None;
     }
     if buttons.just_pressed(MouseButton::Right) {
-        let free = cursor.grab_mode != CursorGrabMode::Locked && !over_ui && !building;
+        let free = !mouse.held && !over_ui && !building;
         context.pressed = window
             .cursor_position()
             .filter(|_| free)
@@ -1119,10 +1120,7 @@ pub fn sight_kind(sight: usize) -> &'static str {
 /// Who holds a system, and how.
 fn power_lines(power: &mmo_protocol::powers::Power) -> Vec<(&'static str, String)> {
     vec![
-        (
-            t("Held by", "Territoire"),
-            power.name(french()).to_string(),
-        ),
+        (t("Held by", "Territoire"), power.name(french()).to_string()),
         (
             t("Ruled by", "Régime"),
             t(power.regime.0, power.regime.1).to_string(),
@@ -1435,8 +1433,8 @@ enum Choice {
 }
 
 const WIDTH: f32 = 284.0;
-const REST: Color = Color::srgba(0.72, 0.88, 1.0, 0.07);
-const LIT: Color = Color::srgba(0.07, 0.5, 0.66, 0.85);
+const REST: Color = ui::REST;
+const LIT: Color = ui::LIT;
 
 /// What was picked in the menu is done.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1663,7 +1661,7 @@ fn draw(
             Root,
             Interaction::default(),
             GlobalZIndex(30),
-            ui::glass(ACCENT),
+            ui::paper(ACCENT),
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(corner.x),

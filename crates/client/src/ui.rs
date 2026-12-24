@@ -1,5 +1,9 @@
-//! What the interface is made of, the same everywhere: its colours, its texts, panels of dark
-//! glass, key caps, gauges in segments, and icons drawn by code (no image files).
+//! What the interface is made of, the same everywhere: its colours, its texts, panels of cut
+//! paper, key caps, gauges, and icons drawn by code (no image files).
+//!
+//! Its look: paper cut with scissors and laid on the sky. Flat, matte shapes, one great curve
+//! against a square corner, a plain shadow beside them; aubergine, coral, saffron, sage, bone. No
+//! glass, no glow, no thin cyan lines.
 
 use std::collections::HashMap;
 
@@ -9,14 +13,27 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::LetterSpacing;
 use mmo_protocol::logic::Kind;
 
-/// Cyan: what can be acted on. Green: the way to follow, what is done. Amber: to be minded.
-pub const ACCENT: Color = Color::srgb(0.36, 0.88, 1.0);
-pub const GO: Color = Color::srgb(0.38, 1.0, 0.62);
-pub const WARM: Color = Color::srgb(1.0, 0.76, 0.36);
-pub const BRIGHT: Color = Color::srgb(0.93, 0.97, 1.0);
-pub const SOFT: Color = Color::srgb(0.66, 0.78, 0.88);
-const GLASS_TOP: Color = Color::srgba(0.035, 0.085, 0.125, 0.88);
-const GLASS_BOTTOM: Color = Color::srgba(0.008, 0.022, 0.045, 0.92);
+/// Coral: what can be acted on. Sage: the way to follow, what is done. Saffron: to be minded.
+pub const ACCENT: Color = Color::srgb(1.0, 0.56, 0.43);
+pub const GO: Color = Color::srgb(0.62, 0.9, 0.67);
+pub const WARM: Color = Color::srgb(1.0, 0.82, 0.38);
+/// Bone, and bone in the shade.
+pub const BRIGHT: Color = Color::srgb(0.98, 0.94, 0.87);
+pub const SOFT: Color = Color::srgb(0.79, 0.71, 0.75);
+/// The paper itself.
+const PAPER: Color = Color::srgba(0.135, 0.085, 0.15, 0.965);
+/// A piece laid on it that can be pressed: at rest, lit, chosen.
+pub const REST: Color = Color::srgb(0.225, 0.15, 0.24);
+pub const LIT: Color = Color::srgb(0.7, 0.25, 0.17);
+pub const ON: Color = Color::srgb(0.52, 0.19, 0.15);
+/// Hardly there: a row under the mouse, a slot.
+pub const FAINT: Color = Color::srgba(1.0, 0.9, 0.86, 0.09);
+/// A hole cut in the paper: where one writes, what is listed.
+pub const WELL: Color = Color::srgba(0.045, 0.022, 0.055, 0.7);
+/// A button over the view.
+pub const QUIET: Color = Color::srgba(0.135, 0.085, 0.15, 0.78);
+/// What is written on coral, saffron, sage.
+pub const INK: Color = Color::srgb(0.12, 0.05, 0.1);
 
 pub struct UiPlugin;
 
@@ -49,43 +66,41 @@ pub fn floating(value: impl Into<String>, size: f32, weight: u16, color: Color) 
 
 /// A small title in spaced capitals.
 pub fn kicker(value: impl Into<String>, color: Color) -> impl Bundle {
-    (label(value, 11.0, 700, color), LetterSpacing::Px(1.6))
+    (label(value, 12.0, 700, color), LetterSpacing::Px(0.6))
 }
 
-/// Dark glass: what every panel is made of. (Its `Node` is the caller's: see [`panel`].)
-/// What stays on screen while one plays: a faint dark veil, a thin edge, no shadow, so the view
-/// is not hidden behind it.
-pub fn veil(edge: Color) -> impl Bundle {
+/// What stays on screen while one plays: thinner paper, no shadow, so the view is not hidden
+/// behind it.
+pub fn veil(_edge: Color) -> impl Bundle {
     (
-        BackgroundColor(Color::srgba(0.01, 0.03, 0.05, 0.62)),
-        BorderColor::all(edge.with_alpha(0.16)),
+        BackgroundColor(PAPER.with_alpha(0.7)),
+        BorderColor::all(Color::NONE),
     )
 }
 
-pub fn glass(edge: Color) -> impl Bundle {
+/// The paper every panel is cut from. (Its `Node` is the caller's: see [`panel`].) Under it, a
+/// second sheet in its colour, a little aside.
+pub fn paper(under: Color) -> impl Bundle {
     (
-        BackgroundGradient(vec![Gradient::Linear(LinearGradient::new(
-            LinearGradient::TO_BOTTOM,
-            vec![ColorStop::auto(GLASS_TOP), ColorStop::auto(GLASS_BOTTOM)],
-        ))]),
-        BorderColor::all(edge.with_alpha(0.38)),
+        BackgroundColor(PAPER),
+        BorderColor::all(Color::NONE),
         BoxShadow::new(
-            Color::srgba(0.0, 0.01, 0.03, 0.55),
+            under.with_alpha(0.9),
+            Val::Px(-5.0),
+            Val::Px(5.0),
             Val::Px(0.0),
-            Val::Px(4.0),
             Val::Px(0.0),
-            Val::Px(16.0),
         ),
     )
 }
 
-/// Two corners cut round, two sharp.
+/// Cut as a leaf: two corners in a great curve, two square.
 pub fn corners(round: f32) -> BorderRadius {
     BorderRadius {
-        top_left: Val::Px(3.0),
-        top_right: Val::Px(round),
-        bottom_right: Val::Px(3.0),
-        bottom_left: Val::Px(round),
+        top_left: Val::Px(0.0),
+        top_right: Val::Px(round * 1.5),
+        bottom_right: Val::Px(0.0),
+        bottom_left: Val::Px(round * 1.5),
     }
 }
 
@@ -93,38 +108,42 @@ pub fn corners(round: f32) -> BorderRadius {
 pub fn panel(padding: UiRect) -> Node {
     Node {
         padding,
-        border: UiRect::all(Val::Px(1.0)),
-        border_radius: corners(14.0),
+        border_radius: corners(18.0),
         ..default()
     }
 }
 
+/// A key drawn: out of sight where there is no keyboard (`touch.rs`). True: blank, never shown.
+#[derive(Component)]
+pub struct Cap(pub bool);
+
+/// While it is seen, this key does something here: on a phone, the round button for it shows.
+#[derive(Component)]
+pub struct Asks(pub KeyCode);
+
 /// A key, as on a keyboard, with what is written on it.
 pub fn key(name: impl Into<String>) -> impl Bundle {
     (
+        Cap(false),
         Node {
             min_width: Val::Px(24.0),
             height: Val::Px(23.0),
             padding: UiRect::axes(Val::Px(7.0), Val::Px(0.0)),
-            border: UiRect {
-                bottom: Val::Px(3.0),
-                ..UiRect::all(Val::Px(1.0))
-            },
-            border_radius: BorderRadius::all(Val::Px(5.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             flex_shrink: 0.0,
             ..default()
         },
-        BackgroundColor(Color::srgba(0.72, 0.88, 1.0, 0.13)),
-        BorderColor::all(Color::srgba(0.75, 0.9, 1.0, 0.5)),
-        children![label(name, 12.0, 700, BRIGHT)],
+        BackgroundColor(BRIGHT),
+        children![label(name, 12.0, 700, INK)],
     )
 }
 
 /// A smaller key, for what stays on screen; none at all when nothing is written on it.
 pub fn small_key(name: &str) -> impl Bundle {
     (
+        Cap(name.is_empty()),
         Node {
             display: if name.is_empty() {
                 Display::None
@@ -134,19 +153,14 @@ pub fn small_key(name: &str) -> impl Bundle {
             min_width: Val::Px(20.0),
             height: Val::Px(19.0),
             padding: UiRect::axes(Val::Px(5.0), Val::Px(0.0)),
-            border: UiRect {
-                bottom: Val::Px(2.0),
-                ..UiRect::all(Val::Px(1.0))
-            },
-            border_radius: BorderRadius::all(Val::Px(4.0)),
+            border_radius: BorderRadius::all(Val::Px(3.0)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
             flex_shrink: 0.0,
             ..default()
         },
-        BackgroundColor(Color::srgba(0.72, 0.88, 1.0, 0.08)),
-        BorderColor::all(Color::srgba(0.75, 0.9, 1.0, 0.3)),
-        children![label(name.to_string(), 10.5, 700, BRIGHT)],
+        BackgroundColor(BRIGHT.with_alpha(0.85)),
+        children![label(name.to_string(), 10.5, 700, INK)],
     )
 }
 
@@ -190,8 +204,8 @@ pub fn gauge(parent: &mut ChildSpawnerCommands, marker: impl Bundle, color: Colo
             Gauge { share: 0.0, color },
             Node {
                 width: Val::Percent(100.0),
-                height: Val::Px(8.0),
-                column_gap: Val::Px(3.0),
+                height: Val::Px(9.0),
+                column_gap: Val::Px(2.0),
                 ..default()
             },
         ))
@@ -202,7 +216,11 @@ pub fn gauge(parent: &mut ChildSpawnerCommands, marker: impl Bundle, color: Colo
                     Node {
                         flex_grow: 1.0,
                         height: Val::Percent(100.0),
-                        border_radius: BorderRadius::all(Val::Px(2.0)),
+                        border_radius: BorderRadius {
+                            top_right: Val::Px(5.0),
+                            bottom_left: Val::Px(5.0),
+                            ..BorderRadius::ZERO
+                        },
                         ..default()
                     },
                     BackgroundColor(Color::NONE),
@@ -673,6 +691,15 @@ fn inside(icon: Icon, p: Vec2) -> bool {
             inside(Icon::Cargo, p)
                 || shape(&[[0.0, 0.02], [0.72, 0.42], [0.72, -0.42], [0.0, -0.82]])
         }
+    }
+}
+
+/// The key to press, at the head of what it does; nothing where there is no keyboard.
+pub fn press(key: &str) -> String {
+    if crate::touch::on() {
+        String::new()
+    } else {
+        format!("{key}  ·  ")
     }
 }
 

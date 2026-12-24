@@ -55,7 +55,7 @@ pub fn field(hint: impl Into<String>, width: Val) -> impl Bundle {
             overflow: Overflow::clip(),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.0, 0.02, 0.04, 0.6)),
+        BackgroundColor(ui::WELL),
         BorderColor::all(SOFT.with_alpha(0.35)),
         children![(
             FieldText,

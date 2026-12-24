@@ -25,7 +25,9 @@ impl Plugin for ContactPlugin {
             .add_systems(OnEnter(Screen::Playing), (remember, spawn_card))
             .add_systems(
                 Update,
-                (hear, answer, show).chain().run_if(in_state(Screen::Playing)),
+                (hear, answer, show)
+                    .chain()
+                    .run_if(in_state(Screen::Playing)),
             );
     }
 }
@@ -163,10 +165,7 @@ const PEOPLES: [People; 3] = [
             "A tuning fork of salt: it rings when space stretches.",
             "Un diapason de sel : il sonne quand l'espace s'étire.",
         ),
-        farewell: (
-            "“Go. Come back two.”",
-            "« Va. Reviens à deux. »",
-        ),
+        farewell: ("“Go. Come back two.”", "« Va. Reviens à deux. »"),
         color: Color::srgb(0.55, 0.8, 1.0),
     },
     People {
@@ -263,7 +262,10 @@ const PEOPLES: [People; 3] = [
                 ),
             ),
             (
-                ("Did you know I would come?", "Saviez-vous que je viendrais ?"),
+                (
+                    "Did you know I would come?",
+                    "Saviez-vous que je viendrais ?",
+                ),
                 (
                     "“Someone, yes. We see a ship leave, we turn an eye, the ship is there. It is \
                      not foresight; you are simply fast. We had prepared a remark on your ship's \
@@ -390,10 +392,7 @@ const PEOPLES: [People; 3] = [
             "A seed with a very hard shell. It is warm. It is not for now.",
             "Une graine à la coque très dure. Elle est tiède. Ce n'est pas pour maintenant.",
         ),
-        farewell: (
-            "“Go on, then. Grow!”",
-            "« Allez, file. Pousse ! »",
-        ),
+        farewell: ("“Go on, then. Grow!”", "« Allez, file. Pousse ! »"),
         color: Color::srgb(0.5, 1.0, 0.68),
     },
 ];
@@ -554,14 +553,14 @@ fn spawn_card(mut commands: Commands) {
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(16.0),
-                top: Val::Px(120.0),
+                top: Val::Px(if crate::touch::on() { 12.0 } else { 120.0 }),
                 width: Val::Px(430.0),
                 max_width: Val::Percent(52.0),
                 flex_direction: FlexDirection::Column,
                 row_gap: Val::Px(8.0),
                 ..ui::panel(UiRect::all(Val::Px(16.0)))
             },
-            ui::glass(ACCENT),
+            ui::paper(ACCENT),
         ))
         .with_children(|card| {
             card.spawn((Line::Name, ui::kicker("", ACCENT)));
@@ -580,13 +579,13 @@ fn spawn_card(mut commands: Commands) {
             ));
             card.spawn((Line::Gift, ui::label("", 13.0, 600, GO)));
             for i in 0..KEYS.len() {
-                let rest = Color::srgba(0.72, 0.88, 1.0, 0.07);
+                let rest = ui::REST;
                 card.spawn((
                     Choice(i),
                     Button,
-                    Lights(rest, Color::srgba(0.07, 0.5, 0.66, 0.85)),
+                    Lights(rest, ui::LIT),
                     BackgroundColor(rest),
-                    BorderColor::all(ACCENT.with_alpha(0.3)),
+                    BorderColor::all(Color::NONE),
                     Node {
                         min_height: Val::Px(38.0),
                         align_items: AlignItems::Center,

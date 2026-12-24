@@ -661,7 +661,7 @@ fn spawn_hints(mut commands: Commands) {
                     max_width: Val::Px(560.0),
                     ..ui::panel(UiRect::axes(Val::Px(16.0), Val::Px(10.0)))
                 },
-                ui::glass(WARM),
+                ui::paper(WARM),
             ))
             .with_children(|panel| {
                 panel.spawn((ExplainedText(true), ui::label("", 16.0, 600, BRIGHT)));
@@ -672,7 +672,12 @@ fn spawn_hints(mut commands: Commands) {
         (
             true,
             58.0,
-            t("E  ·  turn the activator", "E  ·  actionner l'activateur"),
+            format!(
+                "{}{}",
+                ui::press("E"),
+                t("turn the activator", "actionner l'activateur")
+            )
+            .as_str(),
         ),
         (false, 84.0, ""),
     ] {
@@ -693,7 +698,7 @@ fn spawn_hints(mut commands: Commands) {
                 Node {
                     ..ui::panel(UiRect::axes(Val::Px(12.0), Val::Px(6.0)))
                 },
-                ui::glass(if hint { BRIGHT } else { WARM }),
+                ui::paper(if hint { BRIGHT } else { WARM }),
             ))
             .with_children(|panel| {
                 if hint {
@@ -704,7 +709,7 @@ fn spawn_hints(mut commands: Commands) {
             });
         });
         if hint {
-            bar.insert(PressHint);
+            bar.insert((PressHint, ui::Asks(KeyCode::KeyE)));
         } else {
             bar.insert(ParentHint);
         }

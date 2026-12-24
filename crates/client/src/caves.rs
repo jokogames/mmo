@@ -412,6 +412,7 @@ fn spawn_hint(mut commands: Commands) {
     commands.spawn((
         InGame,
         GatherHint,
+        ui::Asks(KeyCode::KeyE),
         Visibility::Hidden,
         Pickable::IGNORE,
         Node {
@@ -425,7 +426,7 @@ fn spawn_hint(mut commands: Commands) {
             Node {
                 ..ui::panel(UiRect::axes(Val::Px(12.0), Val::Px(6.0)))
             },
-            ui::glass(BRIGHT),
+            ui::paper(BRIGHT),
             children![(GatherText, ui::label("", 14.0, 600, BRIGHT))],
         )],
     ));
@@ -470,7 +471,8 @@ fn gather(
             crate::ui::set_text(
                 &mut text,
                 format!(
-                    "E  ·  {} : {} (+{})",
+                    "{}{} : {} (+{})",
+                    ui::press("E"),
                     t("take out", "extraire"),
                     ore.name(french()),
                     ore.worth()

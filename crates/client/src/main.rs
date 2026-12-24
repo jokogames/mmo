@@ -33,8 +33,8 @@ mod net;
 mod others;
 mod pause;
 mod places;
-mod powers;
 mod player;
+mod powers;
 mod settings;
 mod ship;
 mod sights;
@@ -44,6 +44,7 @@ mod space;
 mod station;
 mod system;
 mod terrain;
+mod touch;
 mod town;
 mod trail;
 mod travel;
@@ -144,6 +145,9 @@ fn main() {
     let mut graphics = None;
     let mut show = None;
     let mut watch = None;
+    // As on a phone (`--touch`), its screen so many points wide and high (`--size 844x390`).
+    let mut touch = false;
+    let mut size = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--server"
@@ -181,6 +185,18 @@ fn main() {
         {
             name = Some(value);
         }
+        if arg == "--touch" {
+            touch = true;
+        }
+        if arg == "--size"
+            && let Some((wide, high)) = args.next().and_then(|s| {
+                s.split_once('x')
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+            })
+            && let (Ok(wide), Ok(high)) = (wide.parse::<u32>(), high.parse::<u32>())
+        {
+            size = Some((wide, high));
+        }
         if arg == "--connect" {
             auto_connect = true;
         }
@@ -192,6 +208,10 @@ fn main() {
         fit_canvas_to_parent: true,
         ..default()
     };
+    if let Some((wide, high)) = size {
+        window.resolution =
+            bevy::window::WindowResolution::new(wide * 2, high * 2).with_scale_factor_override(2.0);
+    }
     // A capture runs out of sight: off every screen and without taking the focus, so it never
     // pops up over what the player is doing. Not minimized: a minimized window draws nothing.
     if capture.is_some() {
@@ -246,6 +266,7 @@ fn main() {
     if let Some(name) = name {
         app.insert_resource(menu::LastName(name));
     }
+    app.add_plugins(touch::TouchPlugin { given: touch });
     app.insert_resource(ClearColor(Color::BLACK))
         .insert_resource(ServerAddress(server))
         .insert_resource(menu::AutoConnect(auto_connect))
@@ -292,7 +313,11 @@ fn main() {
             caves::CavesPlugin,
             typing::TypingPlugin,
             (pause::PausePlugin, sights::SightsPlugin, yard::YardPlugin),
-            (contact::ContactPlugin, town::TownPlugin, powers::PowersPlugin),
+            (
+                contact::ContactPlugin,
+                town::TownPlugin,
+                powers::PowersPlugin,
+            ),
         ))
         .add_systems(OnExit(Screen::Playing), end_session);
     #[cfg(not(target_arch = "wasm32"))]

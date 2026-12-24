@@ -257,7 +257,7 @@ fn spawn_note(mut commands: Commands, icons: Res<Icons>) {
             column_gap: Val::Px(9.0),
             ..ui::panel(UiRect::axes(Val::Px(11.0), Val::Px(6.0)))
         },
-        ui::glass(WARM),
+        ui::paper(WARM),
         children![
             ui::icon(&icons, Icon::Sun, 20.0, WARM),
             (NoteText, ui::label("", 13.0, 600, BRIGHT)),

@@ -10,10 +10,8 @@ use mmo_protocol::{MAX_NAME_CHARS, ServerMessage, is_valid_name};
 use crate::net::{Connection, NetEvent};
 use crate::{Screen, ServerAddress, Session};
 
-pub const ACCENT: Color = Color::srgb(0.36, 0.92, 1.0);
-pub const TEXT: Color = Color::srgb(0.9, 0.96, 1.0);
-pub const FAINT: Color = Color::srgb(0.52, 0.66, 0.78);
-const ERROR: Color = Color::srgb(1.0, 0.5, 0.45);
+pub use crate::ui::{ACCENT, BRIGHT as TEXT, SOFT as FAINT};
+const ERROR: Color = crate::ui::WARM;
 
 pub struct MenuPlugin;
 
@@ -124,32 +122,85 @@ fn label(text: &str, size: f32, color: Color) -> impl Bundle {
 }
 
 fn button(marker: impl Component, text: &str, primary: bool) -> impl Bundle {
+    let rest = if primary { ACCENT } else { crate::ui::REST };
     (
         marker,
         Button,
         Node {
-            padding: UiRect::axes(Val::Px(22.0), Val::Px(10.0)),
+            min_height: Val::Px(if primary { 52.0 } else { 44.0 }),
+            padding: UiRect::axes(Val::Px(20.0), Val::Px(8.0)),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            border: UiRect::all(Val::Px(1.5)),
-            border_radius: crate::ui::corners(12.0),
+            border_radius: crate::ui::corners(if primary { 17.0 } else { 12.0 }),
             ..default()
         },
-        BorderColor::all(if primary { ACCENT } else { FAINT }),
         crate::ui::Lights(
+            rest,
             if primary {
-                Color::srgba(0.05, 0.45, 0.6, 0.4)
+                crate::ui::WARM
             } else {
-                Color::srgba(1.0, 1.0, 1.0, 0.04)
+                crate::ui::LIT
             },
-            Color::srgba(0.08, 0.6, 0.78, 0.6),
         ),
-        BackgroundColor(if primary {
-            Color::srgba(0.05, 0.45, 0.6, 0.4)
-        } else {
-            Color::srgba(1.0, 1.0, 1.0, 0.04)
-        }),
-        children![label(text, if primary { 20.0 } else { 16.0 }, TEXT)],
+        BackgroundColor(rest),
+        children![crate::ui::label(
+            text,
+            if primary { 21.0 } else { 16.0 },
+            if primary { 700 } else { 500 },
+            if primary { crate::ui::INK } else { TEXT },
+        )],
+    )
+}
+
+/// The title, as a poster: a sun, a hill, a leaf, cut in paper, and the name over them.
+pub fn poster(line: &str) -> impl Bundle {
+    let cut = |left: f32, top: f32, wide: f32, high: f32, round: BorderRadius, color: Color| {
+        (
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(left),
+                top: Val::Px(top),
+                width: Val::Px(wide),
+                height: Val::Px(high),
+                border_radius: round,
+                ..default()
+            },
+            BackgroundColor(color),
+        )
+    };
+    let hill = BorderRadius::top(Val::Px(150.0));
+    (
+        Node {
+            width: Val::Px(330.0),
+            height: Val::Px(250.0),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        children![
+            cut(150.0, 0.0, 150.0, 150.0, BorderRadius::MAX, crate::ui::WARM),
+            cut(178.0, -12.0, 34.0, 34.0, BorderRadius::MAX, crate::ui::GO),
+            cut(0.0, 70.0, 230.0, 115.0, hill, crate::ui::LIT),
+            cut(96.0, 112.0, 234.0, 73.0, hill, Color::srgb(0.3, 0.16, 0.3)),
+            (
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(6.0),
+                    top: Val::Px(98.0),
+                    ..default()
+                },
+                crate::ui::label("MMO", 92.0, 800, TEXT),
+            ),
+            (
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(8.0),
+                    top: Val::Px(206.0),
+                    width: Val::Px(320.0),
+                    ..default()
+                },
+                crate::ui::label(line, 15.0, 500, TEXT),
+            ),
+        ],
     )
 }
 
@@ -171,105 +222,100 @@ fn spawn_menu(
             Node {
                 width: Val::Percent(100.0),
                 height: Val::Percent(100.0),
-                flex_direction: FlexDirection::Column,
+                // The poster, and beside it (under it, on a phone held upright) what to do.
+                flex_wrap: FlexWrap::Wrap,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
-                row_gap: Val::Px(14.0),
-                // A phone held upright: the lines wrap inside the screen.
+                align_content: AlignContent::Center,
+                column_gap: Val::Px(56.0),
+                row_gap: Val::Px(24.0),
                 padding: UiRect::horizontal(Val::Px(16.0)),
                 ..default()
             },
         ))
         .with_children(|root| {
+            root.spawn(poster(t(
+                "2144. The Eternal Encounter, a million and a half kilometres from Earth.",
+                "2144. L'Éternelle Rencontre, à un million et demi de kilomètres de la Terre.",
+            )));
             root.spawn((
-                label("MMO", 58.0, TEXT),
-                bevy::text::LetterSpacing::Px(9.0),
-                TextLayout::justify(Justify::Center),
-            ));
-            root.spawn((
-                label(
-                    t(
-                        "2144. Eternal Encounter, Sun–Earth Lagrange point L2.",
-                        "2144. Éternelle Rencontre, point de Lagrange L2 Soleil–Terre.",
+                crate::ui::paper(ACCENT),
+                Node {
+                    width: Val::Px(360.0),
+                    max_width: Val::Vw(92.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(12.0),
+                    ..crate::ui::panel(UiRect::axes(Val::Px(24.0), Val::Px(22.0)))
+                },
+            ))
+            .with_children(|root| {
+                root.spawn(crate::ui::kicker(t("Your name", "Votre nom"), FAINT));
+                root.spawn(Node {
+                    column_gap: Val::Px(8.0),
+                    align_items: AlignItems::Center,
+                    ..default()
+                })
+                .with_children(|row| {
+                    field = row
+                        .spawn((
+                            NameField,
+                            EditableText {
+                                max_characters: Some(MAX_NAME_CHARS),
+                                allow_newlines: false,
+                                visible_lines: Some(1.0),
+                                ..EditableText::new(&name)
+                            },
+                            TextLayout::no_wrap(),
+                            TextFont::from_font_size(24.0).with_font_weight(FontWeight(600)),
+                            TextColor(TEXT),
+                            Node {
+                                flex_grow: 1.0,
+                                min_width: Val::Px(0.0),
+                                padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                                ..default()
+                            },
+                            BackgroundColor(crate::ui::WELL),
+                            // What is selected must show: a deep coral behind white letters.
+                            bevy::text::TextCursorStyle {
+                                color: ACCENT,
+                                selection_color: crate::ui::LIT,
+                                unfocused_selection_color: crate::ui::LIT.with_alpha(0.5),
+                                selected_text_color: Some(Color::WHITE),
+                            },
+                        ))
+                        .id();
+                    row.spawn(button(DiceButton, t("Random", "Au hasard"), false));
+                });
+                root.spawn(button(ConnectButton, t("Board", "Embarquer"), true));
+                root.spawn(Node {
+                    column_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    row.spawn(button(
+                        crate::settings::OpensSettings,
+                        t("Settings", "Paramètres"),
+                        false,
+                    ));
+                    // A browser tab is closed by the browser, an app by the phone.
+                    if !cfg!(any(target_arch = "wasm32", target_os = "android")) {
+                        row.spawn(button(QuitButton, t("Quit", "Quitter"), false));
+                    }
+                });
+                root.spawn((
+                    StatusText,
+                    label(
+                        &status.text,
+                        16.0,
+                        if status.error { ERROR } else { ACCENT },
                     ),
-                    17.0,
-                    FAINT,
-                ),
-                TextLayout::justify(Justify::Center),
-            ));
-            root.spawn(Node {
-                height: Val::Px(30.0),
-                ..default()
-            });
-            root.spawn(crate::ui::kicker(t("NAME", "NOM"), ACCENT));
-            root.spawn(Node {
-                column_gap: Val::Px(10.0),
-                row_gap: Val::Px(10.0),
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::Center,
-                flex_wrap: FlexWrap::Wrap,
-                ..default()
-            })
-            .with_children(|row| {
-                field = row
-                    .spawn((
-                        NameField,
-                        EditableText {
-                            max_characters: Some(MAX_NAME_CHARS),
-                            allow_newlines: false,
-                            visible_lines: Some(1.0),
-                            ..EditableText::new(&name)
-                        },
-                        TextLayout::no_wrap(),
-                        TextFont::from_font_size(24.0).with_font_weight(FontWeight(600)),
-                        TextColor(TEXT),
-                        Node {
-                            width: Val::Px(320.0),
-                            max_width: Val::Vw(86.0),
-                            padding: UiRect::axes(Val::Px(14.0), Val::Px(9.0)),
-                            border: UiRect::all(Val::Px(1.5)),
-                            border_radius: crate::ui::corners(12.0),
-                            ..default()
-                        },
-                        BorderColor::all(FAINT),
-                        BackgroundColor(Color::srgba(0.02, 0.05, 0.08, 0.85)),
-                        // What is selected must show: a deep cyan behind white letters.
-                        bevy::text::TextCursorStyle {
-                            color: ACCENT,
-                            selection_color: Color::srgb(0.05, 0.42, 0.56),
-                            unfocused_selection_color: Color::srgba(0.05, 0.42, 0.56, 0.5),
-                            selected_text_color: Some(Color::WHITE),
-                        },
-                    ))
-                    .id();
-                row.spawn(button(DiceButton, t("Random", "Au hasard"), false));
-            });
-            root.spawn(button(ConnectButton, t("BOARD", "EMBARQUER"), true));
-            root.spawn(button(
-                crate::settings::OpensSettings,
-                t("Settings", "Paramètres"),
-                false,
-            ));
-            // A browser tab is closed by the browser.
-            if !cfg!(target_arch = "wasm32") {
-                root.spawn(button(QuitButton, t("Quit", "Quitter"), false));
-            }
-            root.spawn((
-                StatusText,
-                label(
-                    &status.text,
-                    16.0,
-                    if status.error { ERROR } else { ACCENT },
-                ),
-            ));
-            root.spawn((
-                label(
+                ));
+                root.spawn((label(
                     &format!("{} {}", t("server:", "serveur :"), server.0),
                     13.0,
                     FAINT,
-                ),
-                TextLayout::justify(Justify::Center),
-            ));
+                ),));
+            });
         });
     focus.set(field, FocusCause::Navigated);
 }

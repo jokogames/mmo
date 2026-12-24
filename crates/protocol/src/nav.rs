@@ -429,12 +429,7 @@ pub fn beacons() -> Vec<Beacon> {
     }
     all.extend(later_beacons().iter().cloned());
     for (i, sight) in SIGHTS.iter().enumerate() {
-        all.push(beacon(
-            sight.en,
-            sight.fr,
-            sight.system(),
-            Anchor::Sight(i),
-        ));
+        all.push(beacon(sight.en, sight.fr, sight.system(), Anchor::Sight(i)));
     }
     all.push(beacon(
         crate::town::EN,

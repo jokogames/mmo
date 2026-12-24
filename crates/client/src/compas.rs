@@ -13,7 +13,7 @@
 
 use crate::lang::t;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy::window::PrimaryWindow;
 use mmo_protocol::{ClientMessage, MAX_BASE_REACH, VoxelEdit};
 
 use crate::ship::{Ship, ShipGrid, place_in, within_reach};
@@ -353,16 +353,14 @@ fn over(point: Vec3) -> Vec3 {
 pub fn act(
     buttons: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,
-    windows: Query<&CursorOptions, With<PrimaryWindow>>,
+    mouse: Res<crate::player::Mouse>,
     connection: Option<Res<Connection>>,
     mut compas: ResMut<Compas>,
     mut bodies: Bodies,
     (time, underfoot, feet): (Res<Time>, Res<Underfoot>, Query<&Footing, With<Player>>),
     mut was_held: Local<bool>,
 ) {
-    let held = windows
-        .single()
-        .is_ok_and(|c| c.grab_mode == CursorGrabMode::Locked);
+    let held = mouse.held;
     // The click that takes the mouse is only that.
     let ready = held && *was_held;
     *was_held = held;
@@ -756,7 +754,7 @@ fn spawn_hud(mut commands: Commands, icons: Res<crate::ui::Icons>) {
                 column_gap: Val::Px(13.0),
                 ..ui::panel(UiRect::axes(Val::Px(16.0), Val::Px(9.0)))
             },
-            ui::glass(WARM),
+            ui::paper(WARM),
             children![
                 ui::icon(&icons, ui::Icon::Build, 28.0, WARM),
                 (

@@ -281,7 +281,7 @@ fn name_bodies(
             text.0.clone_from(line);
         }
         color.set_if_neq(TextColor(if *target {
-            Color::srgb(0.36, 0.92, 1.0)
+            crate::ui::ACCENT
         } else {
             Color::srgba(0.85, 0.93, 1.0, 0.85)
         }));

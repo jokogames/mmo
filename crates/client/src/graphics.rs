@@ -453,7 +453,16 @@ pub struct GraphicsPlugin {
 impl Plugin for GraphicsPlugin {
     fn build(&self, app: &mut App) {
         let kept = self.given.clone().or_else(crate::memory::graphics);
-        app.insert_resource(kept.map_or_else(Graphics::default, |k| Graphics::read(&k)))
+        let first = || {
+            let mut graphics = Graphics::default();
+            if crate::touch::on() {
+                // A phone: light, and its many pixels not all of them drawn.
+                graphics.give(0);
+                graphics.set(Param::Scale, 1);
+            }
+            graphics
+        };
+        app.insert_resource(kept.map_or_else(first, |k| Graphics::read(&k)))
             .insert_resource(WindowIsTheirs(!self.capture))
             .add_systems(
                 Update,
@@ -464,6 +473,7 @@ impl Plugin for GraphicsPlugin {
                     draw_or_not,
                     sunlight,
                     ambient,
+                    interface,
                 ),
             )
             .add_systems(PostUpdate, resolution);
@@ -487,15 +497,33 @@ fn keep(graphics: Res<Graphics>, mut before: Local<Option<String>>) {
     *before = Some(now);
 }
 
+/// How large the interface is: as asked; smaller on a phone's low screen, but still to be read.
+fn interface(
+    graphics: Res<Graphics>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut scale: ResMut<UiScale>,
+) {
+    let asked = graphics.pick(Param::Ui, &[0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2]);
+    let room = match windows.single() {
+        Ok(window) if crate::touch::on() => {
+            let low = window.height().min(window.width());
+            (low / 455.0).clamp(0.76, 1.0)
+        }
+        _ => 1.0,
+    };
+    let wanted = asked * room;
+    if (scale.0 - wanted).abs() > 0.001 {
+        scale.0 = wanted;
+    }
+}
+
 fn window(
     graphics: Res<Graphics>,
     theirs: Res<WindowIsTheirs>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     mut winit: ResMut<bevy::winit::WinitSettings>,
-    mut scale: ResMut<UiScale>,
     mut sized: Local<usize>,
 ) {
-    scale.0 = graphics.pick(Param::Ui, &[0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2]);
     let Ok(mut window) = windows.single_mut() else {
         return;
     };

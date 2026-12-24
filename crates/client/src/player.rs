@@ -289,6 +289,10 @@ fn spawn_player(
 #[derive(Resource, Default)]
 pub struct Mouse {
     taken: bool,
+    /// It turns the view now, and its buttons are for what is in the middle of it.
+    pub held: bool,
+    /// Something is open over the game.
+    pub open: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -340,16 +344,22 @@ fn grab_cursor(
         || belt.open
         || lift.open
         || pause.open;
-    let held = mouse.taken && !alt && !open;
-    let wanted = if held {
+    let fingers = crate::touch::on();
+    let held = (mouse.taken || fingers) && !alt && !open;
+    if mouse.held != held || mouse.open != open {
+        mouse.held = held;
+        mouse.open = open;
+    }
+    // (Fingers turn the view themselves: there is no mouse to hold.)
+    let wanted = if held && !fingers {
         CursorGrabMode::Locked
     } else {
         CursorGrabMode::None
     };
     // (Asked again at each click: a browser lets go of the mouse by itself.)
-    if cursor.grab_mode != wanted || click {
+    if cursor.grab_mode != wanted || (click && !fingers) {
         cursor.grab_mode = wanted;
-        cursor.visible = !held;
+        cursor.visible = wanted == CursorGrabMode::None;
     }
 }
 
@@ -357,7 +367,7 @@ fn release_cursor(
     mut mouse: ResMut<Mouse>,
     mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    mouse.taken = false;
+    *mouse = Mouse::default();
     if let Ok(mut cursor) = windows.single_mut() {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;
@@ -370,7 +380,7 @@ fn look(
     motion: Res<AccumulatedMouseMotion>,
     scroll: Res<AccumulatedMouseScroll>,
     buttons: Res<ButtonInput<MouseButton>>,
-    windows: Query<&CursorOptions, With<PrimaryWindow>>,
+    mouse: Res<Mouse>,
     compas: Option<Res<crate::compas::Compas>>,
     settings: Res<crate::settings::Settings>,
     places: Res<crate::travel::NavPanel>,
@@ -379,10 +389,7 @@ fn look(
     mut rig: ResMut<CameraRig>,
 ) {
     let building = compas.is_some_and(|c| c.active);
-    let held = windows
-        .single()
-        .is_ok_and(|c| c.grab_mode == CursorGrabMode::Locked)
-        || (buttons.pressed(MouseButton::Right) && !building);
+    let held = mouse.held || (buttons.pressed(MouseButton::Right) && !building);
     if held {
         let moved = motion.delta * graphics.mouse() * LOOK_SENSITIVITY;
         rig.yaw -= moved.x;
@@ -510,7 +517,7 @@ struct Stood {
 fn walk(
     time: Res<Time>,
     mut round: Local<Round>,
-    keys: Res<ButtonInput<KeyCode>>,
+    (keys, thumbs): (Res<ButtonInput<KeyCode>>, Res<crate::touch::Thumbs>),
     mut rig: ResMut<CameraRig>,
     deck: Res<Deck>,
     mut autopilot: ResMut<Autopilot>,
@@ -646,7 +653,11 @@ fn walk(
             )
         }
         None => {
-            let d = keys_direction(&keys);
+            let d = if thumbs.stick == Vec2::ZERO {
+                keys_direction(&keys)
+            } else {
+                thumbs.stick.clamp_length_max(1.0)
+            };
             (
                 forward * d.y + right * d.x,
                 keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),

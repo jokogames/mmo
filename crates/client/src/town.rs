@@ -340,8 +340,11 @@ fn wheel_stand() -> Grid {
         if roof {
             Some(p.neon_magenta)
         } else {
-            (wall && c.y < 4.0 && q.x.abs().max(q.z.abs()) < 2.0)
-                .then_some(if window { p.window } else { p.white })
+            (wall && c.y < 4.0 && q.x.abs().max(q.z.abs()) < 2.0).then_some(if window {
+                p.window
+            } else {
+                p.white
+            })
         }
     });
     g
@@ -362,7 +365,11 @@ fn tavern() -> Grid {
         |c| {
             let roof = eaves + (hz + 1.5 - c.z.abs()) * 0.85;
             if (c.y - roof).abs() < 0.6 {
-                return Some(if (c.x * 0.5).fract().abs() < 0.12 { beam } else { tile });
+                return Some(if (c.x * 0.5).fract().abs() < 0.12 {
+                    beam
+                } else {
+                    tile
+                });
             }
             let (ax, az) = (c.x.abs(), c.z.abs());
             if ax > hx || az > hz || c.y > roof {
@@ -380,7 +387,8 @@ fn tavern() -> Grid {
                 };
             }
             // Three doors toward the square, without leaves: it never closes.
-            let door = c.z < 0.0 && c.y < 4.5 && [0.0, -10.0, 10.0].iter().any(|d| (c.x - d).abs() < 2.0);
+            let door =
+                c.z < 0.0 && c.y < 4.5 && [0.0, -10.0, 10.0].iter().any(|d| (c.x - d).abs() < 2.0);
             if door {
                 return None;
             }
@@ -400,7 +408,11 @@ fn tavern() -> Grid {
         Some(if c.y > 1.4 { p.bark } else { wood })
     });
     g.shape(v(-14.0, FLOOR, 8.5), v(14.0, 7.5, 11.3), |c| {
-        let q = v(c.x.rem_euclid(3.5) - 1.75, (c.y - 0.5).rem_euclid(3.5) - 1.75, 0.0);
+        let q = v(
+            c.x.rem_euclid(3.5) - 1.75,
+            (c.y - 0.5).rem_euclid(3.5) - 1.75,
+            0.0,
+        );
         let d = q.length();
         (d < 1.7).then_some(if d < 0.4 && c.z < 9.0 {
             beer
@@ -453,7 +465,11 @@ fn palace() -> Grid {
         if c.z < -8.0 {
             let column = (c.x.rem_euclid(5.0) - 2.5).abs() < 0.8 && (c.z + 9.5).abs() < 0.8;
             if c.y < steps.min(2.5) {
-                return Some(if (c.y * 2.0).fract() < 0.5 { velvet } else { gold });
+                return Some(if (c.y * 2.0).fract() < 0.5 {
+                    velvet
+                } else {
+                    gold
+                });
             }
             if ax < 19.0 && (13.0..15.0).contains(&c.y) && c.z > -11.5 {
                 return Some(if (c.x * 0.5).rem_euclid(1.0) < 0.5 {
@@ -575,7 +591,15 @@ fn old_quarter() -> Grid {
     .into_iter()
     .enumerate()
     {
-        house(&mut g, &p, (x, z), half, high, (walls[k % 3], slate, warm), k as u32);
+        house(
+            &mut g,
+            &p,
+            (x, z),
+            half,
+            high,
+            (walls[k % 3], slate, warm),
+            k as u32,
+        );
     }
     g
 }
@@ -890,7 +914,11 @@ fn airship() -> Grid {
         let cabin = c.x.abs() < 3.0 && c.z.abs() < 8.0 && (-14.0..-10.0).contains(&c.y);
         let fin = c.z > 18.0 && c.x.abs().min(c.y.abs()) < 1.0 && c.xy().length() < 9.0;
         if cabin {
-            Some(if (-13.0..-11.0).contains(&c.y) { p.window } else { gold })
+            Some(if (-13.0..-11.0).contains(&c.y) {
+                p.window
+            } else {
+                gold
+            })
         } else {
             fin.then_some(p.neon_magenta)
         }
@@ -938,11 +966,7 @@ fn parts() -> Vec<(Build, Transform, What)> {
             Transform::IDENTITY,
             What::Stands,
         ));
-        all.push((
-            Box::new(gate),
-            spot(140.0, k as f32 * EIGHTH),
-            What::Stands,
-        ));
+        all.push((Box::new(gate), spot(140.0, k as f32 * EIGHTH), What::Stands));
     }
     let mut moves = |make: Build, m: Moves| {
         all.push((make, place_of(m, 0.0, 0.0), What::Moves(m)));
@@ -983,8 +1007,12 @@ fn place_of(what: Moves, t: f32, turned: f32) -> Transform {
         ),
         Moves::Airship => {
             let a = (t * 0.02) % TAU;
-            Transform::from_xyz(a.sin() * 105.0, 92.0 + 4.0 * (t * 0.13).sin(), a.cos() * 105.0)
-                .with_rotation(Quat::from_rotation_y(a - PI / 2.0))
+            Transform::from_xyz(
+                a.sin() * 105.0,
+                92.0 + 4.0 * (t * 0.13).sin(),
+                a.cos() * 105.0,
+            )
+            .with_rotation(Quat::from_rotation_y(a - PI / 2.0))
         }
     }
 }
@@ -1220,8 +1248,8 @@ fn people(
             let pose = if talks { Pose::Talking } else { Pose::Standing };
             meshes.add(crate::station::life::body(ROLES[look % 6], pose, look % 6))
         });
-        let at = place
-            * Transform::from_translation(at).with_rotation(Quat::from_rotation_y(facing));
+        let at =
+            place * Transform::from_translation(at).with_rotation(Quat::from_rotation_y(facing));
         root.spawn((
             Dancer {
                 at,
@@ -1385,7 +1413,11 @@ fn fireworks(
     let n = next.1 as i32;
     let draw = |k: i32| (hash(IVec3::new(n, k, 7), 11) % 1_000) as f32 / 1_000.0;
     // Every so often, a bouquet.
-    next.0 = if n % 24 > 17 { 0.35 } else { 1.3 + 2.4 * draw(0) };
+    next.0 = if n % 24 > 17 {
+        0.35
+    } else {
+        1.3 + 2.4 * draw(0)
+    };
     let (mesh, colors) = kit.get_or_insert_with(|| {
         let colors = COLORS
             .iter()
@@ -1397,7 +1429,10 @@ fn fireworks(
                 })
             })
             .collect();
-        (meshes.add(Sphere::new(0.55).mesh().ico(1).expect("few")), colors)
+        (
+            meshes.add(Sphere::new(0.55).mesh().ico(1).expect("few")),
+            colors,
+        )
     });
     let a = draw(1) * TAU;
     let far = 40.0 + 120.0 * draw(2);
@@ -1518,6 +1553,7 @@ fn spawn_hint(mut commands: Commands) {
     commands.spawn((
         InGame,
         Hint,
+        ui::Asks(KeyCode::KeyE),
         Visibility::Hidden,
         Pickable::IGNORE,
         Node {
@@ -1533,7 +1569,7 @@ fn spawn_hint(mut commands: Commands) {
                 column_gap: Val::Px(8.0),
                 ..ui::panel(UiRect::axes(Val::Px(12.0), Val::Px(6.0)))
             },
-            ui::glass(WARM),
+            ui::paper(WARM),
             children![
                 ui::small_key("E"),
                 (HintText, ui::label("", 14.0, 600, BRIGHT)),
