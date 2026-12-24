@@ -144,6 +144,10 @@ pub struct Ship {
     pub count: usize,
     /// Its owner's starter ship.
     pub starter: bool,
+    /// What it is drawn from, if it was given; whether it has not flown yet, and may be drawn
+    /// otherwise.
+    pub design: Option<mmo_protocol::shipyard::Design>,
+    pub fresh: bool,
     /// Built on a world's ground: the frame it truly stands in, that of the ground under its first
     /// voxel. `frame` is then the one of who looks at it when they are on the same world, for it to
     /// be as solid to them as a ship is.
@@ -408,16 +412,12 @@ fn spawn_ship(
     } else {
         paints.new_grid()
     };
-    let starter = ship.starter.then(mmo_protocol::starter::starter_ship);
+    let shape = ship.shape();
     let platform = ship.platform.then(|| {
         let (voxels, _) = mmo_protocol::platform::changed(&ship.voxels, &[]);
         voxels.into_iter().collect::<Vec<_>>()
     });
-    for &(at, voxel) in starter
-        .as_ref()
-        .or(platform.as_ref())
-        .unwrap_or(&ship.voxels)
-    {
+    for &(at, voxel) in platform.as_deref().unwrap_or(&shape) {
         if (voxel as usize) < paints.core as usize && voxel != 0 {
             grid.set(IVec3::from_array(at), voxel);
         }
@@ -436,6 +436,8 @@ fn spawn_ship(
             extent: 0.0,
             count: 1,
             starter: ship.starter,
+            design: ship.design,
+            fresh: ship.fresh,
             base: ship.base.then_some(ship.place.frame),
             hold: ship.hold,
             laser_until: 0.0,
@@ -473,11 +475,14 @@ fn news(
     time: Res<Time>,
     stations: Query<Entity, With<Station>>,
     mut ships: Query<(Entity, &mut Ship, &mut Transform)>,
+    mut players: Query<(&mut Player, &mut Transform, &mut Footing), Without<Ship>>,
 ) {
     let (Some(paints), Ok(station)) = (paints, stations.single()) else {
         return;
     };
     let now = time.elapsed_secs_f64();
+    // The ships drawn again this frame, not to be found among the others yet.
+    let mut drawn: std::collections::HashMap<u64, Entity> = std::collections::HashMap::new();
     for message in news.0.drain(..) {
         let find = |id: u64| ships.iter().find(|(_, s, _)| s.id == id).map(|(e, _, _)| e);
         match message {
@@ -518,6 +523,30 @@ fn news(
                         ));
                     }
                     spawn_ship(&mut commands, station, &paints, &ship);
+                }
+            }
+            ServerMessage::Redrawn { ship } => {
+                if let Some(old) = drawn.remove(&ship.id).or_else(|| find(ship.id)) {
+                    if helm.ship == Some(old) {
+                        helm.ship = None;
+                    }
+                    commands.entity(old).despawn();
+                }
+                drawn.insert(ship.id, spawn_ship(&mut commands, station, &paints, &ship));
+                // Made on the ground one walks on: one stands in its frame from now on, where
+                // one was.
+                if ship.owner == session.name
+                    && let Ok((mut player, mut at, mut footing)) = players.single_mut()
+                    && footing.frame != ship.place.frame
+                    && let Frame::Ground { body, .. } = ship.place.frame
+                    && let Some((_, _, terrain)) = cosmos.nav.body(body)
+                    && let Some((there, turn)) = Site::new(terrain, ship.place.frame)
+                        .point_of(footing.frame, at.translation.to_array())
+                {
+                    *footing = Footing::new(ship.place.frame);
+                    at.translation = Vec3::from_array(there) + Vec3::Y * 0.3;
+                    player.heading += turn;
+                    player.grounded = false;
                 }
             }
             ServerMessage::ShipRemoved { ship } => {
@@ -967,6 +996,7 @@ fn obstacles(cosmos: &Cosmos, frame: Frame, now: f64) -> Obstacles {
                     Anchor::Portal(_) => {
                         rings.push((Transform::IDENTITY, nav::PORTAL_RADIUS, nav::PORTAL_TUBE));
                     }
+                    Anchor::Sight(i) => spheres.extend(crate::sights::solid(i)),
                     _ => {}
                 }
             }
@@ -1385,7 +1415,7 @@ fn fly(
         .is_ok_and(|c| c.grab_mode == CursorGrabMode::Locked);
     let held = (aimed && buttons.pressed(MouseButton::Left)) || helm.fire;
     let home = frame == Frame::Station;
-    if home && held && rules::within_mining_range(position.to_array()) && ship.hold < rules::HOLD {
+    if held && may_mine(frame, position) && ship.hold < rules::HOLD {
         helm.mining = true;
         helm.since_mine += dt;
         if helm.since_mine >= rules::MINING_TICK {
@@ -1764,8 +1794,8 @@ fn lasers(
     mut beams: Query<Beam, (With<Laser>, Without<Ship>)>,
 ) {
     let now = time.elapsed_secs_f64();
-    let rock = Vec3::from_array(ASTEROID_CENTER);
     for (entity, ship, at, children) in &ships {
+        let (rock, radius) = rock_in(ship.frame).unwrap_or_default();
         let on = if helm.ship == Some(entity) {
             helm.mining
         } else {
@@ -1787,7 +1817,7 @@ fn lasers(
             let nose = Vec3::new(0.0, -0.2, -5.0);
             let start = at.transform_point(nose);
             let to = rock - start;
-            let length = (to.length() - ASTEROID_RADIUS * (1.0 + ASTEROID_RELIEF * 0.3)).max(1.0);
+            let length = (to.length() - radius * 0.9).max(1.0);
             let local = at.rotation.inverse() * to.normalize_or(Vec3::NEG_Z);
             let flicker = 1.0 + 0.25 * ((now * 37.0).sin() as f32);
             *beam = Transform::from_translation(nose)
@@ -1804,6 +1834,21 @@ pub fn pilot_view(at: &Transform, extent: f32) -> Transform {
     let local = Vec3::new(0.0, 0.8 + r * 0.55, 3.0 + r * 2.2);
     Transform::from_translation(at.translation + at.rotation * local)
         .with_rotation(at.rotation * Quat::from_rotation_x(-0.12))
+}
+
+/// The rock there is to mine in a frame: its middle, its radius.
+pub fn rock_in(frame: Frame) -> Option<(Vec3, f32)> {
+    if frame == Frame::Station {
+        let radius = ASTEROID_RADIUS * (1.0 + ASTEROID_RELIEF);
+        return Some((Vec3::from_array(ASTEROID_CENTER), radius));
+    }
+    let sight = crate::sights::sight_of(frame)?;
+    Some((Vec3::ZERO, mmo_protocol::sights::SIGHTS[sight].ore?))
+}
+
+/// Whether a ship there can mine.
+pub fn may_mine(frame: Frame, at: Vec3) -> bool {
+    rock_in(frame).is_some_and(|(rock, radius)| at.distance(rock) <= radius + rules::MINING_RANGE)
 }
 
 /// Within the reach of a ship's voxels to place them: the bounds a ship may grow to.

@@ -395,6 +395,9 @@ fn what(nav: &nav::Nav, id: u32) -> String {
         Anchor::Belt(_) => t("Asteroid belt", "Ceinture d'astéroïdes").to_string(),
         Anchor::Portal(_) => t("Portal", "Portail").to_string(),
         Anchor::Platform(_) => t("Logic experiments", "Expériences logiques").to_string(),
+        Anchor::Sight(_) => {
+            t("Wonder, near the station", "Merveille, près de la station").to_string()
+        }
     };
     let kind = if nav.landable(id) {
         format!("{kind} · {}", t("can be landed on", "on peut s'y poser"))
@@ -420,6 +423,7 @@ fn in_order(nav: &nav::Nav, system: usize) -> Vec<(u32, u8)> {
                 Anchor::Companion(i) => ((1, 1 + i, 0), 0),
                 Anchor::Planet(i) => ((2, i, 0), 0),
                 Anchor::Platform(i) => ((2, i, 1), 1),
+                Anchor::Sight(i) => ((0, 1 + i, 0), 1),
                 Anchor::Moon(m) => ((2, MOONS[m].planet, 1 + m), 1),
                 Anchor::Belt(_) => ((3, id as usize, 0), 0),
                 Anchor::Portal(_) => ((4, id as usize, 0), 0),
@@ -438,6 +442,7 @@ fn icon_of(anchor: Anchor) -> Icon {
         Anchor::Planet(_) | Anchor::Moon(_) => Icon::Target,
         Anchor::Belt(_) => Icon::Rock,
         Anchor::Portal(_) => Icon::Compass,
+        Anchor::Sight(_) => Icon::Star,
     }
 }
 

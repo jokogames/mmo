@@ -90,6 +90,8 @@ pub enum Phase {
     Approach,
     /// In the ring, the way through asked for.
     Jumping,
+    /// At a sight: going round it slowly, the nose on it, until the pilot does something.
+    Contemplate,
 }
 
 /// A point of a frame to fly to, how near it, and what is there.
@@ -416,7 +418,14 @@ impl Autopilot {
                 self.phase = Phase::StepOut;
                 return;
             }
-            self.phase = Phase::Idle;
+            self.phase = match self
+                .target
+                .map(Frame::Beacon)
+                .and_then(crate::sights::sight_of)
+            {
+                Some(_) => Phase::Contemplate,
+                None => Phase::Idle,
+            };
             if let Some(name) = self.name() {
                 self.notice = Some((format!("{} {name}", t("Arrived:", "Arrivée :")), now + 5.0));
             }
@@ -448,6 +457,7 @@ impl Autopilot {
             Phase::Climbing => t("TAKE-OFF", "DÉCOLLAGE"),
             Phase::Flying => t("AUTOPILOT: STRAIGHT THERE", "PILOTE AUTO : EN ROUTE"),
             Phase::Leaving => t("LEAVING THE STATION", "SORTIE DE LA STATION"),
+            Phase::Contemplate => t("CONTEMPLATION", "CONTEMPLATION"),
             Phase::Round => t(
                 "AUTOPILOT: ROUND THE PORTAL",
                 "PILOTE AUTO : CONTOURNEMENT DU PORTAIL",
@@ -496,8 +506,10 @@ impl Autopilot {
             self.looked_at = now;
         }
         // (By its own way out, and into a portal's ring, it goes as it is told.)
-        let minds = !matches!(self.phase, Phase::Leaving | Phase::Approach)
-            && !matches!(self.legs.first(), Some(Leg::Jump(_)));
+        let minds = !matches!(
+            self.phase,
+            Phase::Leaving | Phase::Approach | Phase::Contemplate
+        ) && !matches!(self.legs.first(), Some(Leg::Jump(_)));
         let round = |wished: Vec3| {
             if !minds {
                 return wished;
@@ -579,6 +591,21 @@ impl Autopilot {
             dquat(turn).inverse() * way.normalize_or(DVec3::NEG_Z).as_vec3()
         };
         match (self.phase.clone(), self.legs.first().copied()) {
+            (Phase::Contemplate, _) => {
+                let Some(sight) = crate::sights::sight_of(frame) else {
+                    self.cancel();
+                    return None;
+                };
+                let off = at.translation;
+                let stand = mmo_protocol::sights::SIGHTS[sight].stand;
+                let (turned, _) = face(-off);
+                let out = off.normalize_or(Vec3::Z);
+                let way = Vec3::Y.cross(out).normalize_or(Vec3::X) * ROUND_SPEED
+                    + out * ((stand - off.length()) * 0.1).clamp(-60.0, 60.0)
+                    + Vec3::Y * ((stand * 0.12 - off.y) * 0.05).clamp(-20.0, 20.0);
+                let thrust = turned.inverse() * way / rules::CRUISE_SPEED;
+                Some((thrust, turned, false))
+            }
             (Phase::Align, Some(Leg::Leap(id))) => {
                 let (turned, angle) = face(toward_star(id));
                 if angle < 0.15 && dodging.get().is_none() {
@@ -830,6 +857,9 @@ pub fn set_off(
     true
 }
 
+/// How fast one goes round a sight, metres a second.
+const ROUND_SPEED: f32 = 42.0;
+
 /// How near its ship the player asks for its controls, a little short of what the server allows.
 const BOARD: f32 = rules::BOARD_REACH - 0.8;
 /// Without getting any nearer for so long, the player jumps; then gives up.
@@ -908,7 +938,10 @@ pub fn walk_to_ship(
         .iter()
         .find(|(s, _)| s.waits_for(&session.name) && s.frame == footing.frame);
     let Some((ship, at)) = own else {
-        let gone = t("Your ship is not here", "Votre vaisseau n'est pas ici");
+        let gone = t(
+            "Your ship is not here: R has one made here",
+            "Votre vaisseau n'est pas ici : R en fait venir un",
+        );
         return give_up(&mut autopilot, gone);
     };
     let here = body.translation;

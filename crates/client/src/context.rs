@@ -652,7 +652,9 @@ pub fn source(nav: &nav::Nav, beacon: &nav::Beacon) -> Option<&'static str> {
         Anchor::Companion(i) => !system.companions[i].made && system.source != Source::Made,
         Anchor::Planet(_) => system.source == Source::Real,
         Anchor::Moon(_) | Anchor::Belt(_) => true,
-        Anchor::Station | Anchor::Portal(_) | Anchor::Platform(_) => return None,
+        Anchor::Station | Anchor::Portal(_) | Anchor::Platform(_) | Anchor::Sight(_) => {
+            return None;
+        }
     };
     Some(if real {
         t("real data", "données réelles")
@@ -1238,7 +1240,9 @@ fn beacon(open: &mut Open, id: u32, here: &Here) {
         Anchor::Station => {
             mmo_protocol::sol::station_state(nav.system(beacon.system), here.universe).position
         }
-        Anchor::Belt(_) | Anchor::Platform(_) => nav.beacon_world(id, here.universe),
+        Anchor::Belt(_) | Anchor::Platform(_) | Anchor::Sight(_) => {
+            nav.beacon_world(id, here.universe)
+        }
     };
     open.distance = (DVec3::from_array(middle) - here.view).length();
     open.go = Ok(Go::Beacon(id, None));
@@ -1251,9 +1255,18 @@ fn beacon(open: &mut Open, id: u32, here: &Here) {
         Anchor::Station => t("Station", "Station"),
         Anchor::Belt(_) => t("Asteroid belt", "Ceinture d'astéroïdes"),
         Anchor::Platform(_) => t("Logic experiments", "Expériences logiques"),
+        Anchor::Sight(_) => t("Wonder", "Merveille"),
     };
     match beacon.anchor {
         Anchor::Station => station(open, here),
+        Anchor::Sight(i) => {
+            let sight = &mmo_protocol::sights::SIGHTS[i];
+            open.words = t(sight.story.0, sight.story.1);
+            if sight.ore.is_some() {
+                open.lines
+                    .push((t("Ore", "Minerai"), t("yes", "oui").to_string()));
+            }
+        }
         Anchor::Portal(i) => {
             let twin = &nav::PORTALS[nav::PORTALS[i].twin];
             let leads = nav

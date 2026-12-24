@@ -135,7 +135,7 @@ pub fn bodies(cosmos: &Cosmos, universe: f64, view: DVec3, target: Option<u32>) 
                     0.0,
                     3,
                 ),
-                Anchor::Belt(_) | Anchor::Platform(_) => {
+                Anchor::Belt(_) | Anchor::Platform(_) | Anchor::Sight(_) => {
                     (cosmos.nav.beacon_world(id, universe), 0.0, 5)
                 }
             };

@@ -389,6 +389,23 @@ async fn aboard(
                         .ok();
                 }
             }
+            Ok(ClientMessage::Redraw { design }) => {
+                let mut galaxy = galaxy.lock().await;
+                let id = galaxy.redraw(presence, name, design);
+                if let Some(ship) = id.and_then(|id| galaxy.ship(id)) {
+                    let ship = Box::new(ship);
+                    news.send((EVERYONE, ServerMessage::Redrawn { ship })).ok();
+                }
+            }
+            Ok(ClientMessage::Rebuild { design }) => {
+                let mut galaxy = galaxy.lock().await;
+                let id = galaxy.rebuild(presence, name, design);
+                if let Some(ship) = id.and_then(|id| galaxy.ship(id)) {
+                    println!("{address}: {name} has {} made anew", ship.name);
+                    let ship = Box::new(ship);
+                    news.send((EVERYONE, ServerMessage::Redrawn { ship })).ok();
+                }
+            }
             Ok(ClientMessage::Found { frame, voxel }) => {
                 let mut galaxy = galaxy.lock().await;
                 let id = galaxy.found(presence, name, frame, voxel);

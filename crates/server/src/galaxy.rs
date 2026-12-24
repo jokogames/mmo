@@ -12,6 +12,8 @@ use mmo_protocol::logic::{self, Circuit};
 use mmo_protocol::nav::{self, Anchor, Frame, Nav, Warp, Way};
 use mmo_protocol::procgen::galaxy_info;
 use mmo_protocol::rules::{self, distance};
+use mmo_protocol::shipyard::{self, Design};
+use mmo_protocol::sights::SIGHTS;
 use mmo_protocol::sol::sol;
 use mmo_protocol::{
     GalaxyInfo, MAX_BASE_REACH, MAX_SHIP_REACH, Place, SPECIAL, ServerMessage, Ship, ShipPlace,
@@ -48,6 +50,14 @@ const MAX_SHIP_VOXELS: usize = 1_000_000;
 const MAX_BASES_EACH: usize = 10;
 const FOUND_REACH: f32 = 700.0;
 
+/// How near their ship one has it drawn otherwise, metres.
+const REDRAW_REACH: f32 = 40.0;
+
+/// A design drawn at random for a ship.
+fn any_design(id: u64) -> Design {
+    Design::random(id.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ now().to_bits())
+}
+
 /// A ship as it is kept.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct ShipRecord {
@@ -56,8 +66,11 @@ struct ShipRecord {
     place: ShipPlace,
     /// Its voxels but its core, by where they are.
     voxels: BTreeMap<[i32; 3], u8>,
-    /// The ship its owner was given (its voxels are the starter's, none kept here).
+    /// The ship its owner was given: its voxels are its design's (the first shuttle's without).
     starter: bool,
+    design: Option<Design>,
+    /// Given, and not flown yet: its owner may have it drawn otherwise.
+    fresh: bool,
     /// Ore in its hold.
     hold: f32,
     /// Built on the ground of a world: no core, and nobody flies it.
@@ -190,6 +203,10 @@ struct Saved {
     gathered: Vec<(Frame, Vec<[i32; 3]>)>,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// A ship on disk: its voxels as a list (JSON keys are strings only).
 #[derive(Serialize, Deserialize, Debug)]
 struct SavedShip {
@@ -200,6 +217,11 @@ struct SavedShip {
     voxels: Vec<([i32; 3], u8)>,
     #[serde(default)]
     starter: bool,
+    #[serde(default)]
+    design: Option<Design>,
+    /// (Those given before ships were drawn may be drawn once too.)
+    #[serde(default = "yes")]
+    fresh: bool,
     #[serde(default)]
     hold: u32,
     #[serde(default)]
@@ -333,12 +355,19 @@ impl Galaxy {
                             .ships
                             .into_iter()
                             .map(|(id, ship)| {
+                                let voxels = if ship.starter {
+                                    shipyard::given(ship.design)
+                                } else {
+                                    ship.voxels
+                                };
                                 let record = ShipRecord {
                                     name: ship.name,
                                     owner: ship.owner,
                                     place: ship.place,
-                                    voxels: ship.voxels.into_iter().collect(),
+                                    voxels: voxels.into_iter().collect(),
                                     starter: ship.starter,
+                                    design: ship.design,
+                                    fresh: ship.starter && ship.fresh,
                                     hold: ship.hold as f32,
                                     base: ship.base,
                                 };
@@ -525,8 +554,12 @@ impl Galaxy {
     fn starter_of(&mut self, name: &str) -> Option<u64> {
         let theirs = self.players.get(name)?.starter;
         if let Some(id) = theirs
-            && self.ships.contains_key(&id)
+            && let Some(ship) = self.ships.get(&id)
         {
+            // One of the first shuttles, all alike: drawn at last.
+            if ship.design.is_none() && !self.pilots.contains_key(&id) {
+                self.draw(id, any_design(id));
+            }
             return Some(id);
         }
         let id = self.next_ship.max(1);
@@ -544,12 +577,133 @@ impl Galaxy {
                 },
                 voxels: BTreeMap::new(),
                 starter: true,
+                design: None,
+                fresh: true,
                 hold: 0.0,
                 base: false,
             },
         );
+        self.draw(id, any_design(id));
         if let Some(record) = self.players.get_mut(name) {
             record.starter = Some(id);
+        }
+        self.dirty = true;
+        Some(id)
+    }
+
+    /// A given ship as a design has it, named after its model.
+    fn draw(&mut self, id: u64, design: Design) {
+        let Some(ship) = self.ships.get_mut(&id) else {
+            return;
+        };
+        ship.design = Some(design);
+        ship.voxels = design.voxels().into_iter().collect();
+        ship.name = format!("{} de {}", design.model_name(true), ship.owner);
+        self.hulls.remove(&id);
+        self.dirty = true;
+    }
+
+    /// A player's own ship drawn otherwise, asked from beside it before its first flight: its id.
+    pub fn redraw(&mut self, presence: u64, name: &str, design: Design) -> Option<u64> {
+        let id = self.players.get(name)?.starter?;
+        let here = self.present.get(&presence)?;
+        let ship = self.ships.get(&id)?;
+        let near = here.frame == ship.place.frame
+            && distance(here.from, ship.place.position) < REDRAW_REACH;
+        if !design.is_sane() || !ship.fresh || !near || self.pilots.contains_key(&id) {
+            return None;
+        }
+        self.draw(id, design);
+        Some(id)
+    }
+
+    /// A player on foot, lost far from their own ship ([`shipyard::lost`]), has it made anew where
+    /// they are: on good ground beside them, on a free pad of the station, or at the platform's
+    /// dock. Its id. On a world, they stand in its new frame from then on, where they were.
+    pub fn rebuild(&mut self, presence: u64, name: &str, design: Design) -> Option<u64> {
+        let id = self.players.get(name)?.starter?;
+        let here = self.present.get(&presence)?;
+        let (frame, at) = (here.frame, here.from);
+        let old = self.ships.get(&id)?.place;
+        if !design.is_sane()
+            || !shipyard::lost(frame, at, &old)
+            || self.pilots.contains_key(&id)
+            || self.pilots.values().any(|p| p == name)
+        {
+            return None;
+        }
+        let place = match frame {
+            Frame::Station => None,
+            Frame::Ground { body, .. } => {
+                let (_, _, terrain) = self.nav.body(body)?;
+                let site = nav::Site::new(terrain, frame);
+                let taken: Vec<(Frame, f32)> = self
+                    .ships
+                    .iter()
+                    .filter(|(other, s)| {
+                        let there =
+                            matches!(s.place.frame, Frame::Ground { body: b, .. } if b == body);
+                        **other != id && there && self.seen(**other)
+                    })
+                    .map(|(_, s)| (s.place.frame, s.room()))
+                    .collect();
+                let under = site.frame_under(at[0], at[2]);
+                let frame = self.nav.landing_beside(under, 4.0, &taken)?;
+                Some(ShipPlace {
+                    position: [0.0, rules::PAD_HEIGHT, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    frame,
+                })
+            }
+            _ => {
+                let dock = mmo_protocol::platform::DOCK;
+                let busy = self.ships.iter().any(|(other, s)| {
+                    *other != id
+                        && !s.base
+                        && s.place.frame == frame
+                        && self.seen(*other)
+                        && distance(s.place.position, dock) < 12.0
+                });
+                if busy {
+                    return None;
+                }
+                Some(ShipPlace {
+                    position: dock,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    frame,
+                })
+            }
+        };
+        self.homes.remove(&id);
+        self.flights.remove(&id);
+        self.drifts.remove(&id);
+        self.spins.remove(&id);
+        self.draw(id, design);
+        let ship = self.ships.get_mut(&id)?;
+        ship.hold = 0.0;
+        ship.fresh = true;
+        if let Some(place) = place {
+            ship.place = place;
+        }
+        self.unstow(id, place.is_some());
+        if let (Frame::Ground { body, .. }, Some(place)) = (frame, place) {
+            let (_, _, terrain) = self.nav.body(body)?;
+            let (position, turn) = nav::Site::new(terrain, place.frame).point_of(frame, at)?;
+            let now = self.time();
+            let here = self.present.get_mut(&presence)?;
+            here.from = position;
+            here.frame = place.frame;
+            here.since = now;
+            // (It fell or walked on meanwhile.)
+            here.leeway = 20.0;
+            let heading = here.place.map_or(0.0, |p| p.heading) + turn;
+            here.place = Some(Place {
+                position,
+                heading,
+                frame: place.frame,
+            });
+            let place = here.place;
+            self.players.get_mut(name)?.place = place;
         }
         self.dirty = true;
         Some(id)
@@ -828,6 +982,8 @@ impl Galaxy {
         let platform = self.is_platform(id);
         let (voxels, links) = if platform {
             mmo_protocol::platform::changes(&record.voxels, &links)
+        } else if record.starter {
+            (Vec::new(), links)
         } else {
             (
                 record.voxels.iter().map(|(&at, &v)| (at, v)).collect(),
@@ -842,6 +998,8 @@ impl Galaxy {
             voxels,
             pilot: self.pilots.get(&id).cloned(),
             starter: record.starter,
+            design: record.design,
+            fresh: record.fresh,
             home: self.homes.get(&id).copied(),
             hold: record.hold as u32,
             base: record.base,
@@ -881,6 +1039,8 @@ impl Galaxy {
                 place,
                 voxels: BTreeMap::new(),
                 starter: false,
+                design: None,
+                fresh: false,
                 hold: 0.0,
                 base: false,
             },
@@ -949,6 +1109,8 @@ impl Galaxy {
                 },
                 voxels: BTreeMap::from([([0, 0, 0], voxel)]),
                 starter: false,
+                design: None,
+                fresh: false,
                 hold: 0.0,
                 base: true,
             },
@@ -1150,6 +1312,10 @@ impl Galaxy {
         flight.speed = d / dt;
         flight.from = place.position;
         flight.since = now;
+        // Out of the hangar, it is as it is.
+        if frame != Frame::Station || !rules::in_hangar(place.position) {
+            ship.fresh = false;
+        }
         ship.place = place;
         self.dirty = true;
         true
@@ -1204,7 +1370,9 @@ impl Galaxy {
         flight.arrives = end;
         flight.speed = 0.0;
         flight.warp = Some(warp);
-        self.ships.get_mut(&id)?.place = arrival;
+        let ship = self.ships.get_mut(&id)?;
+        ship.fresh = false;
+        ship.place = arrival;
         self.dirty = true;
         Some(warp)
     }
@@ -1422,10 +1590,16 @@ impl Galaxy {
             .clamp(0.0, rules::MINING_GAP as f64) as f32;
         flight.mined = Some(now);
         let full = ship.hold >= rules::HOLD as f32;
-        if full
-            || ship.place.frame != Frame::Station
-            || !rules::within_mining_range(ship.place.position)
-        {
+        let at = ship.place.position;
+        let in_range = match ship.place.frame {
+            Frame::Station => rules::within_mining_range(at),
+            Frame::Beacon(id) => match self.nav.beacon(id).map(|b| b.anchor) {
+                Some(Anchor::Sight(i)) => SIGHTS[i].within_mining_range(at),
+                _ => false,
+            },
+            Frame::Ground { .. } | Frame::Open { .. } => false,
+        };
+        if full || !in_range {
             return Some((ship.hold as u32, false));
         }
         ship.hold = (ship.hold + gap * rules::MINING_RATE).min(rules::HOLD as f32);
@@ -1551,6 +1725,8 @@ impl Galaxy {
                         .unwrap_or_default();
                     let (voxels, links) = if self.is_platform(id) {
                         mmo_protocol::platform::changes(&ship.voxels, &links)
+                    } else if ship.starter {
+                        (Vec::new(), links)
                     } else {
                         (ship.voxels.iter().map(|(&at, &v)| (at, v)).collect(), links)
                     };
@@ -1560,6 +1736,8 @@ impl Galaxy {
                         place: ship.place,
                         voxels,
                         starter: ship.starter,
+                        design: ship.design,
+                        fresh: ship.fresh,
                         hold: ship.hold as u32,
                         base: ship.base,
                         links,
@@ -1984,6 +2162,88 @@ mod tests {
     }
 
     #[test]
+    fn a_ship_is_drawn_again_until_it_flies() {
+        let dir = temp("redraw-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let ship = galaxy.arrive("Alpha", false).1.unwrap();
+        assert!(ship.fresh && ship.design.is_some());
+        let (alpha, _) = galaxy.come_aboard("Alpha", false);
+        let wanted = Design {
+            model: 5,
+            livery: 2,
+            seed: 7,
+        };
+        // From the entrance, too far; for nonsense, never.
+        assert_eq!(galaxy.redraw(alpha, "Alpha", wanted), None);
+        let pad = rules::boarding_spot(rules::pads()[0]);
+        galaxy.present.get_mut(&alpha).unwrap().from = pad;
+        let wrong = Design {
+            model: 99,
+            ..wanted
+        };
+        assert_eq!(galaxy.redraw(alpha, "Alpha", wrong), None);
+        assert_eq!(galaxy.redraw(alpha, "Alpha", wanted), Some(ship.id));
+        let drawn = galaxy.ship(ship.id).unwrap();
+        assert_eq!(
+            (drawn.design, drawn.name.as_str()),
+            (Some(wanted), "Soucoupe de Alpha")
+        );
+        assert!(drawn.voxels.is_empty());
+        // Kept.
+        galaxy.save().unwrap();
+        let again = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let kept = again.ship(ship.id).unwrap();
+        assert!(kept.fresh && kept.design == Some(wanted));
+        assert_eq!(again.ships[&ship.id].voxels.len(), wanted.voxels().len());
+        // Beside their ship in the hangar, nobody is lost.
+        assert_eq!(galaxy.rebuild(alpha, "Alpha", wanted), None);
+        // Flown out, it is as it is.
+        galaxy.pilot(alpha, "Alpha", Some(ship.id));
+        galaxy.flights.get_mut(&ship.id).unwrap().since -= 1e3;
+        let mut out = drawn.place;
+        out.position = [0.0, 60.0, rules::pads()[0][2] - 200.0];
+        assert!(galaxy.ship_moved("Alpha", ship.id, out));
+        galaxy.pilot(alpha, "Alpha", None);
+        galaxy.present.get_mut(&alpha).unwrap().from = out.position;
+        assert_eq!(galaxy.redraw(alpha, "Alpha", wanted), None);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn the_lost_have_a_ship_made_where_they_are() {
+        let dir = temp("rebuild-test");
+        let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
+        let ship = galaxy.arrive("Alpha", false).1.unwrap();
+        let (alpha, _) = galaxy.come_aboard("Alpha", false);
+        let moon = galaxy.nav.beacons.iter().position(|b| b.en == "The Moon");
+        let moon = moon.unwrap() as u32;
+        let site = galaxy
+            .nav
+            .landing_at(moon, [0.3, 0.2, 1.0], &[])
+            .expect("the Moon can be landed on");
+        // On foot there, their ship still in the hangar.
+        let here = galaxy.present.get_mut(&alpha).unwrap();
+        here.frame = site;
+        here.from = [30.0, 0.0, -20.0];
+        let design = Design::random(5);
+        assert_eq!(galaxy.rebuild(alpha, "Alpha", design), Some(ship.id));
+        let made = galaxy.ship(ship.id).unwrap();
+        assert!(made.fresh && made.design == Some(design));
+        // Beside it, in its frame, and at its controls once there.
+        let here = &galaxy.present[&alpha];
+        assert_eq!(here.frame, made.place.frame);
+        let far = distance(here.from, made.place.position);
+        assert!((8.0..80.0).contains(&far), "{far}");
+        assert!(galaxy.redraw(alpha, "Alpha", Design::random(6)).is_some());
+        assert_eq!(galaxy.rebuild(alpha, "Alpha", design), None);
+        galaxy.present.get_mut(&alpha).unwrap().from = [4.0, 0.0, 0.0];
+        galaxy.pilot(alpha, "Alpha", Some(ship.id));
+        assert!(galaxy.climb("Alpha", ship.id).is_some());
+        assert!(!galaxy.ship(ship.id).unwrap().fresh);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn ore_is_taken_out_of_a_cave_once_and_within_reach() {
         let dir = temp("cave-test");
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
@@ -2294,7 +2554,7 @@ mod tests {
         assert!(!galaxy.players.contains_key("Bot-Vega"));
         let ship = galaxy.arrive("Vega", true).1.unwrap();
         assert_eq!((ship.id, ship.owner.as_str()), (vega.id, "Vega"));
-        assert_eq!(ship.name, "Navette de Vega");
+        assert!(ship.name.ends_with(" de Vega"), "{}", ship.name);
         // A player and a bot never share a name.
         assert!(galaxy.players.contains_key("Bot-Rigel"));
         assert!(galaxy.name_taken("Rigel", true) && !galaxy.name_taken("Rigel", false));

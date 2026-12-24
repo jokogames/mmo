@@ -24,6 +24,8 @@ fn record(name: &str, place: ShipPlace, voxels: BTreeMap<Cell, u8>, base: bool) 
         place,
         voxels,
         starter: false,
+        design: None,
+        fresh: false,
         hold: 0.0,
         base,
     }

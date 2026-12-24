@@ -7,7 +7,6 @@
 //! station reaches ships only from the hangar or from out past the mouth.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 use mmo_protocol::drive;
 use mmo_protocol::laser::{self, V3};
@@ -32,16 +31,9 @@ const STEP: f32 = 0.6;
 /// How far from its core a ship's voxels are at most, metres.
 const FARTHEST_VOXEL: f32 = mmo_protocol::MAX_SHIP_REACH as f32 * VOXEL * 1.8;
 
-static STARTER: LazyLock<BTreeMap<[i32; 3], u8>> =
-    LazyLock::new(|| mmo_protocol::starter::starter_ship().into_iter().collect());
-
-fn voxels(ship: &ShipRecord) -> &BTreeMap<[i32; 3], u8> {
-    if ship.starter { &STARTER } else { &ship.voxels }
-}
-
 /// Whether a ship has a voxel there: its core, or another.
 fn solid(ship: &ShipRecord, at: [i32; 3]) -> bool {
-    at == [0; 3] || voxels(ship).contains_key(&at)
+    at == [0; 3] || ship.voxels.contains_key(&at)
 }
 
 /// A ship's shape as it matters here, in its own frame, metres.
@@ -55,7 +47,7 @@ pub struct Hull {
 
 impl Hull {
     fn of(ship: &ShipRecord) -> Self {
-        let cells = voxels(ship);
+        let cells = &ship.voxels;
         let (mut low, mut high) = ([0; 3], [0; 3]);
         for at in cells.keys() {
             for i in 0..3 {

@@ -5,7 +5,7 @@
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use mmo_protocol::nav::{Frame, Way};
-use mmo_protocol::rules::{self, ASTEROID_CENTER, ASTEROID_RADIUS, ASTEROID_RELIEF};
+use mmo_protocol::rules;
 
 use crate::lang::{french, t};
 use crate::player::{Footing, Player};
@@ -295,14 +295,15 @@ fn instruments(
         let share = ship.hold as f32 / rules::HOLD as f32;
         Gauge::show(&mut gauge, share, if full { GO } else { WARM });
     }
-    let home = ship.frame == mmo_protocol::nav::Frame::Station && ship.warp.is_none();
-    let rock = at.translation.distance(Vec3::from_array(ASTEROID_CENTER))
-        - ASTEROID_RADIUS * (1.0 + ASTEROID_RELIEF);
+    let rock = crate::ship::rock_in(ship.frame)
+        .filter(|_| ship.warp.is_none())
+        .map(|(middle, radius)| at.translation.distance(middle) - radius);
+    let home = ship.frame == mmo_protocol::nav::Frame::Station;
     let state = if passage.holds(now) {
         t("Through the portal", "Passage du portail").to_string()
     } else if helm.launching() > 0 {
         t("Leaving the hangar", "Sortie du hangar").to_string()
-    } else if !home {
+    } else if rock.is_none_or(|far| !home && far > 1_500.0) {
         String::new()
     } else if ship.hold >= rules::HOLD {
         t(
@@ -312,20 +313,21 @@ fn instruments(
         .to_string()
     } else if helm.mining {
         t("Mining", "Minage en cours").to_string()
-    } else if rules::within_mining_range(at.translation.to_array()) {
+    } else if rock.is_some_and(|far| far <= rules::MINING_RANGE) {
         t(
             "Hold the left button to mine",
             "Maintenez le clic gauche pour miner",
         )
         .to_string()
-    } else if rock < 4_000.0 {
-        format!(
-            "{} {}",
-            t("Asteroid at", "Astéroïde à"),
-            distance_text(f64::from(rock.max(0.0)))
-        )
     } else {
-        String::new()
+        match rock.filter(|far| *far < 4_000.0) {
+            Some(far) => format!(
+                "{} {}",
+                t("Ore at", "Minerai à"),
+                distance_text(f64::from(far.max(0.0)))
+            ),
+            None => String::new(),
+        }
     };
     say(&mut texts, Says::State, &state);
 }

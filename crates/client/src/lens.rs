@@ -224,7 +224,7 @@ fn look_at_star(
         graphics.pick(Param::Fringe, &strengths) * 0.05,
         graphics.pick(Param::Grain, &strengths),
     );
-    let (far, near) = graphics.pick(Param::Visor, &[(0.66, 0.14), (0.46, 0.08), (0.28, 0.045)]);
+    let (far, near) = graphics.pick(Param::Visor, &[(0.36, 0.06), (0.2, 0.032), (0.1, 0.016)]);
     lens.sight = Vec4::new(graphics.get(Param::Sight) as f32, far, near, 0.0);
 }
 

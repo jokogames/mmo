@@ -806,6 +806,11 @@ impl MeshQueue {
     pub fn len(&self) -> usize {
         self.0.len()
     }
+
+    /// A mesh made elsewhere, to show under an entity (it casts no shadows).
+    pub fn show(&mut self, under: Entity, finish: Finish, mesh: Mesh) {
+        self.0.push_back((under, finish, mesh, false));
+    }
 }
 
 fn release_meshes(

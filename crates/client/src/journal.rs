@@ -15,10 +15,13 @@ use crate::net::Connection;
 use crate::player::Player;
 use crate::{Screen, Session};
 use mmo_protocol::rules;
+use mmo_protocol::sights::SIGHTS;
 
 /// The quests' ids, as the server keeps them.
 pub const REACH_SHIP: &str = "reach-ship";
 pub const FIRST_ORE: &str = "first-ore";
+/// Every sight round the station seen ([`crate::sights`]).
+pub const WONDERS: &str = "wonders";
 /// Not a quest, followed the same way: the way back to one's ship.
 pub const OWN_SHIP: &str = "own-ship";
 
@@ -103,12 +106,13 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
                 id: REACH_SHIP,
                 title: t("Reach your ship", "Rejoindre votre vaisseau"),
                 description: t(
-                    "Your shuttle is waiting for you on its pad, in the hangar of the Eternal \
-                     Encounter: follow the green lane on the ground. Behind you is the whole \
-                     station to visit.",
-                    "Votre navette vous attend sur son pad, dans le hangar de l'Éternelle \
-                     Rencontre : suivez la voie verte au sol. Derrière vous, toute la station se \
-                     visite.",
+                    "Your ship, drawn just for you, is waiting on its pad, in the hangar of the \
+                     Eternal Encounter: follow the green lane on the ground. Until you first take \
+                     off, you may have another drawn. Behind you is the whole station to visit.",
+                    "Votre vaisseau, dessiné rien que pour vous, vous attend sur son pad, dans le \
+                     hangar de l'Éternelle Rencontre : suivez la voie verte au sol. Jusqu'à votre \
+                     premier décollage, vous pouvez en tirer un autre. Derrière vous, toute la \
+                     station se visite.",
                 ),
                 target: Some(own_boarding_spot(&session)),
                 reached_there: true,
@@ -129,6 +133,24 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
                 reached_there: false,
                 done: mined,
             },
+            Quest {
+                id: WONDERS,
+                title: t(
+                    "The wonders of the Encounter",
+                    "Les merveilles de la Rencontre",
+                ),
+                description: t(
+                    "Eight wonders stand round the station, a few seconds of ultra-boost away. At \
+                     the controls, G takes you to the next one; the autopilot then goes round it, \
+                     for the view.",
+                    "Huit merveilles entourent la station, à quelques secondes d'ultra-boost. Aux \
+                     commandes, G vous mène à la suivante ; le pilote automatique en fait ensuite \
+                     le tour, pour la vue.",
+                ),
+                target: None,
+                reached_there: false,
+                done: done(WONDERS) || SIGHTS.iter().all(|s| done(s.id)),
+            },
         ],
         added_at: (!reached).then(|| time.elapsed_secs_f64()),
         done_at: None,
@@ -143,6 +165,7 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
 fn check_quests(
     time: Res<Time>,
     ore: Option<Res<crate::ship::Ore>>,
+    sights: Res<crate::sights::Seen>,
     journal: Option<ResMut<Journal>>,
     connection: Option<Res<Connection>>,
     players: Query<&Transform, With<Player>>,
@@ -159,7 +182,11 @@ fn check_quests(
             && quest
                 .target
                 .is_some_and(|target| player.translation.with_y(0.0).distance(target) < REACH);
-        if reached || (!quest.reached_there && brought) {
+        let done = match quest.id {
+            WONDERS => sights.all.len() == SIGHTS.len(),
+            _ => reached || (!quest.reached_there && brought),
+        };
+        if done {
             quest.done = true;
             finished = Some((quest.id, quest.title));
             if let Some(connection) = &connection {

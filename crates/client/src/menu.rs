@@ -474,6 +474,7 @@ fn receive(
             NetEvent::Message(
                 message @ (ServerMessage::ShipAdded { .. }
                 | ServerMessage::ShipRemoved { .. }
+                | ServerMessage::Redrawn { .. }
                 | ServerMessage::ShipMoved { .. }
                 | ServerMessage::Piloted { .. }
                 | ServerMessage::Hold { .. }
@@ -484,7 +485,9 @@ fn receive(
             ) => {
                 if matches!(
                     message,
-                    ServerMessage::ShipAdded { .. } | ServerMessage::ShipRemoved { .. }
+                    ServerMessage::ShipAdded { .. }
+                        | ServerMessage::ShipRemoved { .. }
+                        | ServerMessage::Redrawn { .. }
                 ) {
                     let copy = message.clone();
                     commands.queue(move |world: &mut World| {

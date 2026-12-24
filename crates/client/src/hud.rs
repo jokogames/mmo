@@ -10,7 +10,7 @@ use mmo_protocol::nav::{Frame, Way};
 use mmo_protocol::rules;
 
 use crate::graphics::{Graphics, Param};
-use crate::journal::{FIRST_ORE, Journal, OWN_SHIP, Quest, REACH_SHIP};
+use crate::journal::{FIRST_ORE, Journal, OWN_SHIP, Quest, REACH_SHIP, WONDERS};
 use crate::lang::{french, t};
 use crate::player::Footing;
 use crate::player::Player;
@@ -743,6 +743,7 @@ struct FollowGauge;
 fn face_of(id: &str) -> Icon {
     match id {
         FIRST_ORE => Icon::Rock,
+        WONDERS => Icon::Star,
         _ => Icon::Ship,
     }
 }
@@ -1038,7 +1039,7 @@ fn follow_card(
     };
     let on_foot = helm.is_none_or(|h| h.ship.is_none());
     // At the controls, one's ship is reached.
-    let nothing = !on_foot && id != FIRST_ORE;
+    let nothing = !on_foot && !matches!(id, FIRST_ORE | WONDERS);
     seen.set_if_neq(shown(!journal.open && !places.open && !nothing));
     if nothing {
         return;
@@ -1050,10 +1051,11 @@ fn follow_card(
         .find(|q| q.id == id)
         .map_or(t("Back to my ship", "Retour à mon vaisseau"), |q| q.title);
     let line = match (id, on_foot) {
-        (FIRST_ORE, true) => t(
+        (FIRST_ORE | WONDERS, true) => t(
             "Take your ship's controls",
             "Prenez les commandes du vaisseau",
         ),
+        (WONDERS, false) => t("G: to the next one", "G : vers la prochaine"),
         (FIRST_ORE, false) if hold >= 1.0 => t(
             "Hold full: back to the hangar",
             "Soute pleine : retour au hangar",
@@ -1068,6 +1070,8 @@ fn follow_card(
     };
     let distance = if on_foot {
         trail.left
+    } else if id == WONDERS {
+        None
     } else {
         flown
             .single()

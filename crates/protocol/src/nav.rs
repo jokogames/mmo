@@ -14,6 +14,7 @@
 
 use crate::orbit::{self, AU, G, SOLAR_MASS, SOLAR_RADIUS, V3};
 use crate::rules;
+use crate::sights::SIGHTS;
 use crate::terrain::{Terrain, face_direction};
 use crate::{Orbit, Planet, PlanetKind, Quat, ShipPlace, Source, Star, StarKind, StarSystem};
 use serde::{Deserialize, Serialize};
@@ -97,6 +98,8 @@ pub enum Anchor {
     Portal(usize),
     /// Special's platform ([`crate::platform`]), on its orbit round a planet of the system.
     Platform(usize),
+    /// A sight round Everlasting Encounter (by its index in [`SIGHTS`]), going along with it.
+    Sight(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -591,6 +594,9 @@ pub fn beacons() -> Vec<Beacon> {
         ));
     }
     all.extend(later_beacons().iter().cloned());
+    for (i, sight) in SIGHTS.iter().enumerate() {
+        all.push(beacon(sight.en, sight.fr, SOL, Anchor::Sight(i)));
+    }
     all
 }
 
@@ -1084,6 +1090,13 @@ impl Nav {
             Anchor::Platform(i) => {
                 let (at, turn) = self.platform_place(beacon.system, i, t);
                 (at, rotate(turn, [0.0, 0.0, -1.0]))
+            }
+            Anchor::Sight(i) => {
+                let station = crate::sol::station_state(system, t).position;
+                let off = SIGHTS[i].at.map(|km| km * 1_000.0);
+                let off = rotate(station_rotation(station), off);
+                // The station behind it, seen from where one arrives.
+                (orbit::add(station, off), orbit::scale(off, -1.0))
             }
         }
     }
@@ -1690,6 +1703,16 @@ impl Site {
         Some((at.map(|v| v as f32), turned(back, turn).map(|v| v as f32)))
     }
 
+    /// A point of another site's frame, in this one, and how much one's heading there turns.
+    pub fn point_of(&self, other: Frame, at: [f32; 3]) -> Option<([f32; 3], f32)> {
+        let (origin, turn) = self.seen_from_here(other)?;
+        let turn = turn.map(f64::from);
+        let off = rotate(turn, at.map(f64::from));
+        let ahead = rotate(turn, [0.0, 0.0, -1.0]);
+        let heading = (-ahead[0]).atan2(-ahead[2]) as f32;
+        Some((std::array::from_fn(|i| origin[i] + off[i] as f32), heading))
+    }
+
     /// How high the ground is at a point of the frame: the y of the top of the block there.
     pub fn height(&self, x: f32, z: f32) -> f32 {
         let low = orbit::length(self.foot);
@@ -1799,6 +1822,7 @@ pub fn arrival_base(beacon: &Beacon) -> [f32; 3] {
         Anchor::Station => [6.0, 150.0, -1_600.0],
         // Before its deck, a little over it.
         Anchor::Platform(_) => [0.0, 60.0, 260.0],
+        Anchor::Sight(i) => [0.0, SIGHTS[i].stand * 0.12, SIGHTS[i].stand],
         _ => [0.0; 3],
     }
 }
@@ -1813,7 +1837,7 @@ fn arrival(beacon: &Beacon, [x, y, z]: [f32; 3], ship: u64) -> [f32; 3] {
         Anchor::Station => [x + a * 500.0, y + b * 160.0, z],
         // Within the relay's ring.
         Anchor::Portal(_) => [x + a * 500.0, y + b * 500.0, z],
-        Anchor::Platform(_) => [x + a * 240.0, y + b * 60.0, z],
+        Anchor::Platform(_) | Anchor::Sight(_) => [x + a * 240.0, y + b * 60.0, z],
         _ => [x + a * 1_200.0, y + b * 1_200.0, z],
     }
 }

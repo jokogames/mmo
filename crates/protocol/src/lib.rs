@@ -21,6 +21,8 @@ pub mod procgen;
 pub mod reach;
 pub mod research;
 pub mod rules;
+pub mod shipyard;
+pub mod sights;
 pub mod sol;
 pub mod stars;
 pub mod starter;
@@ -30,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 /// Bumped whenever a message changes shape; a client and a server of different versions refuse
 /// each other at the handshake.
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 22;
 
 /// The port a galaxy server listens on by default.
 pub const DEFAULT_PORT: u16 = 7777;
@@ -87,6 +89,17 @@ pub enum ClientMessage {
         place: ShipPlace,
         #[serde(default)]
         drone: bool,
+    },
+    /// The player's own ship drawn otherwise, before its first flight and from beside it
+    /// (answered to everyone by [`ServerMessage::Redrawn`]).
+    Redraw {
+        design: shipyard::Design,
+    },
+    /// Far from their own ship, on foot, the player has it made anew where they are: there on the
+    /// ground, or on a pad when they are at the station. What was in its hold is lost. It can be
+    /// drawn otherwise until it flies ([`ServerMessage::Redrawn`]).
+    Rebuild {
+        design: shipyard::Design,
     },
     /// Taking the controls of a ship (`Some`), or leaving them (`None`). The server answers
     /// everyone with [`ServerMessage::Piloted`]: only then is the player at the controls.
@@ -244,10 +257,17 @@ pub struct Ship {
     /// Who is at its controls now.
     #[serde(default)]
     pub pilot: Option<String>,
-    /// The ship its owner was given: its voxels are [`starter::starter_ship`]'s (and `voxels` is
-    /// empty); it cannot be built on.
+    /// The ship its owner was given: its voxels are its `design`'s (and `voxels` is empty); it
+    /// cannot be built on.
     #[serde(default)]
     pub starter: bool,
+    /// What a given ship is drawn from; none for the first shuttles, all alike
+    /// ([`starter::starter_ship`]).
+    #[serde(default)]
+    pub design: Option<shipyard::Design>,
+    /// A given ship that has not flown yet: its owner may still have another drawn.
+    #[serde(default)]
+    pub fresh: bool,
     /// The pad it waits on, while its owner is aboard.
     #[serde(default)]
     pub home: Option<[f32; 3]>,
@@ -306,6 +326,9 @@ pub enum ServerMessage {
     Left { presence: u64 },
     /// A ship was started (sent to everyone, its builder too).
     ShipAdded { ship: Box<Ship> },
+    /// A player's own ship drawn otherwise, or made anew somewhere else (sent to everyone): the
+    /// ship as it is now.
+    Redrawn { ship: Box<Ship> },
     /// A ship was taken apart to its core, and its core taken off.
     ShipRemoved { ship: u64 },
     /// Someone else's ship moved.
@@ -577,6 +600,17 @@ pub struct Planet {
 impl Planet {
     pub fn mu(&self) -> f64 {
         G * self.mass
+    }
+}
+
+impl Ship {
+    /// The voxels it is drawn with: its design's when it was given, else its own.
+    pub fn shape(&self) -> std::borrow::Cow<'_, [([i32; 3], u8)]> {
+        if self.starter {
+            shipyard::given(self.design).into()
+        } else {
+            (&self.voxels[..]).into()
+        }
     }
 }
 

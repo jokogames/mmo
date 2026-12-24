@@ -35,6 +35,7 @@ mod places;
 mod player;
 mod settings;
 mod ship;
+mod sights;
 mod sky;
 mod sound;
 mod space;
@@ -54,6 +55,7 @@ mod way;
 mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod window_icon;
+mod yard;
 
 use bevy::prelude::*;
 use mmo_protocol::Welcome;
@@ -286,7 +288,7 @@ fn main() {
             inventory::InventoryPlugin,
             caves::CavesPlugin,
             typing::TypingPlugin,
-            pause::PausePlugin,
+            (pause::PausePlugin, sights::SightsPlugin, yard::YardPlugin),
         ))
         .add_systems(OnExit(Screen::Playing), end_session);
     #[cfg(not(target_arch = "wasm32"))]
