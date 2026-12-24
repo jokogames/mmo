@@ -420,9 +420,9 @@ fn leviathan(long: f32, part: usize, seed: u32) -> Grid {
                 let eye = (u - 0.09).abs() < 0.013 && (side - 0.05).abs() < 0.14;
                 return Some(if d > 0.72 && eye {
                     p.neon_amber
-                } else if d > 0.72 && row && ((c.z + middle) / (15.0 * k)).rem_euclid(1.0) < 0.55 {
-                    light
-                } else if side > 0.55 && patch(c, 13.0 * k, seed) < 0.07 {
+                } else if (d > 0.72 && row && ((c.z + middle) / (15.0 * k)).rem_euclid(1.0) < 0.55)
+                    || (side > 0.55 && patch(c, 13.0 * k, seed) < 0.07)
+                {
                     light
                 } else if side < -0.42 {
                     if (c.x / (12.0 * k)).rem_euclid(1.0) < 0.25 {
@@ -1667,10 +1667,7 @@ fn spawn_card(mut commands: Commands) {
                     margin: UiRect::top(Val::Px(4.0)),
                     ..default()
                 },
-                children![
-                    ui::small_key("G"),
-                    (Line::Next, ui::label("", 13.0, 600, BRIGHT)),
-                ],
+                children![(Line::Next, ui::label("", 13.0, 600, BRIGHT)),],
             ));
         });
 }
@@ -1712,7 +1709,12 @@ fn card(
             Line::Race if sight == 1 => race_line(&race, &seen, time.elapsed_secs_f64()),
             Line::Race => String::new(),
             Line::Next if sight < WONDERS => {
-                format!("{} : {}", t("Next", "Suivante"), next.name(french()))
+                format!(
+                    "{}{} : {}",
+                    ui::press("G"),
+                    t("Next", "Suivante"),
+                    next.name(french())
+                )
             }
             Line::Next => String::new(),
         };

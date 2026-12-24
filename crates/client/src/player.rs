@@ -889,11 +889,12 @@ fn animate(players: Query<&Player>, mut models: Query<&mut Gait, With<Model>>) {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn follow_camera(
     (time, graphics): (Res<Time>, Res<Graphics>),
-    (mut flown, mut gait): (Local<Option<Quat>>, Local<(f32, f32)>),
-    (rig, compas, helm): (
+    (mut flown, mut gait, mut aloof): (Local<Option<Quat>>, Local<(f32, f32)>, Local<f32>),
+    (rig, compas, helm, travel): (
         Option<Res<CameraRig>>,
         Option<Res<crate::compas::Compas>>,
         Option<Res<Helm>>,
+        Res<crate::travel::Autopilot>,
     ),
     deck: Res<Deck>,
     stations: Query<&Transform, (With<Station>, Without<MainCamera>, Without<Player>)>,
@@ -948,12 +949,18 @@ pub fn follow_camera(
         let view = flown.map_or(turned, |v| v.slerp(turned, k)).normalize();
         *flown = Some(view);
         let at = at.with_rotation((frame.rotation.inverse() * view).normalize());
-        let view = pilot_view(&at, ship.extent);
+        let mut view = pilot_view(&at, ship.extent);
+        // Going round a sight, it draws back over the ship, out of what there is to see.
+        let wanted = f32::from(u8::from(travel.phase == crate::travel::Phase::Contemplate));
+        *aloof += (wanted - *aloof) * (0.6 * time.delta_secs()).min(1.0);
+        let back = view.rotation * Vec3::new(0.0, 0.75, 1.1);
+        view.translation += back * ship.extent * *aloof;
         camera.translation = frame.translation + frame.rotation * view.translation;
         camera.rotation = frame.rotation * view.rotation;
         return;
     }
     *flown = None;
+    *aloof = 0.0;
     let look = Quat::from_rotation_y(rig.yaw) * Quat::from_rotation_x(rig.pitch);
     // The frame the player stands in: the station's, or that of a world's ground.
     let frame = parent

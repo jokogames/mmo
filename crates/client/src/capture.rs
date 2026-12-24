@@ -24,7 +24,8 @@
 //! - `trip`: nothing but a right click on the first bookmark: the autopilot takes the player from
 //!   where they stand to the ground there. A picture at each step (`<file>-<step>.png`), the last
 //!   once the autopilot is off.
-//!   `trip:<beacon>` goes to another place (`trip:0` home, from a world's ground).
+//!   `trip:<beacon>` goes to another place (`trip:0` home, from a world's ground), by its number
+//!   or a part of its English name.
 //! - `platform` (`--name Special`): Special's platform: a picture (`<file>-<step>.png`) from where
 //!   one arrives, from over it, and at each experiment, its activators turned.
 //! - `views:<file>`: one picture (`<file>-<name>.png`) from each view a file lists (see `views`).
@@ -474,7 +475,7 @@ fn trip(
     mut scenario: ResMut<CaptureScenario>,
     mut travel: ResMut<crate::travel::Autopilot>,
     players: Query<(&crate::player::Footing, &Transform), With<Player>>,
-    flown: Query<&crate::ship::Ship, With<crate::ship::Helmed>>,
+    flown: Query<(&crate::ship::Ship, &Transform), With<crate::ship::Helmed>>,
     mut taken: Local<Vec<String>>,
     mut since: Local<f64>,
 ) {
@@ -485,7 +486,13 @@ fn trip(
     else {
         return;
     };
-    let to = to.strip_prefix(':').and_then(|id| id.parse().ok());
+    let to = to.strip_prefix(':').and_then(|to| {
+        to.parse().ok().or_else(|| {
+            let named = |b: &mmo_protocol::nav::Beacon| b.name(false).contains(to);
+            let at = cosmos.nav.beacons.iter().position(named);
+            at.map(|id| id as u32)
+        })
+    });
     if scenario.step >= 8 {
         return;
     }
@@ -499,13 +506,17 @@ fn trip(
     if scenario.step == 0 {
         if elapsed > 2.0 {
             println!("travel: off to {to} from {:?}", at.translation);
-            travel.engage_on_foot(&cosmos, to, footing.frame, now);
+            if let Ok((ship, at)) = flown.single() {
+                travel.engage(&cosmos, to, ship.frame, at.translation, now);
+            } else {
+                travel.engage_on_foot(&cosmos, to, footing.frame, now);
+            }
             scenario.step = 1;
         }
         return;
     }
     let universe = session.universe_time(&time);
-    let warp = flown.single().ok().and_then(|s| s.warp);
+    let warp = flown.single().ok().and_then(|(s, _)| s.warp);
     let high = warp.and_then(|w| cosmos.nav.altitude(&w, universe));
     let step = match (&travel.phase, high) {
         (_, Some(high)) => [
@@ -526,6 +537,17 @@ fn trip(
             .filter(|w| universe > w.start + w.duration * 0.93)
             .map(|w| format!("boost{}", w.to)),
         _ if passage.in_tunnel(now - 1.2) => Some("tunnel".into()),
+        // Going round a wonder: every 9 seconds, five times.
+        (Phase::Contemplate, _) => {
+            if *since == 0.0 {
+                *since = now;
+            }
+            let k = ((now - *since) / 9.0) as u32;
+            if k > 4 {
+                scenario.step = 9;
+            }
+            Some(format!("round{k}"))
+        }
         (Phase::Idle, _) => {
             if *since == 0.0 {
                 println!(

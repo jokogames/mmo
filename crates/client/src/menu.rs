@@ -227,7 +227,7 @@ fn spawn_menu(
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
                 align_content: AlignContent::Center,
-                column_gap: Val::Px(56.0),
+                column_gap: Val::Px(if crate::touch::on() { 26.0 } else { 56.0 }),
                 row_gap: Val::Px(24.0),
                 padding: UiRect::horizontal(Val::Px(16.0)),
                 ..default()

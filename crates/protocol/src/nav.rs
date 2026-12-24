@@ -1166,17 +1166,28 @@ impl Nav {
     }
 
     /// The point of a beacon's frame where a warp to it, leaving a place at `start`, ends: the
-    /// same for every ship, but by a portal, where it is the relay on the side it comes from.
+    /// same for every ship, but by a portal, where it is the relay on the side it comes from, and
+    /// by a sight, reached on that side too: it grows ahead all the way.
     fn arrival_point(&self, from: Frame, position: [f32; 3], to: u32, start: f64) -> [f32; 3] {
         let Some(beacon) = self.beacon(to) else {
             return [0.0; 3];
         };
-        if !matches!(beacon.anchor, Anchor::Portal(_)) {
+        if !matches!(beacon.anchor, Anchor::Portal(_) | Anchor::Sight(_)) {
             return arrival_base(beacon);
         }
         let (origin, turn) = self.frame_at(beacon.frame(to), start);
         let way = orbit::sub(self.world(from, position, start), origin);
-        relay_toward(rotate(conjugate(turn), way))
+        let way = rotate(conjugate(turn), way);
+        let Anchor::Sight(i) = beacon.anchor else {
+            return relay_toward(way);
+        };
+        let flat = way[0].hypot(way[2]);
+        if flat < 1.0 {
+            return arrival_base(beacon);
+        }
+        let stand = SIGHTS[i].stand;
+        let toward = |v: f64| (v / flat) as f32 * stand;
+        [toward(way[0]), stand * 0.12, toward(way[2])]
     }
 
     /// The same, around the system's star, at `t`.
@@ -1308,8 +1319,8 @@ impl Nav {
         let beacon = self.beacon(warp.to)?;
         let base = self.arrival_point(warp.from, warp.from_position, warp.to, warp.start);
         let rotation = match beacon.anchor {
-            // Facing the middle of the ring.
-            Anchor::Portal(_) => {
+            // Facing the middle of the ring, or the sight.
+            Anchor::Portal(_) | Anchor::Sight(_) => {
                 look_rotation(base.map(|v| -f64::from(v)), NORTH).map(|v| v as f32)
             }
             _ => arrival_rotation(beacon),

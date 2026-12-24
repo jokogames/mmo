@@ -141,7 +141,7 @@ fn spawn_panel(
             Node {
                 position_type: PositionType::Absolute,
                 right: Val::Px(16.0),
-                top: Val::Px(if crate::touch::on() { 60.0 } else { 70.0 }),
+                top: Val::Px(if crate::touch::on() { 8.0 } else { 70.0 }),
                 bottom: Val::Px(crate::hud::over_buttons()),
                 width: Val::Px(560.0),
                 flex_direction: FlexDirection::Column,
@@ -171,6 +171,9 @@ fn spawn_panel(
                         field(t("Search a place…", "Rechercher un lieu…"), Val::Px(220.0))
                     )],
                 ));
+                if crate::touch::on() {
+                    top.spawn(crate::hud::shut(crate::hud::Opens::Navigation));
+                }
             });
         panel
             .spawn(Node {
@@ -314,6 +317,9 @@ fn spawn_panel(
                     ));
                 });
             });
+        if crate::touch::on() {
+            return;
+        }
         panel.spawn(ui::label(
             t(
                 "Click: pick  ·  right click: go there at once  ·  the star of a place: keep it",

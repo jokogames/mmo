@@ -2178,7 +2178,8 @@ mod tests {
             livery: 2,
             seed: 7,
         };
-        // From the entrance, too far; for nonsense, never.
+        // From far off, no; for nonsense, never.
+        galaxy.present.get_mut(&alpha).unwrap().from = [0.0, 0.0, 400.0];
         assert_eq!(galaxy.redraw(alpha, "Alpha", wanted), None);
         let pad = rules::boarding_spot(rules::pads()[0]);
         galaxy.present.get_mut(&alpha).unwrap().from = pad;
@@ -2220,7 +2221,7 @@ mod tests {
         let mut galaxy = Galaxy::load_or_create(&dir, "test", 1).unwrap();
         let ship = galaxy.arrive("Alpha", false).1.unwrap();
         let (alpha, _) = galaxy.come_aboard("Alpha", false);
-        let moon = galaxy.nav.beacons.iter().position(|b| b.en == "The Moon");
+        let moon = galaxy.nav.beacons.iter().position(|b| b.en == "Moon");
         let moon = moon.unwrap() as u32;
         let site = galaxy
             .nav

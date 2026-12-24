@@ -757,9 +757,7 @@ impl Yard {
                     }
                 } else if y < low + 0.3 {
                     if (0.45..0.6).contains(&u) { Glow } else { Dark }
-                } else if marks.kind % 2 == 0 && spoke {
-                    Second
-                } else if (0.62..0.72).contains(&u) {
+                } else if (marks.kind.is_multiple_of(2) && spoke) || (0.62..0.72).contains(&u) {
                     Second
                 } else {
                     Main
@@ -901,7 +899,7 @@ impl Yard {
         let tip = head - 1.6 - reach;
         self.shape([0.0, -0.4, tip], [open + 0.4, 0.2, head], |x, _, z| {
             let u = (head - z) / (head - tip);
-            let line = open * (4.0 * u * (1.0 - u * 0.75)).max(0.0).min(1.0) + 0.2;
+            let line = open * (4.0 * u * (1.0 - u * 0.75)).clamp(0.0, 1.0) + 0.2;
             (jaws && (x - line).abs() < 0.3).then_some(if u > 0.88 { Edge } else { Metal })
         });
         if !jaws {

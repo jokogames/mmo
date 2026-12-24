@@ -94,6 +94,8 @@ struct Finger {
     id: u64,
     does: Role,
     from: Vec2,
+    /// Where it was last frame. (Bevy keeps telling the last move of a finger that stays still.)
+    last: Vec2,
     /// How far it went from where it landed, at most.
     strayed: f32,
     since: f32,
@@ -248,6 +250,7 @@ fn fingers(
             id: touch.id(),
             does,
             from: at,
+            last: at,
             strayed: 0.0,
             since: time.elapsed_secs(),
         });
@@ -273,6 +276,7 @@ fn fingers(
             return false;
         };
         let off = touch.position() - finger.from;
+        let moved = touch.position() - std::mem::replace(&mut finger.last, touch.position());
         finger.strayed = finger.strayed.max(off.length());
         let quick = finger.strayed < STILL && time.elapsed_secs() - finger.since < 0.45;
         match &finger.does {
@@ -296,7 +300,7 @@ fn fingers(
                 let turns = deflected(off) * dt;
                 motion.delta += turns / (crate::ship::MOUSE * graphics.mouse().abs());
             }
-            Role::Look => motion.delta += touch.delta() * LOOK,
+            Role::Look => motion.delta += moved * LOOK,
             Role::Pad(press) => {
                 if ended.is_none() {
                     held.push(*press);
@@ -304,7 +308,7 @@ fn fingers(
             }
             Role::Interface(hits) => {
                 if finger.strayed >= STILL {
-                    let moved = touch.delta().y;
+                    let moved = moved.y;
                     if moved != 0.0 {
                         scroll.unit = MouseScrollUnit::Pixel;
                         scroll.delta.y += moved;
@@ -507,7 +511,7 @@ impl Does {
         let (wide, x, y) = match self {
             Does::Jump | Does::Up | Does::Climb => (76.0, 62.0, 62.0),
             Does::Place => (76.0, 62.0, 142.0),
-            Does::Act => (68.0, 146.0, 54.0),
+            Does::Act => (68.0, 146.0, 50.0),
             Does::Build => (52.0, 54.0, 138.0),
             Does::Down => (60.0, 142.0, 48.0),
             Does::Laser => (68.0, 60.0, 144.0),

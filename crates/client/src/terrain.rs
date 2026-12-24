@@ -671,7 +671,7 @@ fn stream_ground(
 pub fn spin_of(cosmos: &Cosmos, body: Body, now: f64) -> DQuat {
     let known = match body {
         Body::Planet(i) => i < cosmos.system().planets.len(),
-        Body::Moon(_) => true,
+        Body::Moon(i) => i < cosmos.nav.moons(cosmos.shown).len(),
     };
     // (A planet of the system just left, until it is taken down.)
     if known {

@@ -392,7 +392,18 @@ fn forget(
 
 fn count_waiting_pipelines(mut main: ResMut<MainWorld>, cache: Res<PipelineCache>) {
     if let Some(mut waiting) = main.get_resource_mut::<WaitingPipelines>() {
-        let left: Vec<_> = cache.waiting_pipelines().collect();
+        // (In a browser, one of Bevy's compute pipelines waits for ever for a shader that never
+        // comes: nothing drawn here needs any.)
+        let draws = |id: &usize| {
+            !cfg!(target_arch = "wasm32")
+                || cache.pipelines().nth(*id).is_none_or(|p| {
+                    !matches!(
+                        p.descriptor,
+                        PipelineDescriptor::ComputePipelineDescriptor(_)
+                    )
+                })
+        };
+        let left: Vec<_> = cache.waiting_pipelines().filter(draws).collect();
         if left.is_empty() && waiting.0.is_empty() {
             return;
         }

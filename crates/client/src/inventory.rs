@@ -424,6 +424,8 @@ fn spawn_belt(mut commands: Commands) {
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 row_gap: Val::Px(6.0),
+                // (Clear of the round buttons, on a phone.)
+                padding: UiRect::right(Val::Px(if crate::touch::on() { 84.0 } else { 0.0 })),
                 ..default()
             },
         ))
@@ -456,6 +458,10 @@ fn spawn_belt(mut commands: Commands) {
             .with_children(|bar| {
                 for i in 0..SLOTS {
                     bar.spawn(slot(i));
+                }
+                // (On a phone, a round button opens them all.)
+                if crate::touch::on() {
+                    return;
                 }
                 bar.spawn((
                     Pickable::IGNORE,

@@ -55,6 +55,7 @@ impl Plugin for HudPlugin {
                     name_on_hover,
                     fill_journal,
                     click_cards,
+                    scroll_cards,
                     cards,
                     follow_card,
                     help_card,
@@ -487,7 +488,7 @@ fn room_title(
 // ---- The buttons ----
 
 #[derive(Component, Clone, Copy, PartialEq)]
-enum Opens {
+pub enum Opens {
     Journal,
     Navigation,
     Help,
@@ -801,6 +802,7 @@ fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
         Node {
             width: Val::Px(440.0),
             max_width: Val::Vw(94.0),
+            max_height: Val::Vh(if crate::touch::on() { 95.0 } else { 83.0 }),
             flex_direction: FlexDirection::Column,
             row_gap: Val::Px(10.0),
             position_type: PositionType::Absolute,
@@ -815,6 +817,18 @@ fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
                 children![
                     icon(&icons, Icon::Journal, 24.0, ACCENT),
                     label("Journal", 21.0, 700, BRIGHT),
+                    (
+                        Node {
+                            margin: UiRect::left(Val::Auto),
+                            display: if crate::touch::on() {
+                                Display::Flex
+                            } else {
+                                Display::None
+                            },
+                            ..default()
+                        },
+                        children![shut(Opens::Journal)],
+                    ),
                 ],
             ),
             label(
@@ -826,7 +840,15 @@ fn spawn_journal(mut commands: Commands, icons: Res<Icons>) {
                 400,
                 SOFT
             ),
-            (JournalList, column(9.0)),
+            (
+                JournalList,
+                ScrollPosition::default(),
+                Node {
+                    min_height: Val::Px(0.0),
+                    overflow: Overflow::scroll_y(),
+                    ..column(9.0)
+                },
+            ),
         ],
     ));
     // What is followed, at the top right.
@@ -930,6 +952,7 @@ fn card(
         Lights(BUTTON, BUTTON_LIT),
         Node {
             column_gap: Val::Px(13.0),
+            flex_shrink: 0.0,
             ..panel(UiRect::all(Val::Px(12.0)))
         },
         BackgroundColor(BUTTON),
@@ -959,6 +982,44 @@ fn card(
             }
         });
     });
+}
+
+/// The wheel, or a finger, goes through the cards that do not fit.
+fn scroll_cards(
+    journal: Option<Res<Journal>>,
+    wheel: Res<bevy::input::mouse::AccumulatedMouseScroll>,
+    mut lists: Query<(&mut ScrollPosition, &ComputedNode), With<JournalList>>,
+) {
+    if wheel.delta.y == 0.0 || !journal.is_some_and(|j| j.open) {
+        return;
+    }
+    let lines = match wheel.unit {
+        bevy::input::mouse::MouseScrollUnit::Line => wheel.delta.y * 38.0,
+        bevy::input::mouse::MouseScrollUnit::Pixel => wheel.delta.y,
+    };
+    for (mut at, node) in &mut lists {
+        let most = (node.content_size().y - node.size().y).max(0.0) * node.inverse_scale_factor();
+        at.y = (at.y - lines).clamp(0.0, most);
+    }
+}
+
+/// The cross that closes a panel, for a thumb.
+pub fn shut(opens: Opens) -> impl Bundle {
+    (
+        opens,
+        Button,
+        Lights(BUTTON, BUTTON_LIT),
+        Node {
+            width: Val::Px(46.0),
+            height: Val::Px(38.0),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border_radius: ui::corners(9.0),
+            ..default()
+        },
+        BackgroundColor(BUTTON),
+        children![(Pickable::IGNORE, label("×", 24.0, 700, BRIGHT))],
+    )
 }
 
 fn click_cards(

@@ -319,10 +319,17 @@ fn instruments(
     } else if helm.mining {
         t("Mining", "Minage en cours").to_string()
     } else if rock.is_some_and(|far| far <= rules::MINING_RANGE) {
-        t(
-            "Hold the left button to mine",
-            "Maintenez le clic gauche pour miner",
-        )
+        if crate::touch::on() {
+            t(
+                "Keep a thumb on Laser to mine",
+                "Gardez le pouce sur Laser pour miner",
+            )
+        } else {
+            t(
+                "Hold the left button to mine",
+                "Maintenez le clic gauche pour miner",
+            )
+        }
         .to_string()
     } else {
         match rock.filter(|far| *far < 4_000.0) {

@@ -125,14 +125,25 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
             Quest {
                 id: FIRST_ORE,
                 title: t("Mine the great asteroid", "Miner le gros astéroïde"),
-                description: t(
-                    "Take your ship's controls: it leaves the hangar by itself. Fly to the great \
+                description: if crate::touch::on() {
+                    t(
+                        "Take your ship's controls: it leaves the hangar by itself. Fly to the \
+                         great asteroid, keep a thumb on Laser within its range to fill your \
+                         hold, then fly back into the hangar: the ore is unloaded there.",
+                        "Prenez les commandes de votre navette : elle sort seule du hangar. Volez \
+                         jusqu'au gros astéroïde, gardez le pouce sur Laser à sa portée pour \
+                         remplir la soute, puis revenez dans le hangar : le minerai y est déchargé.",
+                    )
+                } else {
+                    t(
+                        "Take your ship's controls: it leaves the hangar by itself. Fly to the great \
                      asteroid, hold the left button within the laser's range to fill your hold, \
                      then fly back into the hangar: the ore is unloaded there.",
-                    "Prenez les commandes de votre navette : elle sort seule du hangar. Volez \
+                        "Prenez les commandes de votre navette : elle sort seule du hangar. Volez \
                      jusqu'au gros astéroïde, maintenez le clic gauche à portée du laser pour \
                      remplir la soute, puis revenez dans le hangar : le minerai y est déchargé.",
-                ),
+                    )
+                },
                 target: Some(Vec3::from_array(rules::ASTEROID_CENTER)),
                 reached_there: false,
                 done: mined,
@@ -143,14 +154,25 @@ fn open_journal(mut commands: Commands, session: Res<Session>, time: Res<Time>) 
                     "The wonders of the Encounter",
                     "Les merveilles de la Rencontre",
                 ),
-                description: t(
-                    "Eight wonders stand round the station, a few seconds of ultra-boost away. At \
+                description: if crate::touch::on() {
+                    t(
+                        "Eight wonders stand round the station, a few seconds of ultra-boost \
+                         away. At the controls, Wonder takes you to the next one; the autopilot \
+                         then goes round it, for the view.",
+                        "Huit merveilles entourent la station, à quelques secondes d'ultra-boost. \
+                         Aux commandes, Merveille vous mène à la suivante ; le pilote automatique \
+                         en fait ensuite le tour, pour la vue.",
+                    )
+                } else {
+                    t(
+                        "Eight wonders stand round the station, a few seconds of ultra-boost away. At \
                      the controls, G takes you to the next one; the autopilot then goes round it, \
                      for the view.",
-                    "Huit merveilles entourent la station, à quelques secondes d'ultra-boost. Aux \
+                        "Huit merveilles entourent la station, à quelques secondes d'ultra-boost. Aux \
                      commandes, G vous mène à la suivante ; le pilote automatique en fait ensuite \
                      le tour, pour la vue.",
-                ),
+                    )
+                },
                 target: None,
                 reached_there: false,
                 done: done(WONDERS) || SIGHTS[..sights::WONDERS].iter().all(|s| done(s.id)),

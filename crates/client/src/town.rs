@@ -1378,7 +1378,7 @@ const COLORS: [[f32; 3]; 6] = [
 ];
 const SPARKS: usize = 46;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn fireworks(
     mut commands: Commands,
     time: Res<Time>,
