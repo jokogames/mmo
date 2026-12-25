@@ -321,10 +321,14 @@ async fn aboard(
             frame = read.next() => frame,
             message = heard.recv() => {
                 match message {
-                    // The bots do not look at how others move: with many of them, that is most of
-                    // what there is to say.
-                    Ok((_, ServerMessage::Walked { .. } | ServerMessage::ShipMoved { .. }))
-                        if bot => {}
+                    // The bots do not look at how others move, nor at what they lay: with many of
+                    // them, that is most of what there is to say.
+                    Ok((
+                        _,
+                        ServerMessage::Walked { .. }
+                        | ServerMessage::ShipMoved { .. }
+                        | ServerMessage::Edited { .. },
+                    )) if bot => {}
                     Ok((from, message)) if from != presence => {
                         write.send(Message::text(encode(&message))).await?;
                     }

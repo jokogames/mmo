@@ -26,11 +26,17 @@ const FOOT: f32 = 64.0;
 /// A floor every so many voxels.
 const STOREY: i32 = 40;
 
-/// The great work as the bots know it: its base's id and frame, and what is laid already.
+/// How many of the voxels it lacks a bot remembers: enough for all its trips. (Not what is laid:
+/// that is most of a million voxels, and dozens of bots each knowing them took all the server's
+/// memory.)
+const AHEAD: usize = 12 * SHARE;
+
+/// The great work as a bot knows it: its base's id and frame, and the first voxels it lacks, from
+/// the ground up.
 pub struct Great {
     pub id: u64,
     pub frame: Frame,
-    pub laid: HashSet<[i32; 3]>,
+    pub lacks: Vec<([i32; 3], u8)>,
 }
 
 impl Great {
@@ -43,25 +49,39 @@ impl Great {
             .filter(|s| matches!(s.place.frame, Frame::Ground { body: b, .. } if b == body))
             .filter(|s| s.voxels.contains(&MARK))
             .max_by_key(|s| s.voxels.len())
-            .map(|s| Great {
-                id: s.id,
-                frame: s.place.frame,
-                laid: s
-                    .voxels
-                    .iter()
-                    .map(|(at, _)| *at)
-                    .chain([[0, 0, 0]])
-                    .collect(),
-            })
+            .map(|s| Great::new(s.id, s.place.frame, s.voxels.iter().map(|(at, _)| *at)))
     }
 
-    /// What it lacks, from the ground up.
-    pub fn missing(&self) -> Vec<([i32; 3], u8)> {
-        plan()
-            .into_iter()
-            .filter(|(at, _)| !self.laid.contains(at))
-            .collect()
+    /// The work of which this much is laid.
+    pub fn new(id: u64, frame: Frame, laid: impl Iterator<Item = [i32; 3]>) -> Great {
+        let mut laid: Vec<_> = laid.collect();
+        laid.sort_unstable();
+        let lacks = the_plan()
+            .iter()
+            .filter(|(at, _)| laid.binary_search(at).is_err())
+            .take(AHEAD)
+            .copied()
+            .collect();
+        Great { id, frame, lacks }
     }
+
+    /// A share of it to lay, `skip` voxels further than the first it lacks if there are as many;
+    /// it is no longer lacking then.
+    pub fn share(&mut self, skip: usize) -> Vec<([i32; 3], u8)> {
+        let from = skip.min(self.lacks.len().saturating_sub(SHARE));
+        let to = (from + SHARE).min(self.lacks.len());
+        self.lacks.drain(from..to).collect()
+    }
+}
+
+/// The plan, worked out once for all the bots.
+fn the_plan() -> &'static [([i32; 3], u8)] {
+    static PLAN: std::sync::OnceLock<Vec<([i32; 3], u8)>> = std::sync::OnceLock::new();
+    PLAN.get_or_init(|| {
+        let mut all = plan();
+        all.shrink_to_fit();
+        all
+    })
 }
 
 /// How far the pillars are from the middle at a height: they lean in as they rise.
@@ -445,14 +465,20 @@ mod tests {
 
     #[test]
     fn the_bots_lay_what_it_lacks() {
-        let mut great = Great {
-            id: 1,
-            frame: Frame::Station,
-            laid: HashSet::from([[0, 0, 0]]),
-        };
-        let all = great.missing().len();
-        let first: Vec<_> = great.missing().into_iter().take(SHARE).collect();
-        great.laid.extend(first.iter().map(|(at, _)| *at));
-        assert_eq!(great.missing().len(), all - SHARE);
+        let plan = plan();
+        let mut great = Great::new(1, Frame::Station, [[0, 0, 0]].into_iter());
+        assert_eq!(great.share(0), plan[..SHARE]);
+        // Then what comes next, whoever laid the first ones.
+        assert_eq!(great.share(SHARE), plan[2 * SHARE..3 * SHARE]);
+        let laid = plan[..plan.len() - 10].iter().map(|(at, _)| *at);
+        let mut great = Great::new(1, Frame::Station, laid);
+        assert_eq!(great.share(2 * SHARE), plan[plan.len() - 10..]);
+        assert!(great.share(0).is_empty());
+    }
+
+    #[test]
+    fn a_bot_remembers_little_of_it() {
+        let great = Great::new(1, Frame::Station, [[0, 0, 0]].into_iter());
+        assert!(great.lacks.capacity() * size_of::<([i32; 3], u8)>() < 1_000_000);
     }
 }

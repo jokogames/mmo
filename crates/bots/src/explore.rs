@@ -352,13 +352,12 @@ where
             };
             self.say(ClientMessage::Edit { edit }).await?;
             trace(self.name, "begins the great work");
-            *self.great = Some(Great {
-                id: base,
-                frame,
-                laid: [[0, 0, 0], MARK.0].into_iter().collect(),
-            });
+            let laid = [[0, 0, 0], MARK.0];
+            *self.great = Some(Great::new(base, frame, laid.into_iter()));
         }
-        let Some((frame, id, missing)) = self.great.as_ref().map(|g| (g.frame, g.id, g.missing()))
+        // Not all on the same voxels: somewhere among the next few shares.
+        let skip = (rng.next_u64() as usize % 3) * SHARE;
+        let Some((frame, id, share)) = self.great.as_mut().map(|g| (g.frame, g.id, g.share(skip)))
         else {
             return Ok(());
         };
@@ -368,21 +367,9 @@ where
             let to = [at[0] + a.cos() * 26.0, at[2] + a.sin() * 26.0];
             self.walk(site, feet, to).await?;
         }
-        // Not all on the same voxels: somewhere among the next few shares.
-        let skip = (rng.next_u64() as usize % 3) * SHARE;
-        let share: Vec<_> = missing
-            .iter()
-            .skip(skip.min(missing.len().saturating_sub(SHARE)))
-            .take(SHARE)
-            .copied()
-            .collect();
         trace(
             self.name,
-            format!(
-                "lays {} voxels of the great work, {} left",
-                share.len(),
-                missing.len()
-            ),
+            format!("lays {} voxels of the great work", share.len()),
         );
         for some in share.chunks(VOXELS_AT_ONCE * 2) {
             for &(at, voxel) in some {
@@ -394,9 +381,6 @@ where
                 self.say(ClientMessage::Edit { edit }).await?;
             }
             self.rest(0.1).await?;
-        }
-        if let Some(great) = self.great.as_mut() {
-            great.laid.extend(share.iter().map(|(at, _)| *at));
         }
         Ok(())
     }

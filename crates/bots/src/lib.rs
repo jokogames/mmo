@@ -234,7 +234,9 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
     let Some(pad) = ship.home else {
         bail!("its ship has no pad");
     };
-    let nav = Nav::new();
+    // (One for all the bots: it is big.)
+    static NAV: std::sync::OnceLock<Nav> = std::sync::OnceLock::new();
+    let nav = NAV.get_or_init(Nav::new);
     let (joined, universe) = (tokio::time::Instant::now(), welcome.universe_time);
     // The bases there are: its own, and all the bots'.
     let bases = || welcome.ships.iter().filter(|s| s.base);
@@ -250,6 +252,8 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
         .and_then(|body| work::Great::find(&welcome.ships, body as u32));
     let mut ship_place = ship.place;
     let mut feet = welcome.place.map_or(rules::ARRIVAL, |p| p.position);
+    // (Everything ever built is in there.)
+    drop(welcome);
     let trips = 1 + (rng.next_u64() % 4) as u32;
     let mut done = 0;
 
@@ -288,7 +292,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                             if pilot.as_deref() == Some(name) {
                                 trace(name, "at the controls, taking off");
                                 speed = 0.0;
-                                doing = set_out(pad, &nav, bases, name == NAMES[0] && great.is_none(), rng);
+                                doing = set_out(pad, nav, bases, name == NAMES[0] && great.is_none(), rng);
                             } else {
                                 bail!("its ship's controls were refused");
                             }
@@ -411,7 +415,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                                     name,
                                     ship: ship_id,
                                     place: ship_place,
-                                    nav: &nav,
+                                    nav,
                                     universe,
                                     since: joined,
                                     great: &mut great,
@@ -477,7 +481,7 @@ async fn play(url: &str, name: &str, rng: &mut Rng) -> Result<()> {
                             },
                         };
                     } else {
-                        doing = set_out(pad, &nav, bases, name == NAMES[0] && great.is_none(), rng);
+                        doing = set_out(pad, nav, bases, name == NAMES[0] && great.is_none(), rng);
                     }
                 }
             }
